@@ -116,6 +116,16 @@ function buildShell() {
   $('#menuBtn').onclick = (e) => workspaceMenu(e);
   $('#me').onclick = (e) => userMenu(e);
   $('#sideToggle').onclick = () => toggleSide();
+  // drag the panel's left edge to resize; width is remembered per device
+  const side = $('#side'); const applyW = () => { side.style.width = app.settings.sideW ? `${app.settings.sideW}px` : ''; };
+  applyW();
+  $('#sideGrip').addEventListener('pointerdown', (e) => {
+    e.preventDefault(); document.body.classList.add('resizing');
+    const mv = (ev) => { app.settings.sideW = Math.round(Math.max(300, Math.min(innerWidth - 240, innerWidth - ev.clientX))); applyW(); };
+    const up = () => { document.body.classList.remove('resizing'); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); app.saveSettings(); if (app.view === 'dash' && app.result) app.dashboard.render(); app.graph.drawMini(); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  });
+  $('#sideGrip').addEventListener('dblclick', () => { app.settings.sideW = null; applyW(); app.saveSettings(); if (app.view === 'dash' && app.result) app.dashboard.render(); });
   if (innerWidth < 760) app.settings.side = false;
   $('#side').classList.toggle('hidden', !app.settings.side);
   setTab(app.settings.sideTab || 'insp');

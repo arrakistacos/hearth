@@ -5,6 +5,9 @@ import { esc, uid, num, money, pct, rowsOf, nextOrder, deepGet, PERIODS, relTime
 import { socketsOf } from './engine.js';
 
 const PAGE = 60;
+// a column is never narrower than its header text or a usable input for its type
+const TYPE_MIN = { bool: 30, money: 76, number: 64, percent: 60, date: 122, month: 112, select: 92, period: 104, color: 44, computed: 70, text: 80 };
+const colMin = (c) => Math.round(Math.max(TYPE_MIN[c.type] ?? 80, (c.w || 1) * 48, String(c.label || '').length * 7.4 + 16));
 
 export class Inspector {
   constructor(app, el) {
@@ -94,7 +97,7 @@ export class Inspector {
     const q = (this.search[key] || '').toLowerCase();
     if (q) rows = rows.filter((row) => spec.cols.some((c) => String(row[c.k] ?? '').toLowerCase().includes(q)));
     const pg = this.page[key] || 0; const shown = spec.ledger ? rows.slice(pg * PAGE, pg * PAGE + PAGE) : rows;
-    const grid = spec.cols.map((c) => `minmax(${Math.round((c.w || 1) * (c.type === 'bool' ? 30 : 52))}px, ${c.w || 1}fr)`).join(' ') + ' 22px';
+    const grid = spec.cols.map((c) => `minmax(${colMin(c)}px, ${c.w || 1}fr)`).join(' ') + ' 22px';
     const stats = spec.computed ? r[spec.computed] || {} : {};
     let html = `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>${esc(spec.label)} <small>${total}</small></summary>`;
     if (spec.ledger) {

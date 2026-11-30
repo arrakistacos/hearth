@@ -171,7 +171,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .gempty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--text2); text-align: center; line-height: 1.8; }
 
 /* ---------- side panel ---------- */
-.side { width: 440px; flex: none; background: var(--bg2); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.side { width: 440px; flex: none; position: relative; background: var(--bg2); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .tabs { display: flex; border-bottom: 1px solid var(--line); flex: none; }
 .tabs button { flex: 1; border: 0; background: none; padding: 9px 4px; color: var(--text2); border-bottom: 2px solid transparent; display: flex; justify-content: center; align-items: center; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
@@ -324,9 +324,10 @@ textarea.code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 @media (max-width: 1100px) { .wgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .widget.sz-l, .widget.sz-xl { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .top { gap: 4px; padding: 6px; overflow-x: auto; } .brand, #undo, #redo, .sync, #theme, #mPrev, #mNext, .people { display: none; } .month input { width: 118px; } .views button { padding: 4px 8px; } #menuBtn { padding: 3px 6px; }
-  .side { position: absolute; right: 0; top: 0; bottom: 0; width: min(100%, 380px); z-index: 50; box-shadow: -10px 0 30px rgba(0,0,0,.4); }
+  .side { position: absolute; right: 0; top: 0; bottom: 0; width: min(100%, 380px) !important; z-index: 50; box-shadow: -10px 0 30px rgba(0,0,0,.4); }
   .wgrid { grid-template-columns: 1fr; } .widget { grid-column: 1 / -1 !important; } .dash { padding: 12px; }
   .minimap { display: none; }
+  .side-grip { display: none; }
 }
 
 .ftag.grp { font-weight: 600; }
@@ -343,3 +344,11 @@ textarea.code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .xr:hover { background: var(--hover); } .xr input { margin-top: 3px; } .xr small { display: block; color: var(--text2); font-size: 11.5px; }
 .xa { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; font-size: 12px; color: var(--text2); } .xa b { color: var(--text); min-width: 32px; text-align: right; }
 .graph.flowview .node[style*="--ft"]:not(.t-reroute):not(.t-note) .nh { box-shadow: inset 4px 0 var(--ft); }
+
+/* resizable side panel */
+.side-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 5; }
+.side-grip::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .12s; }
+.side-grip:hover::after, body.resizing .side-grip::after { background: var(--accent); }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing iframe, body.resizing .graph { pointer-events: none; }
+.th > span { overflow: visible; text-overflow: clip; }
