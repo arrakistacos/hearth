@@ -315,8 +315,12 @@ export async function fetchFeed(node, { token } = {}) {
     const range = tab ? quoteTab(tab) : String(d.range || '').trim() || 'A:Z';
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`;
     const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-    if (r.status === 401) throw new Error('Google access expired — click Connect Google Sheets again');
-    if (r.status === 403) throw new Error('Google refused access — reconnect, and make sure this account can open the sheet');
+    let gmsg = ''; if (!r.ok) { try { gmsg = (await r.clone().json())?.error?.message || ''; } catch { } }
+    const fail = (msg) => { const e = new Error(msg); e.authFailed = r.status === 401 || r.status === 403; return e; };
+    if (r.status === 401) throw fail('Google access expired — click Connect Google Sheets again');
+    if (r.status === 403 && /has not been used|is disabled|SERVICE_DISABLED/i.test(gmsg)) throw new Error('The Google Sheets API is turned off for this project — enable it in Google Cloud (APIs & Services → Library → Google Sheets API → Enable), wait a minute, then fetch again');
+    if (r.status === 403 && /insufficient|scope/i.test(gmsg)) throw fail('This Google sign-in didn’t include Sheets access — click Connect Google Sheets and allow read access');
+    if (r.status === 403) throw fail(`Google refused access${gmsg ? `: ${gmsg}` : ''} — make sure the account you connect with can open this sheet`);
     if (r.status === 400) throw new Error(`Tab “${tab || range}” not found in that sheet — check the spelling`);
     if (r.status === 404) throw new Error('Sheet not found — check the link');
     if (!r.ok) throw new Error(`Sheets API error ${r.status}`);

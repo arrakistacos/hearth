@@ -290,6 +290,7 @@ async function syncFeed(id, loud) {
     store.patchNode(id, { 'data.cache': { rows, fetchedAt: Date.now(), by: app.user.name, error: null } }, `fetched ${rows.length} rows into ${n.title}`);
     if (loud) toast(`Fetched ${rows.length} rows`, 'ok');
   } catch (e) {
+    if (e.authFailed) app.fb?.clearGoogleToken?.(); // forget the bad pass so Connect shows again
     store.patchNode(id, { 'data.cache.error': e.message, 'data.cache.fetchedAt': n.data.cache?.fetchedAt || null }, null, { undoable: false });
     if (loud) toast(e.message, 'err');
   }

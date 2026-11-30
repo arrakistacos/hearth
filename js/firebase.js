@@ -23,19 +23,21 @@ export async function initFirebase(cfg) {
 }
 
 const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
-export function storeGoogleToken(result) {
+// only a token from a sign-in that actually asked for Sheets access is usable for the feed
+export function storeGoogleToken(result, sheets) {
   const cred = F.authMod.GoogleAuthProvider.credentialFromResult(result);
-  if (cred?.accessToken) sessionStorage.setItem('hearth:gtoken', JSON.stringify({ t: cred.accessToken, exp: Date.now() + 55 * 60 * 1000 }));
+  if (cred?.accessToken && sheets) sessionStorage.setItem('hearth:gtoken', JSON.stringify({ t: cred.accessToken, exp: Date.now() + 55 * 60 * 1000, sheets: true }));
 }
 export function googleToken() {
-  try { const g = JSON.parse(sessionStorage.getItem('hearth:gtoken') || 'null'); return g && g.exp > Date.now() ? g.t : null; } catch { return null; }
+  try { const g = JSON.parse(sessionStorage.getItem('hearth:gtoken') || 'null'); return g && g.sheets && g.exp > Date.now() ? g.t : null; } catch { return null; }
 }
+export function clearGoogleToken() { sessionStorage.removeItem('hearth:gtoken'); }
 export async function signInGoogle({ sheets = true } = {}) {
   const p = new F.authMod.GoogleAuthProvider();
   if (sheets) p.addScope(SHEETS_SCOPE);
   p.setCustomParameters({ prompt: 'select_account' });
   const r = await F.authMod.signInWithPopup(F.auth, p);
-  storeGoogleToken(r);
+  storeGoogleToken(r, sheets);
   return r.user;
 }
 export async function reconnectGoogle() { return signInGoogle({ sheets: true }); }
