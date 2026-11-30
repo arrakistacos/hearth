@@ -199,6 +199,7 @@ app.showShortcuts = showShortcuts;
 app.action = async (name, id) => {
   if (name === 'openDashboard') { app.dashId = id; setView('dash'); }
   if (name === 'syncFeed') await syncFeed(id, true);
+  if (name === 'connectGoogle' && app.fb) { try { await app.fb.reconnectGoogle(); toast('Google Sheets connected', 'ok'); await syncFeed(id, true); refresh(); } catch (e) { toast(e.message, 'err'); } }
 };
 app.key = (k) => doKey(k);
 

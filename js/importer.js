@@ -146,13 +146,13 @@ export function buildFromWorkbook(XLSX, wb, { month } = {}) {
   const logs = {};
   let ly = 0;
   for (const p of people.filter((x) => x.kind === 'individual')) {
-    const en = wb.SheetNames.find((n) => norm(n).startsWith(norm(p.sheet)) && /expense/i.test(n)); const R = en && readers.get(en); if (!R) continue; p.expenseSheet = en.trim();
+    const en = wb.SheetNames.find((n) => norm(n).startsWith(norm(p.sheet)) && /expense/i.test(n)); const R = en && readers.get(en); if (!R) continue; p.expenseSheet = en;
     const rows = R.readTable(R.findHeader(['Date', 'Line item']), { gaps: 40 }).filter((r) => r.Amount != null && r.Amount !== '');
     const data = { owner: p.owner, rows: toMap(rows.map((r) => ({ date: toISODate(r.Date), line: r['Line item'] || '', desc: r['Description / store'] || '', amount: num(r.Amount), category: r['Category (auto)'] || '', notes: r.Notes || '' }))) };
     logs[p.owner] = node('ledger', `${p.owner} expenses`, X.logs, ly, data); link(L.expense, 'list', logs[p.owner], 'cats');
     ly += 260;
   }
-  const feed = node('sheetfeed', 'Gemini feed (Google Sheet)', X.logs, ly + 20, { mode: 'csv', url: '', sheetId: '', range: `${people.find((p) => p.expenseSheet)?.expenseSheet || 'Expenses'}!B5:H`, owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category (auto)', notes: 'Notes' }, cache: null });
+  const feed = node('sheetfeed', 'Gemini feed (Google Sheet)', X.logs, ly + 20, { mode: 'csv', url: '', sheetId: '', range: `'${(people.find((p) => p.expenseSheet)?.expenseSheet || 'Expenses').replace(/'/g, "''")}'!B5:H`, owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category (auto)', notes: 'Notes' }, cache: null });
   notes.push(node('note', 'Live feed', X.logs, ly + 250, { text: 'The two logs above are a snapshot of the workbook.\nTo go live: paste the published-CSV link (or sign in with Google + sheet URL) into the feed node, then wire it into a budget sheet’s Expenses socket instead of the snapshot log — otherwise rows are counted twice.', tint: 'yellow' }));
   void feed;
 

@@ -140,9 +140,10 @@ export class Inspector {
     }
     if (kind === 'feed') {
       const c = n.data.cache; const rows = c?.rows || [];
-      return `<div class="card-mini"><div class="cm-h">Feed</div>${c?.error ? `<div class="flag amber">${esc(c.error)}</div>` : ''}<div class="pl"><span>Rows</span><b>${rows.length}</b></div><div class="pl"><span>Last fetched</span><b>${c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString() : 'never'}</b></div>${c?.by ? `<div class="pl"><span>By</span><b>${esc(c.by)}</b></div>` : ''}
+      const needGoogle = n.data.mode === 'api' && !this.app.fb?.googleToken?.();
+      return `<div class="card-mini"><div class="cm-h">Feed</div>${needGoogle ? (this.app.fb ? '<button class="btn sm block" data-action="connectGoogle">Connect Google Sheets (read-only)</button>' : '<div class="flag info">The Sheets API needs Firebase sign-in (not available in local mode).</div>') : ''}${c?.error ? `<div class="flag amber">${esc(c.error)}</div>` : ''}<div class="pl"><span>Rows</span><b>${rows.length}</b></div><div class="pl"><span>Last fetched</span><b>${c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString() : 'never'}</b></div>${c?.by ? `<div class="pl"><span>By</span><b>${esc(c.by)}</b></div>` : ''}
         ${rows.slice(-5).reverse().map((x) => `<div class="pl sm"><span>${esc(x.date)} · ${esc(x.desc || x.line)}</span><b>${money(num(x.amount), true)}</b></div>`).join('')}
-        <p class="muted sm">${n.data.mode === 'csv' ? 'In Google Sheets: File → Share → Publish to web → pick the expense tab → CSV → copy the link. Anyone with that link can read the tab.' : 'Uses the Google account you signed in with (read-only Sheets access). Paste the spreadsheet URL; range like <code>My Expenses!B5:H</code>.'}</p></div>`;
+        <p class="muted sm">${n.data.mode === 'csv' ? 'In Google Sheets: File → Share → Publish to web → pick the expense tab → CSV → copy the link. Anyone with that link can read the tab.' : 'Uses the Google account you signed in with (read-only Sheets access). Paste the spreadsheet URL; range like <code>'My Expenses'!B5:H</code> — the tab name exactly as it appears, in single quotes.'}</p></div>`;
     }
     if (kind === 'dashInputs') {
       const es = [...this.store.edges.values()].filter((e) => e.to.n === n.id);
