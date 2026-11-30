@@ -137,6 +137,22 @@ export class Inspector {
     }
     return html + '</details>';
   }
+  // read-only, searchable list of what the feed pulled in (newest first)
+  feedRowsHTML(n, rows) {
+    if (!rows.length) return '';
+    const key = `${n.id}:feedrows`; const isOpen = this.open[key] ?? true;
+    const q = (this.search[key] || '').toLowerCase();
+    let list = [...rows].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    if (q) list = list.filter((x) => `${x.date} ${x.line} ${x.desc} ${x.category} ${x.notes} ${x.amount}`.toLowerCase().includes(q));
+    const pg = this.page[key] || 0; const shown = list.slice(pg * PAGE, pg * PAGE + PAGE);
+    const month = this.app.month; const mTotal = rows.filter((x) => String(x.date).startsWith(month)).reduce((s, x) => s + num(x.amount), 0);
+    return `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Fetched rows <small>${rows.length} · ${monthLabel(month)} ${money(mTotal)}</small></summary>
+      <div class="tbl-tools"><input placeholder="Search…" data-search="${esc(key)}" value="${esc(this.search[key] || '')}"></div>
+      <div class="tg" style="--cols:minmax(92px,1fr) minmax(110px,1.4fr) minmax(130px,2fr) minmax(76px,1fr) minmax(100px,1.3fr)"><div class="tr th"><span>Date</span><span>Line item</span><span>Description / store</span><span>Amount</span><span>Category</span></div>
+      ${shown.map((x) => `<div class="tr ro"><span>${esc(x.date)}</span><span>${esc(x.line)}</span><span title="${esc(x.notes || '')}">${esc(x.desc)}</span><span class="n ${num(x.amount) < 0 ? 'pos' : ''}">${money(num(x.amount), true)}</span><span>${esc(x.category)}</span></div>`).join('')}</div>
+      ${list.length > PAGE ? `<div class="pager"><button class="btn sm" data-pg="${key}:-1" ${pg ? '' : 'disabled'}>‹</button><span>${pg * PAGE + 1}–${Math.min(list.length, pg * PAGE + PAGE)} of ${list.length}</span><button class="btn sm" data-pg="${key}:1" ${(pg + 1) * PAGE >= list.length ? 'disabled' : ''}>›</button></div>` : ''}
+      <div class="tbl-sum">Read-only — edit rows in the Google Sheet; they come in on the next fetch.</div></details>`;
+  }
   allocHTML(n, r) {
     const S = r.summary || {}; const outs = S.flowsOut || []; const ins = S.flowsIn || [];
     const key = `${n.id}:alloc`; const isOpen = this.open[key] ?? true;
@@ -180,7 +196,7 @@ export class Inspector {
       const c = n.data.cache; const rows = c?.rows || [];
       const api = n.data.mode === 'api'; const has = !!this.app.fb?.googleToken?.();
       return `<div class="card-mini"><div class="cm-h">Feed</div>${api ? (this.app.fb ? `<button class="btn sm block ${has ? '' : 'primary'}" data-action="connectGoogle">${has ? 'Reconnect Google Sheets' : 'Connect Google Sheets (read-only)'}</button>${has ? '<div class="muted sm">Connected for this browser session.</div>' : ''}` : '<div class="flag info">The Sheets API needs Firebase sign-in (not available in local mode).</div>') : ''}${c?.error ? `<div class="flag amber">${esc(c.error)}</div>` : ''}<div class="pl"><span>Rows</span><b>${rows.length}</b></div><div class="pl"><span>Last fetched</span><b>${c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString() : 'never'}</b></div>${c?.by ? `<div class="pl"><span>By</span><b>${esc(c.by)}</b></div>` : ''}
-        ${rows.slice(-5).reverse().map((x) => `<div class="pl sm"><span>${esc(x.date)} · ${esc(x.desc || x.line)}</span><b>${money(num(x.amount), true)}</b></div>`).join('')}
+        ${this.feedRowsHTML(n, rows)}
         <p class="muted sm">${n.data.mode === 'csv' ? 'Paste the sheet’s normal link (Share → Copy link) with the sheet set to “Anyone with the link → Viewer”, or a File → Share → Publish to web → CSV link. Either way, anyone holding that link can read the tab.' : 'Reads the sheet through your own Google sign-in (read-only) — nothing is shared or published. Paste the sheet’s normal link and the tab name exactly as it appears at the bottom of the sheet.'}</p></div>`;
     }
     if (kind === 'plan') {

@@ -373,3 +373,6 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 
 .tr select.need { border-color: var(--warning) !important; background: color-mix(in srgb, var(--warning) 10%, var(--input)) !important; }
 .edge-pop select { min-width: 0; }
+
+.tr.ro > span { font-size: 12px; padding: 3px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); }
+.tr.ro > span.n { text-align: right; font-variant-numeric: tabular-nums; }
