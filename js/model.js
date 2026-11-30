@@ -1,5 +1,5 @@
 // Node type registry: sockets, defaults, inspector layout and compute functions.
-import { num, rowsOf, toMonthly, monthOf, monthDiff, addMonths, norm, sum, money, moneyShort, pct, PERIOD_SHORT, todayISO, monthLabel } from './util.js';
+import { keyRows, num, rowsOf, toMonthly, monthOf, monthDiff, addMonths, norm, sum, money, moneyShort, pct, PERIOD_SHORT, todayISO, monthLabel } from './util.js';
 
 export const TYPES = {
   list: { label: 'List', color: '#c7c729' },
@@ -170,8 +170,8 @@ export const NODE_TYPES = {
   sheetfeed: {
     label: 'Google Sheet Feed', cat: 'Data', w: 240,
     desc: 'Pulls expense rows from one tab of a Google Sheet (the one Gemini updates). Paste the sheet link and the tab name. “Link” mode needs the sheet shared as “anyone with the link can view” (or published to the web); “Private” mode reads it through your own Google sign-in.',
-    inputs: [], outputs: [{ k: 'ledger', label: 'Transactions', t: 'ledger' }, { k: 'total', label: 'This month', t: 'number' }],
-    defaults: () => ({ mode: 'api', url: '', tab: '', range: '', owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category', notes: 'Notes' }, cache: null }),
+    inputs: [{ k: 'cats', label: 'Categories', t: 'list' }], outputs: [{ k: 'ledger', label: 'Transactions', t: 'ledger' }, { k: 'total', label: 'This month', t: 'number' }],
+    defaults: () => ({ mode: 'api', url: '', tab: '', range: '', owner: '', auto: true, overrides: {}, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category', notes: 'Notes' }, cache: null }),
     ui: [
       { f: 'owner', label: 'Owner', type: 'text' },
       { f: 'mode', label: 'Source', type: 'select', options: ['api', 'csv'], labels: { api: 'Private — Google Sheets API (your Google sign-in)', csv: 'Link — shared or published sheet' } },
@@ -181,15 +181,25 @@ export const NODE_TYPES = {
       { group: 'Advanced: range & column headers', fields: [{ f: 'range', label: 'Range (Private mode, used when Tab name is blank)', type: 'text', placeholder: "'Tab name'!A:G" }, ...['date', 'line', 'desc', 'amount', 'category', 'notes'].map((k) => ({ f: `map.${k}`, label: `${k} column`, type: 'text' }))] },
       { action: 'syncFeed', label: 'Fetch now' },
       { preview: 'feed' },
+      { preview: 'feedrows' },
     ],
     compute(node, inp, ctx) {
-      const c = node.data.cache; const flags = [];
-      const rows = (c?.rows || []).map((r, i) => ({ ...r, id: r.id || `f${i}`, month: monthOf(r.date), amount: num(r.amount), owner: r.owner || node.data.owner || '', src: node.title }));
+      const c = node.data.cache; const flags = []; const ov = node.data.overrides || {};
+      // your edits (line item / category / skip) live in overrides keyed by a stable row hash, so refetching never undoes or duplicates them
+      const feedRows = keyRows(c?.rows).map((r) => {
+        const o = ov[r.k] || {};
+        return { ...r, id: r.k, month: monthOf(r.date), amount: num(r.amount), owner: r.owner || node.data.owner || '', src: node.title,
+          sheetLine: r.line || '', sheetCategory: r.category || '', line: o.line ?? r.line ?? '', category: o.category ?? r.category ?? '', skip: !!o.skip, edited: Object.keys(o).length > 0 };
+      });
+      const rows = feedRows.filter((r) => !r.skip);
+      const cats = listNames(inp.cats).map(norm);
+      if (cats.length) { const off = rows.filter((r) => r.category && !cats.includes(norm(r.category))); if (off.length) flags.push(flag('info', `${off.length} row${off.length > 1 ? 's use' : ' uses'} categories not in the list (${[...new Set(off.map((r) => r.category))].slice(0, 4).join(', ')})`, { key: 'offcats' })); }
+      const orphan = Object.keys(ov).filter((k) => !feedRows.some((r) => r.k === k)).length;
       if (c?.error) flags.push(flag('amber', `Feed error: ${c.error}`));
       else if (!c?.fetchedAt) flags.push(flag('info', 'Feed has not been fetched yet'));
       else if (Date.now() - c.fetchedAt > 3 * 864e5) flags.push(flag('info', `Feed last fetched ${new Date(c.fetchedAt).toLocaleDateString()}`));
       const m = rows.filter((r) => r.month === ctx.month);
-      return { out: { ledger: rows, total: sum(m, 'amount') }, flags, preview: [{ l: monthLabel(ctx.month), v: money(sum(m, 'amount')) }, { l: 'Rows', v: rows.length }, { l: 'Fetched', v: c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never' }] };
+      return { out: { ledger: rows, total: sum(m, 'amount') }, flags, feedRows, orphan, preview: [{ l: monthLabel(ctx.month), v: money(sum(m, 'amount')) }, { l: 'Rows', v: rows.length }, ...(feedRows.some((r) => r.edited) ? [{ l: 'Edited by you', v: feedRows.filter((r) => r.edited).length }] : []), { l: 'Fetched', v: c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never' }] };
     },
   },
   filter: {

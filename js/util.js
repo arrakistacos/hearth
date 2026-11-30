@@ -136,3 +136,11 @@ export function assignFrames(nodes) {
   }
   return nodes;
 }
+
+// stable short key for a fetched row: same date + store + amount → same key on every refetch
+// (a 2nd identical row on the same day gets #2), so manual edits stick to the right row
+export function hashKey(s) { let h = 2166136261; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); } return `r${(h >>> 0).toString(36)}`; }
+export function keyRows(rows) {
+  const seen = new Map();
+  return (rows || []).map((r) => { const base = `${String(r.date || '')}|${norm(r.desc)}|${num(r.amount).toFixed(2)}`; const n = (seen.get(base) || 0) + 1; seen.set(base, n); return { ...r, k: hashKey(n > 1 ? `${base}#${n}` : base) }; });
+}

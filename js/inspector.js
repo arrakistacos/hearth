@@ -31,7 +31,7 @@ export class Inspector {
   show(id) { this.id = id; this.render(); }
 
   render(force) {
-    const ae = document.activeElement; const keep = ae && this.el.contains(ae) && ae.dataset.edge ? { edge: ae.dataset.edge, ek: ae.dataset.ek, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, path: 1 } : ae && this.el.contains(ae) && ae.dataset.path ? { path: ae.dataset.path, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, search: ae.dataset.search } : ae && this.el.contains(ae) && ae.dataset.search ? { search: ae.dataset.search, s: ae.selectionStart } : null;
+    const ae = document.activeElement; const keep = ae && this.el.contains(ae) && ae.dataset.ov ? { ov: ae.dataset.ov, ok: ae.dataset.ok, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, path: 1 } : ae && this.el.contains(ae) && ae.dataset.edge ? { edge: ae.dataset.edge, ek: ae.dataset.ek, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, path: 1 } : ae && this.el.contains(ae) && ae.dataset.path ? { path: ae.dataset.path, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, search: ae.dataset.search } : ae && this.el.contains(ae) && ae.dataset.search ? { search: ae.dataset.search, s: ae.selectionStart } : null;
     const sel = [...this.app.selection];
     if (sel.length > 1) { this.el.innerHTML = this.multiHTML(sel); return; }
     const n = this.node;
@@ -48,7 +48,7 @@ export class Inspector {
     html += `<div class="insp-foot"><button class="btn sm" data-act="notes">💬 Notes${cm ? ` (${cm})` : ''}</button><button class="btn sm" data-act="history">History</button><button class="btn sm" data-act="focus">Find on canvas</button></div>`;
     this.el.innerHTML = html;
     if (keep) {
-      const el = keep.edge ? this.el.querySelector(`[data-edge="${keep.edge}"][data-ek="${keep.ek}"]`) : keep.path ? this.el.querySelector(`[data-path="${CSS.escape(keep.path)}"]`) : this.el.querySelector(`[data-search="${CSS.escape(keep.search)}"]`);
+      const el = keep.ov ? this.el.querySelector(`[data-ov="${keep.ov}"][data-ok="${keep.ok}"]`) : keep.edge ? this.el.querySelector(`[data-edge="${keep.edge}"][data-ek="${keep.ek}"]`) : keep.path ? this.el.querySelector(`[data-path="${CSS.escape(keep.path)}"]`) : this.el.querySelector(`[data-search="${CSS.escape(keep.search)}"]`);
       if (el) { if (keep.path && el.value !== keep.val && el.type !== 'checkbox') el.value = keep.val; el.focus(); try { el.setSelectionRange(keep.s, keep.e ?? keep.s); } catch { } }
     }
   }
@@ -137,21 +137,31 @@ export class Inspector {
     }
     return html + '</details>';
   }
-  // read-only, searchable list of what the feed pulled in (newest first)
-  feedRowsHTML(n, rows) {
-    if (!rows.length) return '';
+  // every fetched row, one month per page; line item / category / skip are editable and stored as overrides
+  feedRowsHTML(n, r) {
+    const rows = r.feedRows || []; if (!rows.length) return '';
     const key = `${n.id}:feedrows`; const isOpen = this.open[key] ?? true;
+    const months = [...new Set(rows.map((x) => x.month).filter(Boolean))].sort().reverse();
+    let mon = (this.feedMonth ||= {})[n.id]; if (!months.includes(mon)) mon = months.includes(this.app.month) ? this.app.month : months[0];
+    this.feedMonth[n.id] = mon; const mi = months.indexOf(mon);
     const q = (this.search[key] || '').toLowerCase();
-    let list = [...rows].sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    if (q) list = list.filter((x) => `${x.date} ${x.line} ${x.desc} ${x.category} ${x.notes} ${x.amount}`.toLowerCase().includes(q));
-    const pg = this.page[key] || 0; const shown = list.slice(pg * PAGE, pg * PAGE + PAGE);
-    const month = this.app.month; const mTotal = rows.filter((x) => String(x.date).startsWith(month)).reduce((s, x) => s + num(x.amount), 0);
-    return `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Fetched rows <small>${rows.length} · ${monthLabel(month)} ${money(mTotal)}</small></summary>
-      <div class="tbl-tools"><input placeholder="Search…" data-search="${esc(key)}" value="${esc(this.search[key] || '')}"></div>
-      <div class="tg" style="--cols:minmax(92px,1fr) minmax(110px,1.4fr) minmax(130px,2fr) minmax(76px,1fr) minmax(100px,1.3fr)"><div class="tr th"><span>Date</span><span>Line item</span><span>Description / store</span><span>Amount</span><span>Category</span></div>
-      ${shown.map((x) => `<div class="tr ro"><span>${esc(x.date)}</span><span>${esc(x.line)}</span><span title="${esc(x.notes || '')}">${esc(x.desc)}</span><span class="n ${num(x.amount) < 0 ? 'pos' : ''}">${money(num(x.amount), true)}</span><span>${esc(x.category)}</span></div>`).join('')}</div>
-      ${list.length > PAGE ? `<div class="pager"><button class="btn sm" data-pg="${key}:-1" ${pg ? '' : 'disabled'}>‹</button><span>${pg * PAGE + 1}–${Math.min(list.length, pg * PAGE + PAGE)} of ${list.length}</span><button class="btn sm" data-pg="${key}:1" ${(pg + 1) * PAGE >= list.length ? 'disabled' : ''}>›</button></div>` : ''}
-      <div class="tbl-sum">Read-only — edit rows in the Google Sheet; they come in on the next fetch.</div></details>`;
+    let list = q ? rows.filter((x) => `${x.date} ${x.line} ${x.desc} ${x.category} ${x.notes} ${x.amount}`.toLowerCase().includes(q)) : rows.filter((x) => x.month === mon);
+    list = [...list].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const total = list.filter((x) => !x.skip).reduce((s, x) => s + num(x.amount), 0);
+    const cats = (Array.isArray(this.inputs().cats) ? this.inputs().cats : []).map((c) => c?.name ?? c).filter(Boolean);
+    const catSel = (x) => { const opts = [...new Set(['', ...cats, x.category, x.sheetCategory].filter((v) => v !== undefined))]; return `<select data-ov="${x.k}" data-ok="category" class="${x.category !== x.sheetCategory ? 'ovr' : ''}" title="${x.category !== x.sheetCategory ? `Sheet says “${esc(x.sheetCategory)}”` : ''}">${opts.map((o) => `<option value="${esc(o)}" ${o === x.category ? 'selected' : ''}>${esc(o || '—')}</option>`).join('')}</select>`; };
+    const edited = rows.filter((x) => x.edited).length;
+    let html = `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Transactions <small>${rows.length} fetched${edited ? ` · ${edited} edited by you` : ''}</small></summary>
+      <div class="mpager">${q ? `<span>Search results · all months</span>` : `<button class="btn sm" data-fm="${mi + 1}" ${mi >= months.length - 1 ? 'disabled' : ''} title="Older month">‹</button><b>${monthLabel(mon, true)}</b><button class="btn sm" data-fm="${mi - 1}" ${mi <= 0 ? 'disabled' : ''} title="Newer month">›</button>`}<span class="muted">${list.length} rows · ${money(total, true)}</span></div>
+      <div class="tbl-tools"><input placeholder="Search all months…" data-search="${esc(key)}" value="${esc(this.search[key] || '')}"></div>
+      <datalist id="dl-lines-${n.id}">${this.linesFor(n).map((l) => `<option value="${esc(l)}">`).join('')}</datalist>
+      <div class="tg" style="--cols:minmax(92px,.9fr) minmax(120px,1.4fr) minmax(130px,1.8fr) minmax(80px,.9fr) minmax(110px,1.3fr) 30px 22px"><div class="tr th"><span>Date</span><span>Line item</span><span>Description / store</span><span>Amount</span><span>Category</span><span title="Skip: leave this row out of every total">Skip</span><span></span></div>
+      ${list.map((x) => `<div class="tr feedrow${x.skip ? ' skipped' : ''}"><span class="ro">${esc(x.date)}</span>
+        <input data-ov="${x.k}" data-ok="line" value="${esc(x.line)}" list="dl-lines-${n.id}" class="${x.line !== x.sheetLine ? 'ovr' : ''}" title="${x.line !== x.sheetLine ? `Sheet says “${esc(x.sheetLine)}”` : ''}">
+        <span class="ro" title="${esc(x.notes || '')}">${esc(x.desc)}</span><span class="ro n ${num(x.amount) < 0 ? 'pos' : ''}">${money(num(x.amount), true)}</span>${catSel(x)}
+        <input type="checkbox" data-ov="${x.k}" data-ok="skip" ${x.skip ? 'checked' : ''}>${x.edited ? `<button class="rdel" data-ovreset="${x.k}" title="Undo your edits to this row (use the sheet's values)">↺</button>` : '<span></span>'}</div>`).join('')}</div>
+      <div class="tbl-sum">Line item, category and Skip are yours to change — they're kept by a fingerprint of each row (date + store + amount), so refetching never undoes them or creates duplicates. Edits show with a blue edge; ↺ restores the sheet's values.${r.orphan ? ` ${r.orphan} edit${r.orphan > 1 ? 's are' : ' is'} for rows no longer in the sheet.` : ''}</div></details>`;
+    return html;
   }
   allocHTML(n, r) {
     const S = r.summary || {}; const outs = S.flowsOut || []; const ins = S.flowsIn || [];
@@ -196,9 +206,9 @@ export class Inspector {
       const c = n.data.cache; const rows = c?.rows || [];
       const api = n.data.mode === 'api'; const has = !!this.app.fb?.googleToken?.();
       return `<div class="card-mini"><div class="cm-h">Feed</div>${api ? (this.app.fb ? `<button class="btn sm block ${has ? '' : 'primary'}" data-action="connectGoogle">${has ? 'Reconnect Google Sheets' : 'Connect Google Sheets (read-only)'}</button>${has ? '<div class="muted sm">Connected for this browser session.</div>' : ''}` : '<div class="flag info">The Sheets API needs Firebase sign-in (not available in local mode).</div>') : ''}${c?.error ? `<div class="flag amber">${esc(c.error)}</div>` : ''}<div class="pl"><span>Rows</span><b>${rows.length}</b></div><div class="pl"><span>Last fetched</span><b>${c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString() : 'never'}</b></div>${c?.by ? `<div class="pl"><span>By</span><b>${esc(c.by)}</b></div>` : ''}
-        ${this.feedRowsHTML(n, rows)}
         <p class="muted sm">${n.data.mode === 'csv' ? 'Paste the sheet’s normal link (Share → Copy link) with the sheet set to “Anyone with the link → Viewer”, or a File → Share → Publish to web → CSV link. Either way, anyone holding that link can read the tab.' : 'Reads the sheet through your own Google sign-in (read-only) — nothing is shared or published. Paste the sheet’s normal link and the tab name exactly as it appears at the bottom of the sheet.'}</p></div>`;
     }
+    if (kind === 'feedrows') return this.feedRowsHTML(n, r);
     if (kind === 'plan') {
       const S = r.summary; if (!S) return '';
       const row = (l, v, c = '') => `<div class="pl"><span>${l}</span><b class="${c}">${v}</b></div>`;
@@ -220,6 +230,17 @@ export class Inspector {
   onChange(e) {
     const t = e.target; const n = this.node;
     if (t.dataset.field === 'title' && n) { const v = t.value.trim(); if (v && v !== n.title) this.store.patchNode(n.id, { title: v }, `renamed ${n.title} → ${v}`); return; }
+    if (t.dataset.ov && n) {
+      const k = t.dataset.ov, f = t.dataset.ok; const row = (this.app.result?.results.get(n.id)?.feedRows || []).find((x) => x.k === k); if (!row) return;
+      const v = t.type === 'checkbox' ? t.checked : t.value;
+      const sheetV = f === 'line' ? row.sheetLine : f === 'category' ? row.sheetCategory : false;
+      const cur = { ...(n.data.overrides?.[k] || {}) };
+      if (v === sheetV || (f === 'skip' && !v)) delete cur[f]; else cur[f] = v;
+      const fields = { [`data.overrides.${k}`]: Object.keys(cur).length ? cur : DEL };
+      // a new line item fills in that line's category when you haven't picked one
+      if (f === 'line' && v && !('category' in cur)) { const c = this.categoryForLine(n, v); if (c && c !== row.sheetCategory) fields[`data.overrides.${k}`] = { ...cur, category: c }; }
+      this.store.patchNode(n.id, fields, `${n.title}: ${row.desc} ${f === 'skip' ? (v ? 'skipped' : 'un-skipped') : `${f} → “${v}”`}`); return;
+    }
     if (t.dataset.edge) {
       const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
       const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
@@ -274,6 +295,8 @@ export class Inspector {
     }
     if (t.dataset.del) { const [tb, rid] = t.dataset.del.split('.'); const row = n.data[tb]?.[rid]; this.store.patchNode(n.id, { [`data.${tb}.${rid}`]: DEL }, `removed “${row?.name || row?.desc || row?.text || row?.program || row?.task || 'row'}” from ${n.title}`); return; }
     if (t.dataset.goto) { this.app.focusNode(t.dataset.goto); return; }
+    if (t.dataset.fm !== undefined && t.dataset.fm !== '') { const r = this.app.result?.results.get(n.id); const months = [...new Set((r?.feedRows || []).map((x) => x.month).filter(Boolean))].sort().reverse(); const m = months[+t.dataset.fm]; if (m) { this.feedMonth[n.id] = m; this.render(true); } return; }
+    if (t.dataset.ovreset) { const row = (this.app.result?.results.get(n.id)?.feedRows || []).find((x) => x.k === t.dataset.ovreset); this.store.patchNode(n.id, { [`data.overrides.${t.dataset.ovreset}`]: DEL }, `${n.title}: restored sheet values for ${row?.desc || 'a row'}`); return; }
     if (t.dataset.deledge) { const e = this.store.edges.get(t.dataset.deledge); this.store.removeEdges([t.dataset.deledge], `stopped allocation ${n.title} → ${this.store.node(e?.to.n)?.title}`); return; }
     if (t.dataset.pg) { const [k1, k2, dir] = t.dataset.pg.split(':'); const key = `${k1}:${k2}`; this.page[key] = Math.max(0, (this.page[key] || 0) + +dir); this.render(true); return; }
     if (t.dataset.action) { this.app.action(t.dataset.action, n.id); return; }

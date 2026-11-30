@@ -376,3 +376,10 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 
 .tr.ro > span { font-size: 12px; padding: 3px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); }
 .tr.ro > span.n { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* feed transactions */
+.mpager { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; } .mpager b { min-width: 110px; text-align: center; } .mpager .muted { margin-left: auto; font-size: 12px; }
+.tr.feedrow > .ro { font-size: 12px; padding: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; align-self: center; }
+.tr.feedrow > .ro.n { text-align: right; font-variant-numeric: tabular-nums; }
+.tr input.ovr, .tr select.ovr { box-shadow: inset 3px 0 var(--accent); }
+.tr.feedrow.skipped > * { opacity: .45; text-decoration: line-through; } .tr.feedrow.skipped > input[type=checkbox] { opacity: 1; }

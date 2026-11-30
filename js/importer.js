@@ -154,6 +154,7 @@ export function buildFromWorkbook(XLSX, wb, { month } = {}) {
   }
   const feed = node('sheetfeed', 'Gemini feed (Google Sheet)', X.logs, ly + 20, { mode: 'api', url: '', tab: '', range: '', owner: people.find((p) => p.expenseSheet)?.owner || '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category', notes: 'Notes' }, cache: null });
   notes.push(node('note', 'Live feed', X.logs, ly + 250, { text: 'The two logs above are a snapshot of the workbook.\nTo go live: paste the published-CSV link (or sign in with Google + sheet URL) into the feed node, then wire it into a budget sheet’s Expenses socket instead of the snapshot log — otherwise rows are counted twice.', tint: 'yellow' }));
+  link(L.expense, 'list', feed, 'cats');
   void feed;
 
   // ---- people nodes

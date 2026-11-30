@@ -11,7 +11,7 @@ It's a static site with no build step, so it runs on GitHub Pages. Firebase hand
 | **Category List** | A shared list of expense, asset, debt, income or account categories. Lists can extend other lists. |
 | **Budget Sheet** | One person, or the joint household. Holds income, monthly budget lines (each per month, year, paycheck, week…), balances, cards and profile. It takes spending from expense logs and sends money out on its orange **Allocate $** socket. |
 | **Expense Log** | Transactions. The line item matches a budget line, and the category fills in from that line. |
-| **Google Sheet Feed** | Reads the expense tab that Gemini updates, from a published CSV link or through the Sheets API with your Google login. |
+| **Google Sheet Feed** | Reads one tab of the Google Sheet that Gemini updates (privately through your Google sign-in, or by link). All fetched rows are listed a month at a time; you can change a row's line item or category, or skip it. Your edits are pinned to a fingerprint of the row (date + store + amount), so refetching never undoes them or creates duplicates. Wire a Category List into it for the category dropdown. |
 | **Filter / Sum By** | Picks out transactions (by owner, category, text, period) and groups them into a table. |
 | **Goal** | A target, an amount saved and a due date. Money flowing in shows whether it's on track or how much it needs per month. Status: **Draft** (proposal in work, no flags), **Open** (seeking funding, checked for on-track), **Completed** (funded & secured), **Closed** (abandoned) — Completed/Closed goals flag any money still flowing in. |
 | **Trip** | A budget split into line items, with funding, actual spending and points offset. |
