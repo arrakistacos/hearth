@@ -386,10 +386,11 @@ export class GraphEditor {
       if (e.ctrlKey || (this.s.wheel || 'zoom') === 'zoom' && !e.shiftKey) this.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
       else { this.view.x -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; this.view.y -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; this.applyView(); }
     }, { passive: false });
-    root.addEventListener('pointerdown', (e) => this.down(e));
-    window.addEventListener('pointermove', (e) => this.move(e));
-    window.addEventListener('pointerup', (e) => this.up(e));
-    root.addEventListener('dblclick', (e) => this.dbl(e));
+    root.addEventListener('pointerdown', (e) => (e.pointerType === 'touch' ? this.tDown(e) : this.down(e)));
+    window.addEventListener('pointermove', (e) => (e.pointerType === 'touch' ? this.tMove(e) : this.move(e)));
+    window.addEventListener('pointerup', (e) => (e.pointerType === 'touch' ? this.tUp(e) : this.up(e)));
+    window.addEventListener('pointercancel', (e) => { if (e.pointerType === 'touch') this.tUp(e, true); });
+    root.addEventListener('dblclick', (e) => { if (Date.now() - (this._lastTouch || 0) < 800) return; this.dbl(e); });
     root.querySelector('.gtools').addEventListener('click', (e) => { const t = e.target.closest('button')?.dataset.t; if (t) this.tool(t, e); });
     this.mini.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.miniGo(e); this.miniDrag = true; });
     window.addEventListener('pointerup', () => { this.miniDrag = false; });
@@ -422,7 +423,87 @@ export class GraphEditor {
     this.store.batch(es.map((e) => ({ t: 'patch', col: 'edges', id: e.id, fields: { folded: fold } })), fold ? 'folded dashboard links' : 'unfolded dashboard links');
   }
 
-  hitSock(t) { const s = t.closest?.('[data-sock]'); if (!s) return null; const id = s.closest('.node')?.dataset.id; const [side, k] = s.dataset.sock.split(':'); return { n: id, side, k, el: s }; }
+  // fingers are imprecise: pick the socket whose centre is closest to the touch (within ~26px)
+  nearestSock(x, y, side) {
+    let best = null, bd = 26;
+    for (const el of this.root.querySelectorAll('.node .sock')) {
+      if (side && !el.dataset.sock?.startsWith(side)) continue;
+      const r = el.getBoundingClientRect(); if (!r.width) continue;
+      const d = Math.hypot(r.left + r.width / 2 - x, r.top + r.height / 2 - y); if (d < bd) { bd = d; best = el; }
+    }
+    return best;
+  }
+  hitSock(t) { if (!t) return null; const s = t.closest?.('[data-sock]'); if (!s) return null; const id = s.closest('.node')?.dataset.id; const [side, k] = s.dataset.sock.split(':'); return { n: id, side, k, el: s }; }
+
+  // ------------------------------------------------------------ touch
+  // one finger: drag nodes / sockets like a mouse, or pan on empty canvas · two fingers: pinch-zoom + pan
+  // long-press: context menu (add node on empty space) · double-tap a node: open it in the Inspector
+  tDown(e) {
+    if (e.target.closest('.gtools,.minimap')) return;
+    this._lastTouch = Date.now();
+    (this.touches ||= new Map()).set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!this._touchHint) { this._touchHint = localStorage.getItem('hearth:touchhint'); if (!this._touchHint) { this._touchHint = 1; localStorage.setItem('hearth:touchhint', 1); toast('Drag to pan · pinch to zoom · double-tap a node to edit · long-press for the menu'); } }
+    if (this.touches.size === 2) {
+      clearTimeout(this._lp);
+      const d = this.drag; if (d?.kind === 'move' && d.moved) this.commitMove(d); else if (d?.kind === 'move') this.revertMove(d);
+      if (d?.kind === 'wire') this.renderWires();
+      const [a, b] = [...this.touches.values()];
+      this.drag = { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: this.view.z, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, v0: { ...this.view } };
+      return;
+    }
+    if (this.touches.size > 2) return;
+    this._touchSock = e.target.closest('[data-act]') ? null : this.nearestSock(e.clientX, e.clientY);
+    const onEmpty = !this._touchSock && !e.target.closest('.node,.frame,[data-edge],[data-sock],[data-act]');
+    clearTimeout(this._lp);
+    this._lpAt = { x: e.clientX, y: e.clientY, target: e.target, fired: false };
+    this._lp = setTimeout(() => { // long-press = right-click
+      if (!this._lpAt || this.touches.size !== 1) return; this._lpAt.fired = true;
+      const d = this.drag; if (d?.kind === 'move') this.revertMove(d); this.drag = null;
+      navigator.vibrate?.(15);
+      this.context({ target: this._lpAt.target, clientX: this._lpAt.x, clientY: this._lpAt.y });
+    }, 550);
+    if (onEmpty) { this.app.closeFloating?.(); this.downAt = { x: e.clientX, y: e.clientY, t: Date.now() }; this.drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: this.view.x, vy: this.view.y, tap: true }; return; }
+    this.down(e);
+  }
+  tMove(e) {
+    if (!this.touches?.has(e.pointerId)) return;
+    this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this._lpAt && Math.hypot(e.clientX - this._lpAt.x, e.clientY - this._lpAt.y) > 9) { clearTimeout(this._lp); this._lpAt = null; }
+    const d = this.drag;
+    if (d?.kind === 'pinch' && this.touches.size >= 2) {
+      const [a, b] = [...this.touches.values()]; const R = this.root.getBoundingClientRect();
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1, m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const z = clamp(d.z0 * dist / d.d0, 0.15, 2.5);
+      const wx = (d.m0.x - R.left - d.v0.x) / d.v0.z, wy = (d.m0.y - R.top - d.v0.y) / d.v0.z; // world point under the starting midpoint
+      this.view = { z, x: m.x - R.left - wx * z, y: m.y - R.top - wy * z }; this.applyView(); return;
+    }
+    if (d?.kind === 'pan' && d.tap && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 6) d.tap = false;
+    this.move(e);
+  }
+  tUp(e, cancelled) {
+    if (!this.touches?.has(e.pointerId)) return;
+    this.touches.delete(e.pointerId); clearTimeout(this._lp);
+    const lp = this._lpAt; this._lpAt = null;
+    const d = this.drag;
+    if (d?.kind === 'pinch') { if (!this.touches.size) this.drag = null; return; } // stay idle until all fingers lift
+    if (lp?.fired) { this.drag = null; return; }
+    if (cancelled) { if (d?.kind === 'move') this.revertMove(d); this.drag = null; this.renderWires(); return; }
+    // taps: empty canvas clears selection; double-tap opens a node (or the add menu on empty space)
+    const tapNode = e.target.closest?.('.node,.frame'); const now = Date.now();
+    const isTap = d?.kind === 'pan' ? d.tap : d?.kind === 'move' && !d.moved;
+    if (d?.kind === 'pan' && d.tap) this.app.select([]);
+    if (isTap) {
+      const id = tapNode?.dataset.id || '';
+      if (this._tap && now - this._tap.t < 320 && this._tap.id === id && Math.hypot(e.clientX - this._tap.x, e.clientY - this._tap.y) < 30) {
+        this._tap = null; this.drag = null;
+        if (id) this.app.openInspector(id); else this.addMenu(e.clientX, e.clientY);
+        return;
+      }
+      this._tap = { t: now, id, x: e.clientX, y: e.clientY };
+    }
+    this.up(e);
+  }
+  revertMove(d) { for (const [id, p] of d.start || []) { const n = this.store.node(id); if (n) { n.x = p.x; n.y = p.y; if (n.type !== 'frame') this.place(n); } } this.renderFrames(this.app.selection); this.renderWires(); }
 
   down(e) {
     if (e.target.closest('.gtools,.minimap')) return;
@@ -445,7 +526,7 @@ export class GraphEditor {
       return;
     }
     // socket
-    const sk = this.hitSock(t);
+    const sk = this.hitSock(this._touchSock || t); this._touchSock = null;
     if (sk) {
       const n = this.store.node(sk.n);
       if (sk.side === 'in') {
@@ -530,7 +611,7 @@ export class GraphEditor {
       d.moved = true; this.renderWires(); return;
     }
     if (d.kind === 'wire') {
-      d.cur = w; const sk = this.hitSock(document.elementFromPoint(e.clientX, e.clientY));
+      d.cur = w; const sk = this.hitSock(e.pointerType === 'touch' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
       this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
       if (sk && sk.side !== d.side && sk.n !== d.n) { sk.el.classList.add('target'); d.cur = this.sockPos(this.store.node(sk.n), sk.side, sk.k); }
       this.renderWires(); return;
@@ -578,7 +659,7 @@ export class GraphEditor {
   }
   endWire(d, e) {
     this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
-    const sk = this.hitSock(document.elementFromPoint(e.clientX, e.clientY));
+    const sk = this.hitSock(e.pointerType === 'touch' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
     if (sk && sk.side !== d.side && sk.n !== d.n) { this.connect(d, sk); return; }
     this.renderWires();
     const moved = this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > 10;

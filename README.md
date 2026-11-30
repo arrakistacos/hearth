@@ -49,6 +49,8 @@ goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: 
 | Ctrl D / C / V, X, Ctrl Z | Duplicate / copy / paste, delete, undo |
 | 1 / 2 / N | Graph / Dashboard / side panel |
 
+**On a phone or tablet:** drag empty space to pan, pinch to zoom, drag nodes and sockets with a finger (a touch snaps to the nearest socket), double-tap a node to open it, double-tap empty space or long-press for the add / context menu.
+
 The side panel has the **Inspector** (edit the selected node), **Notes** and **History**. Notes can be pinned, attached to a node, and assigned to the other person for review. History records every change with who made it.
 
 ## Running it
