@@ -42,8 +42,8 @@ export function buildDemo(month = thisMonth()) {
   link(A, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills' }, { folded: true }); link(S, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills' }, { folded: true });
 
   node('frame', 'Goals & travel', 1120, -60, { tint: 'purple' }, { w: 560, h: 900 });
-  const EF = node('goal', 'Emergency fund', 1150, 0, { target: 24000, saved: 15800, due: `${addMonths(month, 10)}-01`, priority: 'High', notes: '3 months of household budget' });
-  const CAR = node('goal', 'Next car', 1410, 0, { target: 12000, saved: 2500, due: `${addMonths(month, 14)}-01`, priority: 'Medium', notes: '' });
+  const EF = node('goal', 'Emergency fund', 1150, 0, { stage: 'Open', target: 24000, saved: 15800, due: `${addMonths(month, 10)}-01`, priority: 'High', notes: '3 months of household budget' });
+  const CAR = node('goal', 'Next car', 1410, 0, { stage: 'Open', target: 12000, saved: 2500, due: `${addMonths(month, 14)}-01`, priority: 'Medium', notes: '' });
   link(A, 'allocate', EF, 'funding', { amount: 400, period: 'month', label: '' }); link(S, 'allocate', EF, 'funding', { amount: 250, period: 'month', label: '' });
   link(S, 'allocate', CAR, 'funding', { amount: 150, period: 'paycheck', label: 'B12' });
   const PTS = node('points', 'Points & miles', 1410, 260, { programs: toMap([{ program: 'Airline miles', owner: 'Sam', card: 'Airline card', balance: 64000, cpp: 1.2 }, { program: 'Bank points', owner: 'Alex', card: 'Travel Visa', balance: 38000, cpp: 1.25 }]) });

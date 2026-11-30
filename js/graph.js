@@ -292,7 +292,7 @@ export class GraphEditor {
     if (p.chips) return `<div class="pchips">${p.chips.map((c) => `<span>${esc(c)}</span>`).join('')}${p.more ? `<span class="more">+${p.more}</span>` : ''}</div>`;
     if (p.big != null) return `<div class="pbig">${esc(p.big)}</div>`;
     if (p.bar != null) return `<div class="pbar st-${p.state}"><i style="width:${clamp(p.bar * 100, 0, 100)}%"></i></div>`;
-    if (p.chip) return `<div class="pchip">${esc(p.chip)}</div>`;
+    if (p.chip) return `<div class="pchip ${p.cls || ''}">${esc(p.chip)}</div>`;
     return `<div class="pl"><span>${esc(p.l)}</span><b class="${p.c || ''}">${esc(p.v)}</b></div>`;
   }
   renderFrames(sel) {

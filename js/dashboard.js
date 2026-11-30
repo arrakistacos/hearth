@@ -103,10 +103,10 @@ export class Dashboard {
   }
   plansHTML(ps) {
     if (!ps.length) return empty('Add Goal, Trip, Property or Business nodes to see them here');
-    const order = { bad: 0, warn: 1, ok: 2, idle: 3, done: 4 };
+    const order = { bad: 0, warn: 1, ok: 2, idle: 3, draft: 4, done: 5, closed: 6 };
     ps = [...ps].sort((a, b) => (order[a.status] ?? 5) - (order[b.status] ?? 5));
-    const label = { bad: 'Needs attention', warn: 'Watch', ok: 'On track', done: 'Funded', idle: 'Idea / idle' };
-    return `<div class="plans">${ps.map((p) => `<button class="plan st-${p.status}" data-node="${p.id}"><div class="pl-h"><b>${esc(p.title)}</b><span class="chip ${p.status === 'bad' ? 'bad' : p.status === 'warn' ? 'warn' : p.status === 'ok' || p.status === 'done' ? 'good' : ''}">${p.status === 'bad' ? '● ' : p.status === 'warn' ? '▲ ' : ''}${label[p.status] || p.status}</span></div><div class="pl-k">${esc(p.kind || '')}</div>
+    const label = { bad: 'Needs attention', warn: 'Watch', ok: 'On track', done: 'Funded', idle: 'Idea / idle', draft: 'Draft', closed: 'Closed' };
+    return `<div class="plans">${ps.map((p) => `<button class="plan st-${p.status}" data-node="${p.id}"><div class="pl-h"><b>${esc(p.title)}</b><span class="chip ${p.status === 'bad' ? 'bad' : p.status === 'warn' ? 'warn' : p.status === 'ok' || p.status === 'done' ? 'good' : ''}">${p.status === 'bad' ? '● ' : p.status === 'warn' ? '▲ ' : ''}${p.stage === 'Completed' ? 'Completed' : label[p.status] || p.status}</span></div><div class="pl-k">${esc(p.kind || '')}</div>
       ${p.progress != null ? `<div class="pbar st-${p.status}"><i style="width:${Math.max(0, Math.min(100, p.progress * 100))}%"></i></div>` : ''}<div class="pl-t">${esc(p.statusText || '')}</div>
       <div class="pl-m">${(p.metrics || []).slice(0, 3).map((m) => `<span><small>${esc(m.label)}</small>${m.fmt === 'money' ? moneyShort(m.value) : esc(m.value)}</span>`).join('')}</div></button>`).join('')}</div>`;
   }

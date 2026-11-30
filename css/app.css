@@ -360,3 +360,13 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 .alloc-to .linkbtn { font-size: 12.5px; text-align: left; } .alloc-to .chip { font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .pad0 { padding: 4px 10px 8px; }
 .tbl-tools select[data-alloc] { flex: 1; }
+
+/* goal lifecycle */
+.pchip.stage-draft { background: color-mix(in srgb, var(--s7) 22%, var(--panel2)); color: var(--text); border: 1px dashed color-mix(in srgb, var(--s7) 60%, transparent); }
+.pchip.stage-open { background: color-mix(in srgb, var(--s1) 22%, var(--panel2)); color: var(--text); }
+.pchip.stage-completed { background: color-mix(in srgb, var(--good) 25%, var(--panel2)); color: var(--text); }
+.pchip.stage-closed { background: var(--panel2); color: var(--text3); text-decoration: line-through; }
+.node.st-closed { opacity: .55; } .node.st-closed .nh { filter: grayscale(.7); }
+.node.st-draft .nh { background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(255,255,255,.07) 8px 14px); }
+.plan.st-closed { opacity: .55; } .plan.st-draft { border-style: dashed; }
+.pbar.st-draft i { background: var(--s7); } .pbar.st-closed i { background: var(--text3); }

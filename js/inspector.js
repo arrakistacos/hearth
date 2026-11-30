@@ -82,7 +82,7 @@ export class Inspector {
   itemHTML(n, item, r) {
     const d = n.data || {};
     if (item.show && !item.show(d)) return '';
-    if (item.f) return `<label class="fld"><span>${esc(item.label)}</span>${this.fieldHTML(n, item, `data.${item.f}`, deepGet(d, item.f))}</label>`;
+    if (item.f) return `<label class="fld"><span>${esc(item.label)}</span>${this.fieldHTML(n, item, `data.${item.f}`, deepGet(d, item.f) ?? (item.type === 'select' ? item.def : undefined))}</label>`;
     if (item.group) return `<details class="grp"><summary>${esc(item.group)}</summary>${item.fields.map((f) => this.itemHTML(n, f, r)).join('')}</details>`;
     if (item.action) return `<button class="btn primary sm block" data-action="${item.action}">${esc(item.label)}</button>`;
     if (item.preview) return this.previewHTML(n, item.preview, r);
@@ -161,7 +161,7 @@ export class Inspector {
       const f = r.funding; if (!f) return '';
       const flows = f.flows || [];
       return `<div class="card-mini"><div class="cm-h">Funding</div>${flows.length ? flows.map((x) => `<div class="pl"><span>from ${esc(x.from)}${x.label ? ` · ${esc(x.label)}` : ''}</span><b>${money(x.monthly)}/mo</b></div>`).join('') : '<div class="muted sm">No money flowing in yet. Drag from a budget sheet’s orange <b>Allocate $</b> socket to this node’s <b>Funding</b> socket.</div>'}
-        <div class="pl"><span>Status</span><b class="${f.state === 'bad' ? 'neg' : 'pos'}">${esc(f.text)}</b></div>${f.needed != null ? `<div class="pl"><span>Needed per month</span><b>${money(f.needed)}</b></div>` : ''}${f.projected != null ? `<div class="pl"><span>Projected by due date</span><b>${money(f.projected)}</b></div>` : ''}</div>`;
+        ${(() => { const stage = r.summary?.stage; const live = !stage || stage === 'Open'; const txt = live ? f.text : r.summary.statusText; return `<div class="pl"><span>Status</span><b class="${live && f.state === 'bad' ? 'neg' : live ? 'pos' : ''}">${esc(txt)}</b></div>${(live || stage === 'Draft') && f.needed != null ? `<div class="pl"><span>${live ? 'Needed' : 'Would need'} per month</span><b>${money(f.needed)}</b></div>` : ''}${live && f.projected != null ? `<div class="pl"><span>Projected by due date</span><b>${money(f.projected)}</b></div>` : ''}`; })()}</div>`;
     }
     if (kind === 'feed') {
       const c = n.data.cache; const rows = c?.rows || [];

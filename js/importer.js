@@ -176,7 +176,7 @@ export function buildFromWorkbook(XLSX, wb, { month } = {}) {
     const target = num(g.Target), saved = num(g.Saved), monthly = num(g.Monthly);
     if (/travel/i.test(g.Goal)) continue;
     if (!target && !monthly && !saved) { wish.push(g); continue; }
-    const n = node('goal', g.Goal, X.plans + gx, gy, { target, saved, due: '', priority: 'Medium', notes: g.Notes || '' });
+    const n = node('goal', g.Goal, X.plans + gx, gy, { stage: saved >= target && target > 0 ? 'Completed' : 'Open', target, saved, due: '', priority: 'Medium', notes: g.Notes || '' });
     if (monthly && J) link(J, 'allocate', n, 'funding', { amount: monthly, period: 'month', label: '' });
     dashItems.push(n); gx = gx ? 0 : 260; if (!gx) gy += 190;
   }

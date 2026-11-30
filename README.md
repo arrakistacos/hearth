@@ -13,7 +13,7 @@ It's a static site with no build step, so it runs on GitHub Pages. Firebase hand
 | **Expense Log** | Transactions. The line item matches a budget line, and the category fills in from that line. |
 | **Google Sheet Feed** | Reads the expense tab that Gemini updates, from a published CSV link or through the Sheets API with your Google login. |
 | **Filter / Sum By** | Picks out transactions (by owner, category, text, period) and groups them into a table. |
-| **Goal** | A target, an amount saved and a due date. Money flowing in shows whether it's on track or how much it needs per month. |
+| **Goal** | A target, an amount saved and a due date. Money flowing in shows whether it's on track or how much it needs per month. Status: **Draft** (proposal in work, no flags), **Open** (seeking funding, checked for on-track), **Completed** (funded & secured), **Closed** (abandoned) — Completed/Closed goals flag any money still flowing in. |
 | **Trip** | A budget split into line items, with funding, actual spending and points offset. |
 | **Property** | Value, mortgage, carrying costs and rent. Flags a rental that loses money, negative equity, or overdue maintenance. |
 | **Business** | Income and expense by month against a net target per month. Flags when it's under water. |

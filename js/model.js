@@ -69,6 +69,11 @@ function funding({ target, saved, monthly, due, ctx, status }) {
 function flowSum(flows) { return sum(flat(flows), (f) => f.monthly); }
 
 // ---------------------------------------------------------------------------
+export const GOAL_STAGES = [
+  { k: 'Draft', hint: 'proposal in work' }, { k: 'Open', hint: 'seeking funding' },
+  { k: 'Completed', hint: 'funded & secured' }, { k: 'Closed', hint: 'abandoned' },
+];
+
 export const NODE_TYPES = {
   // ------------------------------------------------------------------ lists
   categories: {
@@ -337,22 +342,32 @@ export const NODE_TYPES = {
   // ------------------------------------------------------------------ plans
   goal: {
     label: 'Goal', cat: 'Plans', w: 230,
-    desc: 'Something to save toward — with a target and optional due date. Money flows in on the orange socket; the goal tells you if it is on track.',
+    desc: 'Something to save toward — with a target and optional due date. Money flows in on the orange socket; the goal tells you if it is on track. Lifecycle: Draft (proposal in work) → Open (seeking funding) → Completed (funded & secured) or Closed (abandoned).',
     inputs: [{ k: 'funding', label: 'Funding', t: 'flow', multi: true }, { k: 'spend', label: 'Spending', t: 'ledger', multi: true }, { k: 'due', label: 'Due date', t: 'date' }],
     outputs: [{ k: 'summary', label: 'Summary', t: 'summary' }, { k: 'remaining', label: 'Remaining', t: 'number' }, { k: 'needed', label: 'Needed /mo', t: 'number' }],
-    defaults: () => ({ target: 0, saved: 0, due: '', priority: 'Medium', notes: '' }),
-    ui: [{ f: 'target', label: 'Target', type: 'money' }, { f: 'saved', label: 'Saved so far', type: 'money' }, { f: 'due', label: 'Due date', type: 'date' }, { f: 'priority', label: 'Priority', type: 'select', options: ['High', 'Medium', 'Low', 'Someday'] }, { preview: 'funding' }, { f: 'notes', label: 'Notes', type: 'textarea' }],
+    defaults: () => ({ stage: 'Draft', target: 0, saved: 0, due: '', priority: 'Medium', notes: '' }),
+    ui: [{ f: 'stage', label: 'Status', type: 'select', def: 'Open', options: GOAL_STAGES.map((s) => s.k), labels: Object.fromEntries(GOAL_STAGES.map((s) => [s.k, `${s.k} — ${s.hint}`])) },
+      { f: 'target', label: 'Target', type: 'money' }, { f: 'saved', label: 'Saved so far', type: 'money' }, { f: 'due', label: 'Due date', type: 'date' }, { f: 'priority', label: 'Priority', type: 'select', options: ['High', 'Medium', 'Low', 'Someday'] }, { preview: 'funding' }, { f: 'notes', label: 'Notes', type: 'textarea' }],
     compute(node, inp, ctx) {
-      const d = node.data; const monthly = flowSum(inp.funding); const due = inp.due || d.due;
+      const d = node.data; const stage = d.stage || 'Open'; const monthly = flowSum(inp.funding); const due = inp.due || d.due;
       const f = funding({ target: num(d.target), saved: num(d.saved), monthly, due, ctx });
       const spent = sum(flat(inp.spend), 'amount'); const flags = [];
-      if (f.state === 'bad') flags.push(flag(d.priority === 'Someday' ? 'amber' : (f.monthsLeft ?? 0) <= 6 ? 'red' : 'amber', `${node.title}: ${f.text}`, { key: 'funding' }));
-      if (num(d.target) > 0 && spent > num(d.target)) flags.push(flag('red', `${node.title}: spent ${money(spent)} — over the ${money(num(d.target))} target`, { key: 'spend' }));
-      const st = flags.length ? statusOf(flags) : f.state;
+      let st, text;
+      if (stage === 'Open') {
+        if (f.state === 'bad') flags.push(flag(d.priority === 'Someday' ? 'amber' : (f.monthsLeft ?? 0) <= 6 ? 'red' : 'amber', `${node.title}: ${f.text}`, { key: 'funding' }));
+        if (num(d.target) > 0 && spent > num(d.target)) flags.push(flag('red', `${node.title}: spent ${money(spent)} — over the ${money(num(d.target))} target`, { key: 'spend' }));
+        st = flags.length ? statusOf(flags) : f.state; text = f.text;
+      } else if (stage === 'Draft') {
+        st = 'draft'; text = num(d.target) > 0 ? (f.needed != null ? `Draft · would need ${money(f.needed)}/mo` : `Draft · ${money(num(d.target))} target`) : 'Draft';
+        if (monthly > 0) flags.push(flag('info', `${node.title} is still a draft but already receives ${money(monthly)}/mo`, { key: 'draftfunded' }));
+      } else { // Completed / Closed: money should stop flowing in
+        st = stage === 'Completed' ? 'done' : 'closed'; text = stage === 'Completed' ? `Completed${num(d.saved) ? ` · ${money(num(d.saved))} secured` : ''}` : 'Closed';
+        if (monthly > 0) flags.push(flag('amber', `${node.title} is ${stage.toLowerCase()} but still receives ${money(monthly)}/mo — stop the allocation`, { key: 'stillfunded' }));
+      }
       return {
-        out: { summary: null, remaining: f.remaining, needed: f.needed ?? 0 }, flags, funding: { ...f, flows: flat(inp.funding) },
-        preview: [{ bar: f.progress ?? 0, state: st }, { l: 'Target', v: money(num(d.target)) }, { l: 'Funding', v: `${money(monthly)}/mo` }, { l: f.text, v: '', c: st === 'bad' ? 'neg' : st === 'ok' || st === 'done' ? 'pos' : '' }],
-        summary: { kind: 'Goal', status: st, statusText: f.text, progress: f.progress, target: f.target, saved: f.saved, monthly, needed: f.needed, due, spent, metrics: [{ label: 'Target', value: f.target, fmt: 'money' }, { label: 'Saved', value: f.saved, fmt: 'money' }, { label: 'Funding/mo', value: monthly, fmt: 'money' }, ...(f.needed != null ? [{ label: 'Needed/mo', value: f.needed, fmt: 'money' }] : [])] },
+        out: { summary: null, remaining: stage === 'Open' || stage === 'Draft' ? f.remaining : 0, needed: stage === 'Open' ? f.needed ?? 0 : 0 }, flags, funding: { ...f, flows: flat(inp.funding) },
+        preview: [{ chip: stage, cls: `stage-${stage.toLowerCase()}` }, { bar: stage === 'Completed' ? 1 : f.progress ?? 0, state: st }, { l: 'Target', v: money(num(d.target)) }, { l: 'Funding', v: `${money(monthly)}/mo` }, { l: text, v: '', c: st === 'bad' ? 'neg' : st === 'ok' || st === 'done' ? 'pos' : '' }],
+        summary: { kind: `Goal · ${stage}`, stage, status: st, statusText: text, progress: stage === 'Completed' ? 1 : f.progress, target: f.target, saved: f.saved, monthly, needed: stage === 'Open' ? f.needed : null, due, spent, metrics: [{ label: 'Target', value: f.target, fmt: 'money' }, { label: 'Saved', value: f.saved, fmt: 'money' }, { label: 'Funding/mo', value: monthly, fmt: 'money' }, ...(stage === 'Open' && f.needed != null ? [{ label: 'Needed/mo', value: f.needed, fmt: 'money' }] : [])] },
       };
     },
   },
