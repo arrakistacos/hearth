@@ -5,7 +5,7 @@ import { NODE_TYPES } from './model.js';
 import { DEL } from './store.js';
 import { num, esc, money, moneyShort, pct, monthLabel, monthRange, monthDiff, addMonths, monthOf, rowsOf, sum, uid, PERIODS } from './util.js';
 import { h, showPop, closePop, toast, modal } from './ui.js';
-import { defaultAccount } from './inspector.js';
+import { defaultAccount, mainAccount } from './inspector.js';
 
 // month states, worst first. Icons make the state readable without colour.
 export const ST = {
@@ -29,11 +29,12 @@ export function flowAt(f, m, first) {
 export const whenText = (f) => (f.start && f.end ? `${monthLabel(f.start)}–${monthLabel(f.end)}` : f.start ? `from ${monthLabel(f.start)}` : f.end ? `until ${monthLabel(f.end)}` : '');
 const byMonth = (rows, abs = true) => { const m = new Map(); for (const r of rows || []) { const k = r.month || monthOf(r.date); if (k) m.set(k, (m.get(k) || 0) + (abs ? Math.abs(num(r.amount)) : num(r.amount))); } return m; };
 const recentAvg = (map, before) => { const ks = [...map.keys()].filter((k) => k < before).sort().slice(-3); return ks.length ? sum(ks, (k) => map.get(k)) / ks.length : null; };
-const flowsIn = (flows, x) => (flows || []).flat().filter(Boolean).map((f) => ({ label: `From ${f.from || 'transfer'}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }));
+const flowsIn = (flows, x, only) => (flows || []).flat().filter(Boolean).filter((f) => !only || only(f)).map((f) => ({ label: `From ${f.from || 'transfer'}${f.accountName ? ` (${f.accountName})` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }));
 
 // Each adapter says what a node holds at the start, what feeds it and what it costs, month by month.
 const ADAPT = {
   person(n, r, x) {
+    if (x.account) return personAccount(n, r, x);
     const S = r.summary || {}; const liquid = (S.balances || []).filter((b) => b.side !== 'liability' && LIQ.test(`${b.type} ${b.name}`));
     const spent = byMonth(r.out?.ledger, false); const budget = S.expenseBudget || 0;
     const actual = (m) => m < x.today && spent.has(m);
@@ -87,27 +88,57 @@ const ADAPT = {
   },
   generic(n, r, x) { return { kind: 'reservoir', open: 0, openNote: 'Set a starting balance', supply: flowsIn(r.inputs?.funding, x), demand: [] }; },
 };
+// One account on a budget sheet. Rows without an account use the sheet's main account (Checking by default).
+function personAccount(n, r, x) {
+  const d = n.data || {}, S = r.summary || {}; const id = x.account; const b = d.balances?.[id];
+  if (!b) return { idle: 'That account no longer exists — pick another in ⚙' };
+  const main = mainAccount(n); const isMain = id === main; const where = (a) => (a && d.balances?.[a] ? a : main);
+  const debt = b.side === 'liability'; const rate = num(b.rate);
+  const rows = rowsOf(d.budget); const acctOf = new Map(rows.map((l) => [l.id, l.account || '']));
+  const lines = (S.lines || []).map((l) => ({ ...l, account: acctOf.get(l.id) || '' }));
+  const mine = lines.filter((l) => l.kind === 'Expense' && where(l.account) === id); const plan = sum(mine, 'monthly');
+  const spent = new Map(); for (const row of r.out?.ledger || []) { const a = row.lineId ? where(acctOf.get(row.lineId)) : main; if (a === id && row.month) spent.set(row.month, (spent.get(row.month) || 0) + num(row.amount)); }
+  const actual = (m) => m < x.today && spent.has(m);
+  const supply = [], demand = [];
+  for (const i of S.income || []) if (i.monthly && where(i.account) === id) supply.push({ label: i.name || 'Income', at: () => (debt ? 0 : i.monthly) });
+  supply.push(...flowsIn(S.flowsIn, x, (f) => where(f.toAccount) === id));
+  for (const l of lines) if (l.kind === 'Saving' && l.account && where(l.account) !== main) { // saving moves money from the main account into its own
+    if (where(l.account) === id) supply.push({ label: `Saving · ${l.name}`, at: () => l.monthly });
+    else if (isMain) demand.push({ label: `Saving · ${l.name} → ${d.balances[l.account]?.name || ''}`, at: () => l.monthly });
+  }
+  if (plan || spent.size) demand.push({ label: debt ? 'Charges' : 'Budgeted spending', labelAt: (m) => (actual(m) ? (debt ? 'Charges (actual)' : 'Spending (actual)') : debt ? 'Charges (budgeted)' : 'Budgeted spending'), at: (m) => (actual(m) ? spent.get(m) : plan) });
+  for (const f of S.flowsOut || []) if (where(f.account) === id) demand.push({ label: `To ${f.to}${f.toAccountName ? ` (${f.toAccountName})` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first) });
+  if (debt) {
+    if (num(b.payment)) supply.push({ label: 'Payment', at: (m, bal) => Math.min(num(b.payment), Math.max(0, -bal)) });
+    if (rate) demand.push({ label: 'Interest', at: (m, bal) => (Math.max(0, -bal) * rate) / 12 });
+    return { kind: 'debt', open: -num(b.value), openNote: `${b.name} owed today`, supply, demand, acctName: b.name };
+  }
+  if (rate) supply.push({ label: 'Interest / growth', at: (m, bal) => (Math.max(0, bal) * rate) / 12 });
+  return { kind: 'reservoir', open: num(b.value), openNote: `${b.name} balance today`, supply, demand, acctName: b.name,
+    help: isMain ? 'This is the main account: income, spending and transfers that don’t name an account land here.' : `Only rows that name ${b.name} land here — set the Account column on the budget sheet, or the account on each transfer.` };
+}
+const acctOptionsFor = (n, sel) => { const m = mainAccount(n); return `<option value="">${esc(m ? `${n.data.balances[m]?.name} (main)` : 'Main account')}</option>${rowsOf(n.data?.balances).filter((b) => b.name && b.id !== m).map((b) => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}`; };
 export const hasBattery = (n) => !!n && !n.muted && (n.type in ADAPT || !!NODE_TYPES[n.type]?.inputs?.some((i) => i.k === 'funding'));
 
 // ---------------------------------------------------------------- simulation
 export function simulate(node, r, range, today) {
   const tl = node.data?.tl || {};
   let wf = tl.from || range.from, wt = tl.to || range.to; if (wt < wf) [wf, wt] = [wt, wf];
-  const x = { first: wf, today };
+  const x = { first: wf, today, account: node.type === 'person' ? tl.account || null : null };
   let spec; try { spec = r ? (ADAPT[node.type] || ADAPT.generic)(node, r, x) : { idle: 'Not calculated yet' }; } catch (e) { console.error(e); spec = { idle: `Error: ${e.message}` }; }
-  const sim = { id: node.id, node, wf, wt, spec, tl, months: new Map(), list: [], state: 'idle', verdict: spec.idle || '' };
+  const sim = { id: node.id, node, wf, wt, spec, tl, months: new Map(), list: [], state: 'idle', verdict: spec.idle || '', acctName: spec.acctName || (x.account ? '?' : '') };
   if (spec.idle) return sim;
   if (spec.kind === 'fill' && !(spec.target > 0)) { spec.kind = 'reservoir'; spec.spendAt = null; }
   if (spec.spendAt) { if (spec.spendAt < wf) { sim.verdict = `Trip was ${monthLabel(spec.spendAt)}`; return sim; } if (spec.spendAt < wt) wt = spec.spendAt; sim.wt = wt; }
   const floor = num(tl.floor), upkeep = num(tl.upkeep);
-  const open = tl.open !== undefined && tl.open !== null && tl.open !== '' ? num(tl.open) : spec.open;
+  const open = tl.open !== undefined && tl.open !== null && tl.open !== '' ? (spec.kind === 'debt' ? -Math.abs(num(tl.open)) : num(tl.open)) : spec.open;
   const events = rowsOf(tl.events).filter((e) => e.month && num(e.amount));
   const demand = upkeep ? [...spec.demand, { label: 'Upkeep', at: () => upkeep }] : spec.demand;
   let bal = open;
   for (const m of monthRange(wf, wt)) {
     const ins = [], outs = [];
-    for (const s of spec.supply) { const v = s.at(m); if (v > 0.004) ins.push({ label: s.labelAt?.(m) || s.label, v }); }
-    for (const s of demand) { const v = s.at(m); if (v > 0.004) outs.push({ label: s.labelAt?.(m) || s.label, v }); else if (v < -0.004) ins.push({ label: `${s.labelAt?.(m) || s.label} (refund)`, v: -v }); }
+    for (const s of spec.supply) { const v = s.at(m, bal); if (v > 0.004) ins.push({ label: s.labelAt?.(m) || s.label, v }); }
+    for (const s of demand) { const v = s.at(m, bal); if (v > 0.004) outs.push({ label: s.labelAt?.(m) || s.label, v }); else if (v < -0.004) ins.push({ label: `${s.labelAt?.(m) || s.label} (refund)`, v: -v }); }
     for (const e of events) if (e.month === m) (num(e.amount) > 0 ? ins : outs).push({ label: e.label || 'One-off', v: Math.abs(num(e.amount)), event: true });
     const inn = sum(ins, 'v'), out = sum(outs, 'v'), o = bal, c = o + inn - out;
     sim.list.push({ m, o, c, inn, out, ins, outs, hi: Math.max(o, c, o + inn), lo: Math.min(o, c, o - out) });
@@ -120,7 +151,15 @@ export function simulate(node, r, range, today) {
   const needFor = (gap, n) => Math.ceil(gap / Math.max(1, n));
 
   const noSource = !spec.supply.length && !events.some((e) => num(e.amount) > 0);
-  if (spec.kind === 'reservoir') {
+  if (spec.kind === 'debt') {
+    for (const p of L) p.st = p.c >= -0.5 ? 'full' : p.c > p.o + 0.5 ? 'happy' : p.c < p.o - 0.5 ? 'draining' : p.inn <= 0.004 ? 'unsupplied' : 'happy';
+    const paid = L.find((p) => p.c >= -0.5); const net = (last.c - open) / L.length;
+    if (open >= -0.5) sim.verdict = 'Nothing owed';
+    else if (paid) sim.verdict = `Paid off ${monthLabel(paid.m)}`;
+    else if (net > 0.5) sim.verdict = `Paying down ${money(net)}/mo · owe ${moneyShort(-last.c)} by ${monthLabel(last.m)} · paid off ≈${monthLabel(addMonths(last.m, Math.ceil(-last.c / net)))}`;
+    else if (net < -0.5) sim.verdict = `Growing ${money(-net)}/mo · owe ${moneyShort(-last.c)} by ${monthLabel(last.m)}`;
+    else sim.verdict = `Owe ${moneyShort(-last.c)} — no payments set`;
+  } else if (spec.kind === 'reservoir') {
     for (const p of L) p.st = noSource && p.out > 0.004 ? 'unsupplied' : p.c < floor - 0.5 ? 'starving' : p.inn <= 0.004 && p.out > 0.004 ? 'unsupplied' : p.c < p.o - 0.5 ? 'draining' : 'happy';
     const short = L.find((p) => p.st === 'starving');
     const net = (last.c - open) / L.length; const drains = L.filter((p) => p.st === 'draining').length;
@@ -186,6 +225,7 @@ export class Timeline {
     window.addEventListener('pointerdown', (e) => { if (this.tipEl && !this.el.contains(e.target)) this.unhover(); }, true);
     el.addEventListener('dblclick', (e) => { const w = e.target.closest('.tl-wh'); if (w) this.setNode(w.dataset.id, { [`data.tl.${w.dataset.w}`]: DEL }, `reset timeline ${w.dataset.w === 'from' ? 'start' : 'end'}`); });
     el.addEventListener('keydown', (e) => e.stopPropagation());
+    window.addEventListener('resize', () => { if (this.s.open) this.el.style.height = `${this.height()}px`; });
     let t; new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => { if (this.s.open && this.app.view === 'graph') this.render(); }, 60); }).observe(el);
   }
   get s() { return (this.app.settings.tl ||= {}); }
@@ -217,7 +257,8 @@ export class Timeline {
     if (on && !this.s.open) { this.s.open = true; this.save(); }
   }
   setNode(id, fields, label) { const n = this.store.node(id); if (n) this.store.patchNode(id, fields, `${n.title}: ${label}`); }
-  height() { const max = Math.max(160, (this.el.parentElement?.clientHeight || innerHeight) * 0.8); return Math.round(Math.min(max, Math.max(140, this.s.h || (innerWidth < 760 ? innerHeight * 0.5 : 300)))); }
+  // never cover the whole graph: its toolbar (and the app's top bar above it) stay on screen
+  height() { const ph = this.el.parentElement?.clientHeight || innerHeight; const max = Math.max(150, Math.min(ph * 0.8, ph - 110)); return Math.round(Math.min(max, Math.max(140, this.s.h || (innerWidth < 760 ? innerHeight * 0.5 : 300)))); }
 
   lanes() {
     return this.ids().map((id) => this.sims.get(id)).filter(Boolean).sort((a, b) => ST[a.state].rank - ST[b.state].rank || (TYPE_ORDER[a.node.type] ?? 9) - (TYPE_ORDER[b.node.type] ?? 9) || a.node.title.localeCompare(b.node.title));
@@ -250,7 +291,7 @@ export class Timeline {
         const n = l.node, pin = this.pinned(n), sel = this.app.selection.has(n.id), st = ST[l.state];
         const win = l.tl.from || l.tl.to ? `<span class="lane-win" title="This lane has its own window">${monthLabel(l.wf)}–${monthLabel(l.wt)}</span>` : '';
         html += `<div class="lane st-${l.state}${pin ? ' pinned' : ''}${sel ? ' sel' : ''}${l.draft ? ' draft' : ''}" data-id="${n.id}" style="--c:${st.color}">
-          <div class="lane-l"><div class="lane-t"><button class="lane-name" data-go="${n.id}" title="Show on the graph">${esc(n.title)}</button><span class="lane-k">${esc(NODE_TYPES[n.type]?.label || '')}</span>${win}</div>
+          <div class="lane-l"><div class="lane-t"><button class="lane-name" data-go="${n.id}" title="Show on the graph">${esc(n.title)}${l.acctName ? `<span class="lane-acct"> · ${esc(l.acctName)}</span>` : ''}</button><span class="lane-k">${esc(NODE_TYPES[n.type]?.label || '')}</span>${win}</div>
             <div class="lane-v" title="${esc(st.label)} — ${esc(l.verdict)}"><i>${st.icon}</i>${esc(l.verdict)}</div>
             <div class="lane-a"><button data-pin="${n.id}" class="${pin ? 'on' : ''}" title="${pin ? 'Pinned — click to unpin' : 'Keep on the timeline'}">${pin ? 'Pinned' : 'Pin'}</button><button data-set="${n.id}" title="Timeline settings: window, starting balance, supply, one-offs">⚙</button></div></div>
           <div class="lane-c" data-chart="${n.id}"></div></div>`;
@@ -339,7 +380,7 @@ export class Timeline {
   }
   showTip(id, m, x, y) {
     const l = this.sims.get(id); if (!l) return; const p = l.months.get(m);
-    let html = `<div class="tt-h"><b>${esc(l.node.title)}</b> · ${monthLabel(m, true)}</div>`;
+    let html = `<div class="tt-h"><b>${esc(l.node.title)}${l.acctName ? ` · ${esc(l.acctName)}` : ''}</b> · ${monthLabel(m, true)}</div>`;
     if (!p) html += `<div class="muted">Outside this lane's window (${monthLabel(l.wf)} – ${monthLabel(l.wt)})</div>`;
     else {
       const st = ST[p.st];
@@ -348,7 +389,7 @@ export class Timeline {
       for (const r of p.outs) html += `<span class="neg">− ${esc(r.label)}</span><b>${money(r.v)}</b>`;
       if (!p.ins.length && !p.outs.length) html += '<span class="muted">No money in or out</span><b></b>';
       html += `<span>End</span><b class="${p.c < (l.floor || 0) ? 'neg' : ''}">${money(p.c)}</b></div>`;
-      const net = p.c - p.o; html += `<div class="tt-f">${net >= 0 ? 'Charging' : 'Draining'} ${money(Math.abs(net))} this month${l.kind === 'fill' && l.target ? ` · ${pct(Math.max(0, p.c) / l.target)} of target` : ''}</div>`;
+      const net = p.c - p.o; html += `<div class="tt-f">${l.kind === 'debt' ? (net >= 0 ? 'Paid down' : 'Debt grew') : net >= 0 ? 'Charging' : 'Draining'} ${money(Math.abs(net))} this month${l.kind === 'fill' && l.target ? ` · ${pct(Math.max(0, p.c) / l.target)} of target` : ''}</div>`;
     }
     if (!this.tipEl) { this.tipEl = h('<div class="tl-tip"></div>'); document.body.append(this.tipEl); }
     this.tipEl.innerHTML = html; const r = this.tipEl.getBoundingClientRect();
@@ -438,12 +479,16 @@ export class Timeline {
     const val = (k) => (tl[k] === undefined || tl[k] === null ? '' : esc(tl[k]));
     el.innerHTML = `<div class="ep-h">${esc(n.title)} · timeline</div>
       <label class="chk"><input type="checkbox" data-k="on" ${tl.on ? 'checked' : ''}> Keep on the timeline (pinned for both of you)</label>
+      ${n.type === 'person' ? `<div class="ts-row"><label>Show<select data-k="account"><option value="">Whole sheet — checking + savings together</option>${rowsOf(n.data?.balances).filter((b) => b.name).map((b) => `<option value="${b.id}" ${b.id === tl.account ? 'selected' : ''}>${esc(b.name)} only${b.side === 'liability' ? ' (debt)' : ''}</option>`).join('')}</select></label>
+        ${tl.account ? `<label>Main account<select data-main>${rowsOf(n.data?.balances).filter((b) => b.name && (b.side || 'asset') === 'asset').map((b) => `<option value="${b.id}" ${b.id === mainAccount(n) ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>` : ''}</div>
+        ${tl.account ? '<div class="muted sm">Income, spending and transfers that don’t name an account land in the main account. Set the <b>Deposits to</b> / <b>Account</b> columns on the budget sheet, or <b>Into</b> on each transfer below, to route them.</div>' : ''}` : ''}
       <div class="ts-row"><label>Track from<input type="month" data-k="from" value="${val('from')}"></label><label>until<input type="month" data-k="to" value="${val('to')}"></label></div>
       <div class="muted sm">Blank follows the timeline (${monthLabel(this.range().from)} – ${monthLabel(this.range().to)}).</div>
-      ${l.spec?.idle ? `<div class="muted sm pad0">${esc(l.spec.idle)}</div>` : `<div class="ts-row"><label>Starting balance<input type="number" step="any" data-k="open" value="${val('open')}" placeholder="${Math.round(l.spec?.open || 0)}"></label><label>Keep at least<input type="number" step="any" data-k="floor" value="${val('floor')}" placeholder="0"></label><label>Extra upkeep /mo<input type="number" step="any" data-k="upkeep" value="${val('upkeep')}" placeholder="0"></label></div>
-      <div class="muted sm">Starting balance in ${monthLabel(l.wf)} — blank uses ${esc(l.spec?.openNote || 'the node')} (${money(l.spec?.open || 0)}).${l.spec?.help ? ` ${esc(l.spec.help)}` : ''}</div>`}
+      ${l.spec?.idle ? `<div class="muted sm pad0">${esc(l.spec.idle)}</div>` : `<div class="ts-row"><label>${l.spec?.kind === 'debt' ? 'Owed at start' : 'Starting balance'}<input type="number" step="any" data-k="open" value="${val('open')}" placeholder="${Math.round(Math.abs(l.spec?.open || 0))}"></label>${l.spec?.kind === 'debt' ? '' : `<label>Keep at least<input type="number" step="any" data-k="floor" value="${val('floor')}" placeholder="0"></label>`}<label>Extra upkeep /mo<input type="number" step="any" data-k="upkeep" value="${val('upkeep')}" placeholder="0"></label></div>
+      <div class="muted sm">${l.spec?.kind === 'debt' ? 'Owed' : 'Starting balance'} in ${monthLabel(l.wf)} — blank uses ${esc(l.spec?.openNote || 'the node')} (${money(Math.abs(l.spec?.open || 0))}).${l.spec?.kind === 'debt' ? ' Payments come from the debt’s Pmt/mo; interest from its Rate; charges from budget lines whose Account is this debt.' : ''}${l.spec?.help ? ` ${esc(l.spec.help)}` : ''}</div>`}
       <div class="ts-sec">Money coming in <small>${flows.length}</small></div>
-      ${flows.length ? `<div class="ts-flows"><div class="th"><span>From</span><span>Amount</span><span>Per</span><span>Starts</span><span>Ends</span><span></span></div>${flows.map((e) => { const d = e.data || {}; const src = this.store.node(e.from.n); const acct = d.account ? src?.data?.balances?.[d.account]?.name : ''; return `<div class="tr"><span class="ts-from" title="${esc(src?.title || '')}${acct ? ` · ${esc(acct)}` : ''}">${esc(src?.title || '?')}${acct ? `<small>${esc(acct)}</small>` : ''}</span>
+      ${flows.length ? `<div class="ts-flows${n.type === 'person' ? ' into' : ''}"><div class="th"><span>From</span>${n.type === 'person' ? '<span>Into</span>' : ''}<span>Amount</span><span>Per</span><span>Starts</span><span>Ends</span><span></span></div>${flows.map((e) => { const d = e.data || {}; const src = this.store.node(e.from.n); const acct = d.account ? src?.data?.balances?.[d.account]?.name : ''; return `<div class="tr"><span class="ts-from" title="${esc(src?.title || '')}${acct ? ` · ${esc(acct)}` : ''}">${esc(src?.title || '?')}${acct ? `<small>${esc(acct)}</small>` : ''}</span>
+        ${n.type === 'person' ? `<select data-fe="${e.id}" data-fk="toAccount">${acctOptionsFor(n, d.toAccount)}</select>` : ''}
         <input type="number" step="any" data-fe="${e.id}" data-fk="amount" value="${d.amount || ''}" placeholder="0">
         <select data-fe="${e.id}" data-fk="period">${PERIODS.map(([k, lb]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${lb}</option>`).join('')}</select>
         <input type="month" data-fe="${e.id}" data-fk="start" value="${esc(d.start || '')}"><input type="month" data-fe="${e.id}" data-fk="end" value="${esc(d.end || '')}">
@@ -459,15 +504,17 @@ export class Timeline {
     if (t.dataset.k) {
       const k = t.dataset.k; let v = t.type === 'checkbox' ? t.checked : t.value;
       if (k === 'on') { this.pin(id, v); return; }
+      if (k === 'account') { this.setNode(id, { 'data.tl.account': v || DEL, 'data.tl.open': DEL }, `timeline shows ${v ? n.data?.balances?.[v]?.name : 'the whole sheet'}`); this.popForce = true; return; }
       if (['open', 'floor', 'upkeep'].includes(k)) v = v === '' ? DEL : num(v); else v = v || DEL;
       const lbl = { from: 'timeline starts', to: 'timeline ends', open: 'starting balance', floor: 'keep at least', upkeep: 'extra upkeep' }[k];
       this.setNode(id, { [`data.tl.${k}`]: v }, `${lbl} ${v === DEL ? 'reset' : k === 'from' || k === 'to' ? monthLabel(v) : money(v)}`); return;
     }
     if (t.dataset.fe) {
-      const e2 = this.store.edges.get(t.dataset.fe); if (!e2) return; const k = t.dataset.fk; const v = k === 'amount' ? num(t.value) : t.value;
+      const e2 = this.store.edges.get(t.dataset.fe); if (!e2) return; const k = t.dataset.fk; const v = k === 'amount' ? num(t.value) : k === 'toAccount' ? t.value || null : t.value;
       const src = this.store.node(e2.from.n)?.title;
-      this.store.patchEdge(e2.id, { [`data.${k}`]: v }, `${src} → ${n.title}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : v ? `ends ${monthLabel(v)}` : 'no end'}`); return;
+      this.store.patchEdge(e2.id, { [`data.${k}`]: v }, `${src} → ${n.title}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'toAccount' ? `goes into ${n.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : v ? `ends ${monthLabel(v)}` : 'no end'}`); return;
     }
+    if (t.dataset.main !== undefined) { this.setNode(id, { 'data.mainAccount': t.value }, `main account → ${n.data?.balances?.[t.value]?.name}`); return; }
     if (t.dataset.ev) { const k = t.dataset.evk; const v = k === 'amount' ? num(t.value) : t.value; this.setNode(id, { [`data.tl.events.${t.dataset.ev}.${k}`]: v }, `one-off ${k} → ${k === 'amount' ? money(v) : v}`); return; }
     if (t.dataset.addsup !== undefined && t.value) {
       const src = this.store.node(t.value); if (!src) return; const eid = uid();

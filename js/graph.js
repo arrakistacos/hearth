@@ -3,7 +3,7 @@ import { NODE_TYPES, TYPES, CATS, ADD_MENU, canConnect, periodShort } from './mo
 import { socketsOf, socketDef } from './engine.js';
 import { uid, esc, clamp, money, PERIODS, num, monthLabel } from './util.js';
 import { h, showMenu, showPop, closePop, toast } from './ui.js';
-import { acctOptions, defaultAccount } from './inspector.js';
+import { acctOptions, defaultAccount, mainAccount } from './inspector.js';
 import { hasBattery } from './timeline.js';
 
 const HEAD = 26, ROW = 22, TOP = 4;
@@ -358,7 +358,8 @@ export class GraphEditor {
   }
   flowText(e) {
     const d = e.data || {}; const src = this.store.node(e.from.n); const acct = d.account ? src?.data?.balances?.[d.account]?.name : null;
-    const from = src?.type === 'person' ? (acct ? ` · ${acct}` : ' · pick account') : '';
+    const dst = this.store.node(e.to.n); const into = dst?.type === 'person' ? (dst.data?.balances?.[d.toAccount]?.name || dst.data?.balances?.[mainAccount(dst)]?.name || '') : '';
+    const from = src?.type === 'person' ? (acct ? ` · ${acct}${into ? ` → ${into}` : ''}` : ` · pick account${into ? ` → ${into}` : ''}`) : into ? ` · into ${into}` : '';
     const when = d.start && d.end ? ` · ${monthLabel(d.start)}–${monthLabel(d.end)}` : d.start ? ` · from ${monthLabel(d.start)}` : d.end ? ` · until ${monthLabel(d.end)}` : '';
     return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${from}${when}${d.label ? ` · ${d.label}` : ''}` : `set amount${from}`;
   }
@@ -737,13 +738,14 @@ export class GraphEditor {
     const d = e.data || {};
     const el = h(`<div class="edge-pop"><div class="ep-h">${esc(A.title)} → ${esc(B.title)}</div>
       ${isFlow && A.type === 'person' ? `<label>From<select data-k="account">${acctOptions(A, d.account)}</select></label>` : ''}
+      ${isFlow && B.type === 'person' ? `<label>Into<select data-k="toAccount">${acctOptions(B, d.toAccount, `${B.data?.balances?.[mainAccount(B)]?.name || 'Main account'} (main)`)}</select></label>` : ''}
       ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount || '')}" placeholder="0"></label>
       <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>
       <label>Starts<input type="month" data-k="start" value="${esc(d.start || '')}" title="Blank = already running"></label>
       <label>Ends<input type="month" data-k="end" value="${esc(d.end || '')}" title="Blank = keeps going"></label>` : ''}
       <div class="ep-b"><button data-a="fold">${e.folded ? 'Unfold link' : 'Fold link'}</button><button data-a="mute">${e.muted ? 'Unmute' : 'Mute'}</button><button data-a="del" class="danger">Delete</button></div></div>`);
-    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : v}`); });
+    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' || k === 'toAccount' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : k === 'toAccount' ? `goes into ${B.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : v}`); });
     el.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.target.dispatchEvent(new Event('change', { bubbles: true })); closePop(); } });
     el.addEventListener('click', (ev) => {
       const a = ev.target.dataset.a; if (!a) return;

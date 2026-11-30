@@ -6,17 +6,19 @@ import { socketsOf } from './engine.js';
 
 const PAGE = 60;
 // account pickers for allocations: assets first, then debts
-export function acctOptions(n, sel) {
+export function acctOptions(n, sel, blank = '— pick account —') {
   const bs = rowsOf(n?.data?.balances).filter((b) => b.name);
   const grp = (side, label) => { const xs = bs.filter((b) => (b.side || 'asset') === side); return xs.length ? `<optgroup label="${label}">${xs.map((b) => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}${b.type ? ` · ${esc(b.type)}` : ''}</option>`).join('')}</optgroup>` : ''; };
-  return `<option value="" ${!sel ? 'selected' : ''}>— pick account —</option>${grp('asset', 'Assets')}${grp('liability', 'Debts')}`;
+  return `<option value="" ${!sel ? 'selected' : ''}>${esc(blank)}</option>${grp('asset', 'Assets')}${grp('liability', 'Debts')}`;
 }
+// the account a budget sheet's income and spending use when a row doesn't name one
+export function mainAccount(n) { const m = n?.data?.mainAccount; return m && n.data.balances?.[m] ? m : defaultAccount(n); }
 export function defaultAccount(n) {
   const bs = rowsOf(n?.data?.balances).filter((b) => b.name && (b.side || 'asset') === 'asset');
   return (bs.find((b) => /checking|cash|saving/i.test(`${b.type} ${b.name}`)) || bs[0])?.id || null;
 }
 // a column is never narrower than its header text or a usable input for its type
-const TYPE_MIN = { bool: 30, money: 76, number: 64, percent: 60, date: 122, month: 112, select: 92, period: 104, color: 44, computed: 70, text: 80 };
+const TYPE_MIN = { account: 110, bool: 30, money: 76, number: 64, percent: 60, date: 122, month: 112, select: 92, period: 104, color: 44, computed: 70, text: 80 };
 const colMin = (c) => Math.round(Math.max(TYPE_MIN[c.type] ?? 80, (c.w || 1) * 48, String(c.label || '').length * 7.4 + 16));
 
 export class Inspector {
@@ -80,6 +82,7 @@ export class Inspector {
     if (t === 'month') return `<input type="month" ${p} value="${esc(val || '')}">`;
     if (t === 'color') return `<input type="color" ${p} value="${esc(val || '#888888')}">`;
     if (t === 'textarea' || t === 'code') return `<textarea ${p} rows="${t === 'code' ? 4 : 3}" class="${t}" spellcheck="${t !== 'code'}">${esc(val || '')}</textarea>`;
+    if (t === 'account') { const m = this.store.node(n.id) && mainAccount(n); const mn = m ? n.data.balances[m]?.name : ''; return `<select ${p}>${acctOptions(n, val, spec.blank || (mn ? `${mn} (main)` : 'Main account'))}</select>`; }
     if (t === 'period') return `<select ${p}>${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (val || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     const opts = spec.options ? this.options(spec, n, row) : null;
     if (t === 'select' && opts) {
@@ -177,7 +180,7 @@ export class Inspector {
       html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>From account</span><span>Amount</span><span>Per</span><span title="Blank = already running">Starts</span><span title="Blank = keeps going">Ends</span><span>Label</span><span>Per month</span><span></span></div>`;
       for (const o of outs) {
         const e = this.store.edges.get(o.edgeId); const d = e?.data || {};
-        html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${chip(o.toId)}</span>
+        html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${this.store.node(o.toId)?.type === 'person' ? `<small class="muted">into ${esc(o.toAccountName || (() => { const t = this.store.node(o.toId); const m = mainAccount(t); return m ? `${t.data.balances[m]?.name} (main)` : 'main account'; })())}</small>` : ''}${chip(o.toId)}</span>
           <select data-edge="${o.edgeId}" data-ek="account" class="${!o.account || o.accountMissing ? 'need' : ''}">${acctOpts(o.account)}</select>
           <input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">
           <select data-edge="${o.edgeId}" data-ek="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -188,7 +191,14 @@ export class Inspector {
       html += `</div><div class="tbl-sum">Total ${money(S.allocations)}/mo going out of ${esc(n.title)}.</div>`;
     } else html += `<div class="muted sm pad0">Nothing allocated yet. Pick a goal, trip, property or another sheet below, or drag from the orange <b>Allocate $</b> socket on the canvas.</div>`;
     html += `<div class="tbl-tools"><select data-alloc><option value="">＋ Allocate to…</option>${targets.map((x) => `<option value="${x.id}">${esc(x.title)} · ${esc(NODE_TYPES[x.type].label)}</option>`).join('')}</select></div>`;
-    if (ins.length) html += `<div class="tbl-sum"><b>Coming in:</b> ${ins.map((f) => `${esc(f.from)} ${money(f.monthly)}/mo`).join(' · ')}</div>`;
+    if (ins.length) {
+      const m = mainAccount(n); const mn = m ? n.data.balances[m]?.name : '';
+      html += `<div class="tbl-sub">Coming in — transfers into ${esc(n.title)}</div><div class="tg" style="--cols:minmax(120px,1.6fr) minmax(130px,1.4fr) minmax(80px,.8fr) minmax(90px,.9fr)"><div class="tr th"><span>From</span><span>Into account</span><span>Per month</span><span>When</span></div>`;
+      for (const f of ins) html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${f.fromId}">${esc(f.from)}</button><small class="muted">${esc(f.accountName || 'no account picked')}</small></span>
+        <select data-edge="${f.edgeId}" data-ek="toAccount" class="${f.toAccountMissing ? 'need' : ''}">${acctOptions(n, f.toAccount, mn ? `${mn} (main)` : 'Main account')}</select>
+        <span class="cmp">${f.active ? money(f.monthly) : `<s>${money(f.baseMonthly)}</s>`}</span><span class="muted sm">${esc(f.start || f.end ? `${f.start || '…'} → ${f.end || '…'}` : 'ongoing')}</span></div>`;
+      html += '</div>';
+    }
     return html + '</details>';
   }
   linesFor(n) {
@@ -246,7 +256,7 @@ export class Inspector {
       const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
       const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
       const acctName = k === 'account' ? this.store.node(e.from.n)?.data?.balances?.[v]?.name : '';
-      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
+      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' || k === 'toAccount' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'toAccount' ? `goes into ${this.store.node(e.to.n)?.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
     }
     if (t.dataset.alloc !== undefined && n) {
       const to = this.store.node(t.value); if (!to) return;

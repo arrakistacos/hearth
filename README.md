@@ -40,10 +40,16 @@ Press **T** (or click **Timeline** at the bottom of the graph) to open a drawer 
 - **Candles:** one per month. The body runs from the opening balance to the closing balance; the wick reaches up by money in and down by money out. Hollow = charged, filled = drained.
 - **Status:** ✓ healthy · ▼ draining or behind pace · ✕ short (below zero or below your *keep at least*, or a goal/trip that misses its date) · ○ nothing linked to pay for it. Goals show a target line and a ◆ where they reach it.
 - **What it would take:** when a lane runs short it says how much extra per month keeps it whole. Open ⚙ → *Add support from…* to allocate that from a budget sheet's account.
-- **Allocations over time:** any allocation can have a **Starts** and **Ends** month (⚙, the link popover, or the Allocations table). Choose *one time* to make it a single transfer in its start month.
+- **Allocations over time:** any allocation can have a **Starts** and **Ends** month (⚙, the link popover, or the Allocations table). Choose *one time* to make it a single transfer in its start month. Transfers into a budget sheet also say which account they land in (**Into**); the link label reads *Checking → Joint checking*.
 - **Which lanes show:** *Pinned & selected* shows pinned nodes plus whatever is selected on the graph; *Everything* shows all of them. Pin a node from ⚙, the lane's **Pin** button or right-click → *Add to timeline*; pins are shared between you. Pinned nodes get a small battery badge on the graph.
 - **Per-lane window:** each lane can track its own months. Drag a lane's edges or set them in ⚙; double-click an edge to reset. ⚙ also sets the starting balance, *keep at least*, extra upkeep, and one-off events (repairs, bonuses, tax refunds).
 - **Strip** view packs every lane into one row of coloured months, for "what's happy and what's starving" at a glance.
+
+- **One account at a time:** for a budget sheet, ⚙ → *Show* can follow a single account (checking, savings, a credit card or a loan) instead of the whole sheet. Money is routed by:
+  - **Deposits to** (income) and **Account** (budget lines) on the sheet. An expense is paid from that account, so a credit card adds to its debt. A saving line moves money from the main account into its account.
+  - **Into** on each incoming transfer (link popover, ⚙, or *Coming in* in the inspector).
+  - Anything that doesn't name an account uses the sheet's **Main account** (Checking by default).
+  - Accounts with a **Rate** earn or charge interest. Debts are paid down by their **Pmt/mo**, and the lane shows a payoff date.
 
 Past months use actual spending where you have it; future months use the plan.
 

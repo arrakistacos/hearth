@@ -56,7 +56,8 @@ kbd { background: var(--panel2); border: 1px solid var(--line2); border-bottom-w
 .btn.who { justify-content: flex-start; }
 
 /* ---------- shell ---------- */
-#app { display: flex; flex-direction: column; height: 100vh; }
+#app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+html, body { overflow: hidden; overscroll-behavior: none; }
 .top { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--line); height: 44px; flex: none; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-right: 6px; }
 .views { display: flex; background: var(--input); border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
@@ -397,7 +398,7 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 /* ---------- timeline drawer (financial batteries over time) ---------- */
 .gcol { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 .gcol > .graph { flex: 1; min-height: 0; }
-.tl { flex: none; position: relative; display: flex; flex-direction: column; background: var(--bg2); border-top: 1px solid var(--line); min-height: 34px; }
+.tl { flex: none; position: relative; display: flex; flex-direction: column; background: var(--bg2); border-top: 1px solid var(--line); min-height: 34px; padding-bottom: env(safe-area-inset-bottom, 0px); }
 .tl.open { min-height: 140px; }
 .tl-grip { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 3; touch-action: none; }
 .tl:not(.open) .tl-grip { display: none; }
@@ -478,6 +479,11 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 .ts-sec { font-weight: 600; margin-top: 6px; border-top: 1px solid var(--line); padding-top: 8px; } .ts-sec small { color: var(--text3); font-weight: 400; }
 .ts-flows, .ts-ev { display: flex; flex-direction: column; gap: 4px; }
 .ts-flows .th, .ts-flows .tr { display: grid; grid-template-columns: minmax(90px, 1.3fr) 80px minmax(90px, 1fr) 118px 118px 18px; gap: 4px; align-items: center; }
+.ts-flows.into .th, .ts-flows.into .tr { grid-template-columns: minmax(80px, 1.2fr) minmax(90px, 1fr) 72px minmax(84px, .9fr) 112px 112px 18px; }
+.tl-set { width: min(640px, calc(100vw - 24px)); }
+.lane-acct { font-weight: 500; color: var(--text2); }
+.tbl-sub { font-size: 11.5px; color: var(--text2); font-weight: 600; margin: 10px 0 4px; }
+.alloc-to small { display: block; font-size: 10.5px; }
 .ts-ev .th, .ts-ev .tr { display: grid; grid-template-columns: 118px 1fr 110px 18px; gap: 4px; align-items: center; }
 .ts-flows .th, .ts-ev .th { font-size: 10.5px; color: var(--text3); }
 .ts-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ts-from small { display: block; color: var(--text3); font-size: 10.5px; }
@@ -491,6 +497,6 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
   .tl-body { --lw: 118px; }
   .lane { min-height: 84px; } .lane-l { padding: 6px 4px 5px 9px; } .lane-k, .lane-win { display: none; } .lane-v { -webkit-line-clamp: 3; font-size: 11px; }
   .tl-bar { gap: 5px; padding: 3px 6px; } .tl-range input, .tl-range > span, .tl-bar [data-a=help], .seg .lg { display: none; } .seg button { padding: 3px 6px; } .tl-counts { gap: 6px; font-size: 11px; } .tl-sp { display: none; }
-  .ts-flows .th { display: none; } .ts-flows .tr { grid-template-columns: 1fr 1fr 18px; } .ts-flows .ts-from { grid-column: 1 / -1; }
+  .ts-flows .th, .ts-flows.into .th { display: none; } .ts-flows .tr, .ts-flows.into .tr { grid-template-columns: 1fr 1fr 18px; } .ts-flows .ts-from { grid-column: 1 / -1; }
   .ts-ev .tr { grid-template-columns: 1fr 1fr 18px; } .ts-ev .th { display: none; }
 }
