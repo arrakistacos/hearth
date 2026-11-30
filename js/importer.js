@@ -152,7 +152,7 @@ export function buildFromWorkbook(XLSX, wb, { month } = {}) {
     logs[p.owner] = node('ledger', `${p.owner} expenses`, X.logs, ly, data); link(L.expense, 'list', logs[p.owner], 'cats');
     ly += 260;
   }
-  const feed = node('sheetfeed', 'Gemini feed (Google Sheet)', X.logs, ly + 20, { mode: 'csv', url: '', sheetId: '', range: `'${(people.find((p) => p.expenseSheet)?.expenseSheet || 'Expenses').replace(/'/g, "''")}'!B5:H`, owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category (auto)', notes: 'Notes' }, cache: null });
+  const feed = node('sheetfeed', 'Gemini feed (Google Sheet)', X.logs, ly + 20, { mode: 'api', url: '', tab: '', range: '', owner: people.find((p) => p.expenseSheet)?.owner || '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category', notes: 'Notes' }, cache: null });
   notes.push(node('note', 'Live feed', X.logs, ly + 250, { text: 'The two logs above are a snapshot of the workbook.\nTo go live: paste the published-CSV link (or sign in with Google + sheet URL) into the feed node, then wire it into a budget sheet’s Expenses socket instead of the snapshot log — otherwise rows are counted twice.', tint: 'yellow' }));
   void feed;
 
@@ -302,21 +302,38 @@ export function rowsFromGrid(grid, map, owner) {
   return out;
 }
 
+const sheetIdOf = (s) => { s = String(s || '').trim(); const m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{20,})/); if (m) return m[1]; return /^[a-zA-Z0-9-_]{25,}$/.test(s) ? s : null; };
+const gidOf = (s) => (String(s || '').match(/[#&?]gid=(\d+)/) || [])[1];
+const quoteTab = (t) => `'${String(t).replace(/'/g, "''")}'`;
+
 export async function fetchFeed(node, { token } = {}) {
-  const d = node.data;
+  const d = node.data; const tab = String(d.tab || '').trim();
   if (d.mode === 'api') {
-    const m = String(d.sheetId || '').match(/\/d\/([a-zA-Z0-9-_]+)/); const id = m ? m[1] : String(d.sheetId || '').trim();
-    if (!id) throw new Error('Add the spreadsheet URL or ID');
-    if (!token) throw new Error('Sign in with Google (top-right menu → Connect Google Sheets) to use the Sheets API');
-    const url = `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(d.range || 'A:Z')}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`;
+    const id = sheetIdOf(d.url) || sheetIdOf(d.sheetId);
+    if (!id) throw new Error('Paste the Google Sheet link');
+    if (!token) throw new Error('Click “Connect Google Sheets” below (or in your avatar menu) to let the app read your sheets');
+    const range = tab ? quoteTab(tab) : String(d.range || '').trim() || 'A:Z';
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`;
     const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-    if (r.status === 401 || r.status === 403) throw new Error('Google access expired or not allowed — reconnect Google Sheets');
-    if (!r.ok) throw new Error(`Sheets API ${r.status}`);
+    if (r.status === 401) throw new Error('Google access expired — click Connect Google Sheets again');
+    if (r.status === 403) throw new Error('Google refused access — reconnect, and make sure this account can open the sheet');
+    if (r.status === 400) throw new Error(`Tab “${tab || range}” not found in that sheet — check the spelling`);
+    if (r.status === 404) throw new Error('Sheet not found — check the link');
+    if (!r.ok) throw new Error(`Sheets API error ${r.status}`);
     const j = await r.json(); return rowsFromGrid(j.values || [], d.map, d.owner);
   }
-  if (!d.url) throw new Error('Paste the published CSV link');
-  const r = await fetch(d.url, { cache: 'no-store' }); if (!r.ok) throw new Error(`Fetch failed (${r.status})`);
-  const text = await r.text(); if (/^\s*<!doctype html|<html/i.test(text)) throw new Error('That link returned a web page, not CSV — use File → Share → Publish to web → CSV');
+  if (!d.url) throw new Error('Paste the Google Sheet link');
+  let url = String(d.url).trim(); const id = sheetIdOf(url);
+  const published = /\/spreadsheets\/d\/e\//.test(url) || /output=csv|\/pub(html)?\b/.test(url);
+  if (id && !published) { // a normal sheet link: read one tab as CSV (needs “anyone with the link can view”)
+    const gid = gidOf(url);
+    url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=1${tab ? `&sheet=${encodeURIComponent(tab)}` : gid ? `&gid=${gid}` : ''}`;
+  }
+  let r;
+  try { r = await fetch(url, { cache: 'no-store' }); } catch { throw new Error('The browser couldn’t read that link. Share the sheet as “Anyone with the link → Viewer”, publish the tab to the web as CSV, or switch Source to Private.'); }
+  if (!r.ok) throw new Error(r.status === 400 ? `Tab “${tab}” not found — check the spelling` : `Fetch failed (${r.status})`);
+  const text = await r.text();
+  if (/^\s*<!doctype html|<html/i.test(text)) throw new Error('Google asked for a sign-in — this sheet isn’t shared by link. Switch Source to Private, or share it as “Anyone with the link → Viewer”.');
   return rowsFromGrid(parseCSV(text), d.map, d.owner);
 }
 

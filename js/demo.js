@@ -24,7 +24,7 @@ export function buildDemo(month = thisMonth()) {
   node('frame', 'Expense logs', 290, -60, { tint: 'green' }, { w: 310, h: 620 });
   const LA = node('ledger', 'Alex expenses', 320, 0, { owner: 'Alex', rows: toMap(alexRows) });
   const LS = node('ledger', 'Sam expenses', 320, 260, { owner: 'Sam', rows: toMap(samRows) });
-  node('sheetfeed', 'Receipts feed (Google Sheet)', 320, 520, { mode: 'csv', url: '', sheetId: '', range: 'Expenses!A1:G', owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category (auto)', notes: 'Notes' }, cache: null }, { collapsed: true });
+  node('sheetfeed', 'Receipts feed (Google Sheet)', 320, 520, { mode: 'api', url: '', tab: '', range: '', owner: '', auto: true, map: { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category', notes: 'Notes' }, cache: null }, { collapsed: true });
   link(EC, 'list', LA, 'cats'); link(EC, 'list', LS, 'cats');
 
   const B = (name, category, amount, kind = 'Expense', household = true, period = 'month') => ({ name, category, amount, kind, household, period });
