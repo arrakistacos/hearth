@@ -91,6 +91,7 @@ async function start(user, backend) {
   await store.start(backend, user);
   if (user.hash) { const p = shared().people?.[user.hash]; if (!p || p.name !== user.name || p.color !== user.color) setShared({ [`people.${user.hash}`]: { name: user.name, color: user.color } }, true); }
   syncUsers();
+  migrate();
   renderSync();
   const empty = ![...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
   if (empty) onboarding();
@@ -131,6 +132,14 @@ function buildShell() {
   setTab(app.settings.sideTab || 'insp');
   window.addEventListener('keydown', onKey);
   setMonth(app.month, true);
+}
+
+// one-time data upgrades for nodes saved by older versions
+function migrate() {
+  // Property HOA used to be per month (`hoa`); it is now per year (`hoaYear`)
+  const ops = [];
+  for (const n of store.nodes.values()) if (n.type === 'property' && n.data && n.data.hoaYear === undefined && n.data.hoa !== undefined) ops.push({ t: 'patch', col: 'nodes', id: n.id, fields: { 'data.hoaYear': Math.round(num(n.data.hoa) * 12 * 100) / 100, 'data.hoa': DEL } });
+  if (ops.length) store.batch(ops, null, null, { undoable: false, quiet: true });
 }
 
 // ------------------------------------------------------------------ evaluation + render loop
@@ -348,7 +357,7 @@ async function importRows(log) {
 }
 async function restoreBackup() {
   const f = await pickFile('.json'); if (!f) return;
-  try { const s = JSON.parse(await f.text()); if (!s.nodes) throw new Error('Not a Hearth backup'); if (await confirmBox(`Replace this workspace with the backup (${s.nodes.length} nodes)?`, 'Restore', true)) { store.replaceAll(s, `restored backup ${f.name}`); setTimeout(() => app.graph.fit(), 120); } } catch (e) { toast(e.message, 'err'); }
+  try { const s = JSON.parse(await f.text()); if (!s.nodes) throw new Error('Not a Hearth backup'); if (await confirmBox(`Replace this workspace with the backup (${s.nodes.length} nodes)?`, 'Restore', true)) { store.replaceAll(s, `restored backup ${f.name}`); migrate(); setTimeout(() => app.graph.fit(), 120); } } catch (e) { toast(e.message, 'err'); }
 }
 async function loadDemo() {
   const hasData = [...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
@@ -389,4 +398,4 @@ function setupGuide() {
 }
 
 boot();
-void DEL; void toMap; void monthLabel;
+void toMap; void monthLabel;

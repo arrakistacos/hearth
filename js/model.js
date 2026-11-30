@@ -386,11 +386,11 @@ export const NODE_TYPES = {
     desc: 'A home, rental or Airbnb: value, mortgage, carrying costs and rent. Flags when a rental runs negative or maintenance is overdue.',
     inputs: [{ k: 'income', label: 'Rent / payouts', t: 'ledger', multi: true }, { k: 'expenses', label: 'Expenses', t: 'ledger', multi: true }, { k: 'funding', label: 'Funding', t: 'flow', multi: true }],
     outputs: [{ k: 'summary', label: 'Summary', t: 'summary' }, { k: 'balances', label: 'Balances', t: 'balances' }, { k: 'cashflow', label: 'Cash flow /mo', t: 'number' }, { k: 'equity', label: 'Equity', t: 'number' }],
-    defaults: () => ({ use: 'Primary', value: 0, mortgage: 0, rate: 0, payment: 0, taxYear: 0, insYear: 0, escrow: true, hoa: 0, rent: 0, vacancy: 0, details: {}, maintenance: {}, improvements: {}, notes: '' }),
+    defaults: () => ({ use: 'Primary', value: 0, mortgage: 0, rate: 0, payment: 0, taxYear: 0, insYear: 0, escrow: true, hoaYear: 0, rent: 0, vacancy: 0, details: {}, maintenance: {}, improvements: {}, notes: '' }),
     ui: [
       { f: 'use', label: 'Use', type: 'select', options: ['Primary', 'Long-term rental', 'Airbnb', 'Land', 'Other'] }, { f: 'value', label: 'Estimated value', type: 'money', history: true }, { f: 'mortgage', label: 'Mortgage balance', type: 'money', history: true },
       { f: 'rate', label: 'Interest rate', type: 'percent' }, { f: 'payment', label: 'Monthly payment', type: 'money' }, { f: 'escrow', label: 'Payment includes tax + insurance', type: 'bool' },
-      { f: 'taxYear', label: 'Property tax / yr', type: 'money' }, { f: 'insYear', label: 'Insurance / yr', type: 'money' }, { f: 'hoa', label: 'HOA / mo', type: 'money' },
+      { f: 'taxYear', label: 'Property tax / yr', type: 'money' }, { f: 'insYear', label: 'Insurance / yr', type: 'money' }, { f: 'hoaYear', label: 'HOA / yr', type: 'money' },
       { f: 'rent', label: 'Expected rent / mo', type: 'money', show: (d) => d.use !== 'Primary' }, { f: 'vacancy', label: 'Vacancy', type: 'percent', show: (d) => d.use !== 'Primary' },
       { table: 'maintenance', label: 'Maintenance schedule', cols: [{ k: 'task', label: 'Task', type: 'text', w: 2 }, { k: 'every', label: 'How often', type: 'text', w: 1.3 }, { k: 'last', label: 'Last done', type: 'date', w: 1.2 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
       { table: 'improvements', label: 'Capital improvements', collapsed: true, cols: [{ k: 'date', label: 'Date', type: 'date', w: 1.2 }, { k: 'item', label: 'Improvement', type: 'text', w: 2 }, { k: 'cost', label: 'Cost', type: 'money', w: 1 }, { k: 'notes', label: 'Notes', type: 'text', w: 2 }] },
@@ -405,7 +405,8 @@ export const NODE_TYPES = {
       const actualIncome = recent(incRows); const actualExp = recent(expRows) || 0;
       const expected = isRental ? num(d.rent) * (1 - num(d.vacancy)) : 0;
       const income = actualIncome ?? expected;
-      const carrying = num(d.payment) + num(d.hoa) + (d.escrow ? 0 : (num(d.taxYear) + num(d.insYear)) / 12);
+      const hoaMonthly = d.hoaYear !== undefined ? num(d.hoaYear) / 12 : num(d.hoa); // `hoa` (per month) is the old field, kept for older data
+      const carrying = num(d.payment) + hoaMonthly + (d.escrow ? 0 : (num(d.taxYear) + num(d.insYear)) / 12);
       const cashflow = income - carrying - actualExp;
       const noIncomeInfo = isRental && !num(d.rent) && actualIncome == null;
       if (noIncomeInfo) flags.push(flag('info', `${node.title}: add expected rent or wire in payouts to check cash flow`, { key: 'norent' }));

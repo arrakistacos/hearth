@@ -109,7 +109,7 @@ export function buildFromWorkbook(XLSX, wb, { month } = {}) {
     const rate = num(R.kv('Interest rate')); const payment = num(R.kv('Monthly payment (incl. tax + insurance)'));
     props.push({
       title: nameOf(pn), data: {
-        use: /airbnb|short-term/i.test(use) ? 'Airbnb' : /rent/i.test(use) && !/primary/i.test(use) ? 'Long-term rental' : 'Primary', value, mortgage, rate, payment, escrow: true, taxYear: num(R.kv('Yearly property tax')), insYear: 0, hoa: 0, rent: 0, vacancy: 0,
+        use: /airbnb|short-term/i.test(use) ? 'Airbnb' : /rent/i.test(use) && !/primary/i.test(use) ? 'Long-term rental' : 'Primary', value, mortgage, rate, payment, escrow: true, taxYear: num(R.kv('Yearly property tax')), insYear: 0, hoaYear: 0, rent: 0, vacancy: 0,
         details: toMap(info.filter((f) => f.Field && norm(f.Field) !== 'use').map((f) => ({ field: f.Field, value: f.Value == null ? '' : String(f.Value), notes: f.Notes || '' }))),
         maintenance: toMap(maint.filter((m) => m.Task).map((m) => ({ task: m.Task, every: m['How often'] || '', last: toISODate(m['Last done']), notes: m.Notes || '' }))),
         improvements: toMap(improvements), history: { value: valueHist, mortgage: mortHist },
