@@ -331,3 +331,15 @@ textarea.code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 
 .ftag.grp { font-weight: 600; }
 .top svg { width: 16px; height: 16px; display: block; }
+
+/* exploded view */
+.xgrp { display: inline-flex; }
+.gtools .xgrp button[data-t=explode] { padding-right: 4px; }
+.gtools .xgrp button[data-t=explodeOpts] { padding: 3px 5px; font-size: 10px; }
+.gtools button.on { background: var(--accent); color: #fff; }
+.gtools button.on:hover { background: var(--accent2); color: #fff; }
+.xpop { width: 290px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.xr { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; padding: 6px; border-radius: 6px; }
+.xr:hover { background: var(--hover); } .xr input { margin-top: 3px; } .xr small { display: block; color: var(--text2); font-size: 11.5px; }
+.xa { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; font-size: 12px; color: var(--text2); } .xa b { color: var(--text); min-width: 32px; text-align: right; }
+.graph.flowview .node[style*="--ft"]:not(.t-reroute):not(.t-note) .nh { box-shadow: inset 4px 0 var(--ft); }

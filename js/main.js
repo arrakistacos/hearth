@@ -221,6 +221,7 @@ function doKey(k) {
     'ctrl+d': () => duplicate(sel), 'ctrl+c': () => copy(sel), 'ctrl+v': () => paste(), 'ctrl+j': () => frameSel(sel), 'alt+p': () => sel.length && store.batch(sel.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { frame: null } })), 'removed from frame'),
     home: () => app.graph.fit(), f: () => app.graph.fit(sel.length ? new Set(sel.map((n) => n.id)) : null), 'ctrl+a': () => app.select([...store.nodes.values()].filter((n) => NODE_TYPES[n.type]).map((n) => n.id)),
     k: () => app.graph.tool('knife'),
+    e: () => app.graph.toggleExplode(),
   });
   const f = map[k]; if (!f) return false; f(); return true;
 }
@@ -243,7 +244,7 @@ function duplicate(sel) {
 function copy(sel) { if (!sel.length) return; const ids = new Set(sel.map((n) => n.id)); localStorage.setItem('hearth:clip', JSON.stringify({ nodes: sel, edges: [...store.edges.values()].filter((e) => ids.has(e.from.n) && ids.has(e.to.n)) })); toast(`Copied ${sel.length} node${sel.length > 1 ? 's' : ''}`); }
 function paste() {
   const c = JSON.parse(localStorage.getItem('hearth:clip') || 'null'); if (!c?.nodes?.length) return;
-  const m = app.graph.lastMouse ? app.graph.toWorld(app.graph.lastMouse.x, app.graph.lastMouse.y) : { x: 0, y: 0 };
+  const m = app.graph.lastMouse ? app.graph.toLayout(app.graph.toWorld(app.graph.lastMouse.x, app.graph.lastMouse.y)) : { x: 0, y: 0 };
   const x0 = Math.min(...c.nodes.map((n) => n.x)), y0 = Math.min(...c.nodes.map((n) => n.y));
   const idMap = new Map(c.nodes.map((n) => [n.id, uid()]));
   const ns = c.nodes.map((n) => ({ ...n, id: idMap.get(n.id), x: Math.round(m.x + n.x - x0), y: Math.round(m.y + n.y - y0), frame: idMap.get(n.frame) || null, meta: undefined }));
@@ -253,7 +254,7 @@ function paste() {
 }
 function frameSel(sel) {
   const ns = sel.filter((n) => n.type !== 'frame'); if (!ns.length) return;
-  const rs = ns.map((n) => app.graph.rect(n)); const pad = 30;
+  const rs = ns.map((n) => app.graph.rect(n, true)); const pad = 30;
   const x0 = Math.min(...rs.map((r) => r.x)) - pad, y0 = Math.min(...rs.map((r) => r.y)) - pad - 24, x1 = Math.max(...rs.map((r) => r.x + r.w)) + pad, y1 = Math.max(...rs.map((r) => r.y + r.h)) + pad;
   const f = makeNode('frame', x0, y0, { w: Math.round(x1 - x0), h: Math.round(y1 - y0), title: 'Group' });
   store.batch([{ t: 'set', col: 'nodes', id: f.id, doc: f }, ...ns.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { frame: f.id } }))], `framed ${ns.length} nodes`, f.id);
@@ -363,7 +364,7 @@ function onboarding() {
   });
 }
 function showShortcuts() {
-  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
+  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
   modal('Shortcuts', `<div class="keys">${rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('')}</div>`, { wide: true });
 }
 function setupGuide() {

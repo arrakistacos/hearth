@@ -43,6 +43,7 @@ goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: 
 | H / Ctrl H / M | Collapse / hide unused sockets / mute |
 | Ctrl J / Alt P | Put in a frame / remove from frame. Collapsing a frame folds its links into one. |
 | ⇥ tool | Fold every link into the Dashboard, so they show as short labelled stubs instead of long wires |
+| E, or ✷ Explode (▾ for options) | Switch between your compact layout and an exploded view: **Spread** keeps your layout with more room (moves still save), **Flow** re-arranges by data flow left→right to untangle links (view only). Either way your partner's view and the saved layout are untouched. |
 | ⇄ tool | Show only the links of the selected nodes |
 | ∿ tool | Curved / straight / stepped links |
 | Ctrl D / C / V, X, Ctrl Z | Duplicate / copy / paste, delete, undo |

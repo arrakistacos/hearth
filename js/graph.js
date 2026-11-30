@@ -26,6 +26,7 @@ export class GraphEditor {
       <div class="gtools">
         <button data-t="add" title="Add node (Shift+A)">＋ Add</button>
         <button data-t="fit" title="Frame all (Home)">⤢</button>
+        <span class="xgrp"><button data-t="explode" title="Explode / compact (E)">✷ Explode</button><button data-t="explodeOpts" title="Exploded view options">▾</button></span>
         <button data-t="style" title="Link style">∿</button>
         <button data-t="links" title="Show links: all / selected only">⇄</button>
         <button data-t="fold" title="Fold / unfold links going into Dashboard">⇥</button>
@@ -67,29 +68,142 @@ export class GraphEditor {
   centerOn(id) { const n = this.store.node(id); if (!n) return; const R = this.root.getBoundingClientRect(); const r = this.rect(n); this.view.x = R.width / 2 - (r.x + r.w / 2) * this.view.z; this.view.y = R.height / 2 - (r.y + Math.min(r.h, 200) / 2) * this.view.z; this.applyView(); this.flash(id); }
   flash(id) { const el = this.els.get(id); if (!el) return; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
 
+  // ------------------------------------------------------------ explode (view-only, per device)
+  // k = 0 compact (stored positions) … 1 exploded. "spread" scales the saved layout around its
+  // centre (node sizes stay fixed, so gaps grow); "flow" lays nodes out left→right by data flow.
+  get exStyle() { return this.s.explodeStyle || 'spread'; }
+  get exAmount() { return this.s.explodeAmount || 1.8; }
+  get flowOn() { return this.exStyle === 'flow' && this.k > 0; }
+  scaleNow() { return 1 + (this.exAmount - 1) * (this.k || 0); }
+  centre() {
+    const ns = [...this.store.nodes.values()].filter((n) => NODE_TYPES[n.type]); if (!ns.length) return { x: 0, y: 0 };
+    return { x: ns.reduce((s, n) => s + n.x, 0) / ns.length, y: ns.reduce((s, n) => s + n.y, 0) / ns.length };
+  }
+  target(n) {
+    if (this.exStyle === 'flow') return this.flow?.get(n.id) || { x: n.x, y: n.y };
+    const C = this.C, s = this.exAmount; return { x: C.x + (n.x - C.x) * s, y: C.y + (n.y - C.y) * s };
+  }
+  px(n) { const k = this.k || 0; if (!k) return { x: n.x, y: n.y }; const t = this.target(n); return { x: n.x + (t.x - n.x) * k, y: n.y + (t.y - n.y) * k }; }
+  toLayout(p) { const k = this.k || 0; if (!k || !this.C) return p; const S = this.scaleNow(); return { x: Math.round(this.C.x + (p.x - this.C.x) / S), y: Math.round(this.C.y + (p.y - this.C.y) / S) }; }
+  toggleExplode(on = !this.s.explode) {
+    this.s.explode = on; this.app.saveSettings();
+    this.root.querySelector('[data-t=explode]')?.classList.toggle('on', on);
+    if (on) { this.C = this.centre(); if (this.exStyle === 'flow') this.computeFlow(); }
+    const R = this.root.getBoundingClientRect(); const anchor = this.toLayout(this.toWorld(R.left + R.width / 2, R.top + R.height / 2));
+    const from = this.k || 0, to = on ? 1 : 0, t0 = performance.now(), dur = 380;
+    cancelAnimationFrame(this._anim);
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / dur); const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      this.k = from + (to - from) * e;
+      if (this.exStyle !== 'flow' && this.C) { const S = this.scaleNow(); const p = { x: this.C.x + (anchor.x - this.C.x) * S, y: this.C.y + (anchor.y - this.C.y) * S }; this.view.x = R.width / 2 - p.x * this.view.z; this.view.y = R.height / 2 - p.y * this.view.z; this.applyView(); }
+      this.relayout();
+      if (t < 1) this._anim = requestAnimationFrame(step); else { this.render(); if (this.exStyle === 'flow') this.fit(); }
+    };
+    this._anim = requestAnimationFrame(step);
+    toast(on ? (this.exStyle === 'flow' ? 'Exploded: arranged by data flow (view only — your layout is untouched)' : `Exploded ×${this.exAmount} — press E to go back`) : 'Compact view');
+  }
+  relayout() {
+    for (const n of this.store.nodes.values()) if (n.type !== 'frame' && this.els.get(n.id)) { this.place(n); this.els.get(n.id).style.display = this.visible(n) ? '' : 'none'; }
+    this.renderFrames(this.app.selection); this.renderWires(); this.drawMini();
+  }
+  explodeOptions(x, y) {
+    const el = h(`<div class="xpop"><div class="ep-h">Exploded view</div>
+      <label class="xr"><input type="radio" name="xs" value="spread" ${this.exStyle === 'spread' ? 'checked' : ''}><span><b>Spread</b><small>Your layout with more room between nodes. Moving nodes here still saves.</small></span></label>
+      <label class="xr"><input type="radio" name="xs" value="flow" ${this.exStyle === 'flow' ? 'checked' : ''}><span><b>Flow</b><small>Re-arranged left→right by what feeds what, to untangle links. View only.</small></span></label>
+      <label class="xr"><input type="checkbox" name="xu" ${this.s.explodeUnfold !== false ? 'checked' : ''}><span><b>Show folded links</b><small>Draw links you folded (like the ones into the Dashboard) as full wires while exploded.</small></span></label>
+      <label class="xa">Spread amount <input type="range" min="1.2" max="3.5" step="0.1" value="${this.exAmount}"><b>×${this.exAmount}</b></label>
+      <button class="btn sm primary block">${this.s.explode ? 'Back to compact (E)' : 'Explode (E)'}</button></div>`);
+    el.addEventListener('change', (e) => {
+      if (e.target.name === 'xu') { this.s.explodeUnfold = e.target.checked; this.app.saveSettings(); this.renderWires(); return; }
+      if (e.target.name === 'xs') { this.s.explodeStyle = e.target.value; this.app.saveSettings(); if (this.s.explode) { this.C = this.centre(); if (this.exStyle === 'flow') this.computeFlow(); this.relayout(); this.fit(); } }
+    });
+    el.addEventListener('input', (e) => { if (e.target.type === 'range') { this.s.explodeAmount = +e.target.value; el.querySelector('.xa b').textContent = `×${this.s.explodeAmount}`; this.app.saveSettings(); if (this.s.explode && this.exStyle === 'spread') this.relayout(); } });
+    el.querySelector('.btn').onclick = () => { closePop(); this.toggleExplode(); };
+    showPop(x, y, el);
+  }
+  // layered layout: column = longest path from sources; order by barycentre sweeps
+  computeFlow() {
+    const ns = [...this.store.nodes.values()].filter((n) => NODE_TYPES[n.type] && n.type !== 'frame' && n.type !== 'note');
+    const ids = new Set(ns.map((n) => n.id));
+    const es = [...this.store.edges.values()].filter((e) => ids.has(e.from.n) && ids.has(e.to.n) && e.from.n !== e.to.n);
+    const preds = new Map(), succ = new Map();
+    for (const e of es) { (preds.get(e.to.n) || preds.set(e.to.n, []).get(e.to.n)).push(e.from.n); (succ.get(e.from.n) || succ.set(e.from.n, []).get(e.from.n)).push(e.to.n); }
+    // column = longest path from sources, but never left of the node's natural stage
+    // (lists → logs → budget sheets → plans/assets → dashboard) so peers line up
+    const FLOOR = { categories: 0, ledger: 1, sheetfeed: 1, person: 2, points: 2, goal: 3, trip: 3, property: 3, business: 3, checklist: 3, dashboard: 4 };
+    const RANK = { person: 0, goal: 1, trip: 2, points: 2, property: 3, business: 4, checklist: 5 };
+    const byId = new Map(ns.map((n) => [n.id, n]));
+    const layer = new Map(), busy = new Set();
+    const L = (id) => { if (layer.has(id)) return layer.get(id); if (busy.has(id)) return 0; busy.add(id); let l = FLOOR[byId.get(id).type] ?? 0; for (const p of preds.get(id) || []) l = Math.max(l, L(p) + 1); busy.delete(id); layer.set(id, l); return l; };
+    ns.forEach((n) => L(n.id));
+    // helper sources without a natural stage (Value, Date, Math…) sit right next to their first consumer
+    for (const n of ns) if (FLOOR[n.type] === undefined && !(preds.get(n.id) || []).length && (succ.get(n.id) || []).length) layer.set(n.id, Math.max(0, Math.min(...succ.get(n.id).map((x) => layer.get(x))) - 1));
+    const cols = []; for (const n of ns) (cols[layer.get(n.id)] ||= []).push(n);
+    for (let i = 0; i < cols.length; i++) cols[i] ||= [];
+    cols.forEach((c) => c.sort((a, b) => a.y - b.y || a.x - b.x));
+    const pos = new Map(); const idx = () => cols.forEach((c) => c.forEach((n, i) => pos.set(n.id, (i + 0.5) / c.length)));
+    idx();
+    for (let it = 0; it < 8; it++) {
+      const down = it % 2 === 0; const order = cols.map((_, i) => i); if (!down) order.reverse();
+      for (const li of order) {
+        const c = cols[li]; const bc = new Map();
+        for (const n of c) { const nb = (down ? preds.get(n.id) : succ.get(n.id)) || []; const o = nb.filter((x) => layer.get(x) !== li); bc.set(n.id, o.length ? o.reduce((s, x) => s + pos.get(x), 0) / o.length : pos.get(n.id)); }
+        c.sort((a, b) => bc.get(a.id) - bc.get(b.id)); c.forEach((n, i) => pos.set(n.id, (i + 0.5) / c.length));
+      }
+    }
+    const C = this.C || this.centre(); const GX = 170, GY = 46; const flow = new Map();
+    const H = (n) => (n.type === 'reroute' ? 16 : n.collapsed ? HEAD : this.els.get(n.id)?.offsetHeight || 140);
+    // very tall columns (e.g. every goal/trip feeding the dashboard) wrap into side-by-side sub-columns
+    const heights = cols.map((c) => c.reduce((s, n) => s + H(n) + GY, -GY)).sort((a, b) => b - a);
+    const maxH = Math.max(1500, heights[1] || 0);
+    let x = Math.min(...ns.map((n) => n.x), 0);
+    for (const c of cols) {
+      if (!c.length) continue; const w = Math.max(...c.map((n) => (n.type === 'reroute' ? 16 : n.w)));
+      const total = c.reduce((s, n) => s + H(n) + GY, -GY);
+      const parts = total > maxH * 1.15 ? Math.ceil(total / maxH) : 1; const per = total / parts;
+      if (parts > 1) c.sort((a, b) => (RANK[a.type] ?? 9) - (RANK[b.type] ?? 9)); // keep kinds together when a column wraps
+      const subs = [[]]; let acc = 0;
+      for (const n of c) { if (acc > 0 && acc + H(n) > per + 40 && subs.length < parts) { subs.push([]); acc = 0; } subs[subs.length - 1].push(n); acc += H(n) + GY; }
+      for (const sc of subs) {
+        const th = sc.reduce((s, n) => s + H(n) + GY, -GY); let y = C.y - th / 2;
+        for (const n of sc) { flow.set(n.id, n.type === 'reroute' ? { x: x + w / 2, y: y + 8 } : { x, y }); y += H(n) + GY; }
+        x += w + (sc === subs[subs.length - 1] ? GX : 80);
+      }
+    }
+    const notes = [...this.store.nodes.values()].filter((n) => n.type === 'note'); let ny = C.y - 200;
+    for (const n of notes) { flow.set(n.id, { x, y: ny }); ny += H(n) + GY; }
+    this.flow = flow; this._flowSig = this.flowSig();
+  }
+  flowSig() { return `${this.store.nodes.size}|${this.store.edges.size}`; }
+
   // ------------------------------------------------------------ geometry
   frameOf(n) { return n.frame ? this.store.node(n.frame) : null; }
-  hiddenByFrame(n) { const f = this.frameOf(n); return !!(f && f.data?.collapsed); }
-  visible(n) { return !!NODE_TYPES[n.type] && !this.hiddenByFrame(n); }
+  hiddenByFrame(n) { if (this.flowOn) return false; const f = this.frameOf(n); return !!(f && f.data?.collapsed); }
+  visible(n) { return !!NODE_TYPES[n.type] && !(this.flowOn && n.type === 'frame') && !this.hiddenByFrame(n); }
   connectedKeys(n) { const s = new Set(); for (const e of this.store.edges.values()) { if (e.from.n === n.id) s.add(`out:${e.from.s}`); if (e.to.n === n.id) s.add(`in:${e.to.s}`); } return s; }
   rows(n) {
     const { inputs, outputs } = socketsOf(n); let rows = [...outputs.map((s) => ({ ...s, side: 'out' })), ...inputs.map((s) => ({ ...s, side: 'in' }))];
     if (n.hideUnused) { const c = this.connectedKeys(n); rows = rows.filter((r) => c.has(`${r.side}:${r.k}`)); }
     return rows;
   }
-  rect(n) {
-    if (n.type === 'frame') return n.data?.collapsed ? { x: n.x, y: n.y, w: Math.min(n.w, 240), h: HEAD + 8 } : { x: n.x, y: n.y, w: n.w, h: n.h || 200 };
-    if (n.type === 'reroute') return { x: n.x - 8, y: n.y - 8, w: 16, h: 16 };
+  rect(n, compact = false) {
+    const p = compact ? { x: n.x, y: n.y } : this.px(n);
+    if (n.type === 'frame') {
+      const S = compact || this.exStyle === 'flow' ? 1 : this.scaleNow();
+      return n.data?.collapsed ? { x: p.x, y: p.y, w: Math.min(n.w, 240), h: HEAD + 8 } : { x: p.x, y: p.y, w: n.w * S, h: (n.h || 200) * S };
+    }
+    if (n.type === 'reroute') return { x: p.x - 8, y: p.y - 8, w: 16, h: 16 };
     const el = this.els.get(n.id); const hh = el?.offsetHeight || 120;
-    return { x: n.x, y: n.y, w: n.w, h: n.collapsed ? HEAD : hh };
+    return { x: p.x, y: p.y, w: n.w, h: n.collapsed ? HEAD : hh };
   }
   sockPos(n, side, k) {
     const f = this.frameOf(n);
-    if (f && f.data?.collapsed) { const r = this.rect(f); return { x: side === 'out' ? r.x + r.w : r.x, y: r.y + r.h / 2, folded: true }; }
-    if (n.type === 'reroute') return { x: n.x, y: n.y };
-    if (n.collapsed) return { x: side === 'out' ? n.x + n.w : n.x, y: n.y + HEAD / 2 };
+    if (f && f.data?.collapsed && !this.flowOn) { const r = this.rect(f); return { x: side === 'out' ? r.x + r.w : r.x, y: r.y + r.h / 2, folded: true }; }
+    const p = this.px(n);
+    if (n.type === 'reroute') return { x: p.x, y: p.y };
+    if (n.collapsed) return { x: side === 'out' ? p.x + n.w : p.x, y: p.y + HEAD / 2 };
     const i = this.rows(n).findIndex((r) => r.side === side && r.k === k);
-    return { x: side === 'out' ? n.x + n.w : n.x, y: n.y + HEAD + TOP + Math.max(0, i) * ROW + ROW / 2 };
+    return { x: side === 'out' ? p.x + n.w : p.x, y: p.y + HEAD + TOP + Math.max(0, i) * ROW + ROW / 2 };
   }
   path(a, b) {
     const st = this.s.linkStyle || 'curve';
@@ -108,6 +222,8 @@ export class GraphEditor {
 
   // ------------------------------------------------------------ render
   render() {
+    if (this.k === undefined) { this.k = this.s.explode ? 1 : 0; if (this.k) { this.C = this.centre(); this._needFlow = this.exStyle === 'flow'; } this.root.querySelector('[data-t=explode]')?.classList.toggle('on', !!this.s.explode); }
+    if (this.flowOn && !this._flowDrag && this._flowSig !== this.flowSig()) this._needFlow = true;
     const res = this.app.result?.results; const sel = this.app.selection;
     const pres = this.presenceMap();
     const seen = new Set();
@@ -125,6 +241,8 @@ export class GraphEditor {
       this.place(n);
     }
     for (const [id, el] of this.els) if (!seen.has(id)) { el.remove(); this.els.delete(id); this.sig.delete(id); }
+    if (this._needFlow) { this._needFlow = false; this.computeFlow(); for (const n of this.store.nodes.values()) if (n.type !== 'frame' && this.els.get(n.id)) { this.place(n); this.els.get(n.id).style.display = this.visible(n) ? '' : 'none'; } }
+    this.root.classList.toggle('flowview', this.flowOn);
     this.renderFrames(sel);
     this.renderWires();
     this.drawMini();
@@ -134,8 +252,10 @@ export class GraphEditor {
   }
   place(n) {
     const el = this.els.get(n.id); if (!el) return;
-    if (n.type === 'reroute') { el.style.transform = `translate(${n.x - 8}px,${n.y - 8}px)`; return; }
-    el.style.transform = `translate(${n.x}px,${n.y}px)`; el.style.width = `${n.w}px`;
+    const p = this.px(n);
+    if (n.type === 'reroute') { el.style.transform = `translate(${p.x - 8}px,${p.y - 8}px)`; return; }
+    el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.width = `${n.w}px`;
+    if (n.frame) el.style.setProperty('--ft', FRAME_TINTS[this.store.node(n.frame)?.data?.tint] || 'transparent');
   }
   presenceMap() {
     const m = new Map(); for (const p of this.store.presence.values()) for (const id of p.selected || []) m.set(id, { name: p.name, color: p.color }); return m;
@@ -185,7 +305,7 @@ export class GraphEditor {
       const res = this.app.result?.results; const bad = kids.some((k) => res?.get(k.id)?.status === 'bad'), warn = kids.some((k) => res?.get(k.id)?.status === 'warn');
       const col = f.data?.collapsed; const r = this.rect(f);
       el.className = `frame${sel.has(f.id) ? ' sel' : ''}${col ? ' fcol' : ''}`;
-      el.style.cssText = `transform:translate(${r.x}px,${r.y}px);width:${r.w}px;height:${r.h}px;--ft:${FRAME_TINTS[f.data?.tint] || FRAME_TINTS.blue}`;
+      el.style.cssText = `transform:translate(${r.x}px,${r.y}px);width:${r.w}px;height:${r.h}px;--ft:${FRAME_TINTS[f.data?.tint] || FRAME_TINTS.blue}${this.exStyle === 'flow' && this.k ? `;opacity:${1 - this.k};pointer-events:${this.k > 0.5 ? 'none' : 'auto'}` : ''}`;
       const sig = JSON.stringify([f.title, col, kids.length, bad, warn]);
       if (el._sig !== sig) {
         el._sig = sig;
@@ -210,7 +330,7 @@ export class GraphEditor {
       if (mode === 'selected' && !touch && !isSel && t !== 'flow') continue;
       if (p1.folded || p2.folded) { const k = `${Math.round(p1.x)},${Math.round(p1.y)}>${Math.round(p2.x)},${Math.round(p2.y)}`; if (bundled.has(k)) { bundled.get(k).n++; continue; } bundled.set(k, { n: 1 }); }
       const cls = `w${invalid ? ' bad' : ''}${e.muted ? ' muted' : ''}${isSel ? ' sel' : ''}${t === 'flow' ? ' flow' : ''}${touch ? ' hot' : ''}`;
-      if (e.folded) {
+      if (e.folded && !(this.k > 0.5 && this.s.explodeUnfold !== false)) {
         const L = 34;
         out += `<g class="${cls}" data-edge="${e.id}"><path class="hit" d="M${p1.x},${p1.y} h${L}"/><path d="M${p1.x},${p1.y} h${L}" stroke="${color}"/><path class="hit" d="M${p2.x - L},${p2.y} h${L}"/><path d="M${p2.x - L},${p2.y} h${L}" stroke="${color}"/></g>`;
         labels.push(`<div class="ftag out" data-edge="${e.id}" style="transform:translate(${p1.x + L + 2}px,${p1.y}px);--sc:${color}">→ ${esc(b.title)}${t === 'flow' ? ` · ${esc(this.flowText(e))}` : ''}</div>`);
@@ -281,6 +401,8 @@ export class GraphEditor {
     const S = this.app.settings;
     if (t === 'add') { const r = e.target.getBoundingClientRect(); this.addMenu(r.left, r.bottom + 4); }
     if (t === 'fit') this.fit();
+    if (t === 'explode') this.toggleExplode();
+    if (t === 'explodeOpts') { const r = e.target.getBoundingClientRect(); this.explodeOptions(r.left, r.bottom + 4); }
     if (t === 'style') { S.linkStyle = { curve: 'straight', straight: 'step', step: 'curve' }[S.linkStyle || 'curve']; toast(`Link style: ${S.linkStyle}`); this.app.saveSettings(); this.renderWires(); }
     if (t === 'links') { S.linkMode = S.linkMode === 'selected' ? 'all' : 'selected'; toast(S.linkMode === 'all' ? 'Showing all links' : 'Showing links of selected nodes (money flows stay visible)'); this.app.saveSettings(); this.renderWires(); }
     if (t === 'fold') this.foldDash();
@@ -374,8 +496,8 @@ export class GraphEditor {
     else this.app.select([...sel], id);
   }
   startMove(ids, w) {
-    const start = new Map(); for (const id of ids) { const n = this.store.node(id); if (n) start.set(id, { x: n.x, y: n.y }); }
-    this.drag = { kind: 'move', w0: w, start, moved: false };
+    const start = new Map(), fstart = new Map(); for (const id of ids) { const n = this.store.node(id); if (n) { start.set(id, { x: n.x, y: n.y }); if (this.flowOn) fstart.set(id, { ...this.px(n) }); } }
+    this.drag = { kind: 'move', w0: w, start, fstart, moved: false };
   }
   startWire(n, side, k, w, old) {
     const def = socketDef(n, side, k); const t = n.type === 'reroute' ? n._inType || 'any' : def.t;
@@ -388,11 +510,17 @@ export class GraphEditor {
     const w = this.toWorld(e.clientX, e.clientY);
     if (d.kind === 'move') {
       const dx = w.x - d.w0.x, dy = w.y - d.w0.y; if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
-      for (const [id, p] of d.start) { const n = this.store.node(id); if (!n) continue; n.x = Math.round(p.x + dx); n.y = Math.round(p.y + dy); if (n.type === 'frame') { const el = this.frameEls.get(id); if (el) el.style.transform = `translate(${n.x}px,${n.y}px)`; } else this.place(n); }
+      if (this.flowOn) { // flow view is temporary: nudge the view positions only
+        this._flowDrag = true;
+        for (const [id, p] of d.start) { const q = d.fstart.get(id); if (q) this.flow.set(id, { x: Math.round(q.x + dx), y: Math.round(q.y + dy) }); const n = this.store.node(id); if (n && n.type !== 'frame') this.place(n); }
+        this.renderWires(); return;
+      }
+      const S = this.scaleNow();
+      for (const [id, p] of d.start) { const n = this.store.node(id); if (!n) continue; n.x = Math.round(p.x + dx / S); n.y = Math.round(p.y + dy / S); if (n.type === 'frame') { const r = this.rect(n); const el = this.frameEls.get(id); if (el) el.style.transform = `translate(${r.x}px,${r.y}px)`; } else this.place(n); }
       this.renderWires(); return;
     }
     if (d.kind === 'resize') {
-      const n = this.store.node(d.id); n.w = Math.max(n.type === 'frame' ? 160 : 150, Math.round(d.w0 + w.x - d.sx)); if (n.type === 'frame') n.h = Math.max(80, Math.round(d.h0 + w.y - d.sy));
+      const n = this.store.node(d.id); const S = n.type === 'frame' ? this.scaleNow() : 1; n.w = Math.max(n.type === 'frame' ? 160 : 150, Math.round(d.w0 + (w.x - d.sx) / S)); if (n.type === 'frame') n.h = Math.max(80, Math.round(d.h0 + (w.y - d.sy) / S));
       if (n.type === 'frame') this.renderFrames(this.app.selection); else this.place(n);
       d.moved = true; this.renderWires(); return;
     }
@@ -419,7 +547,8 @@ export class GraphEditor {
   up(e) {
     const d = this.drag; this.drag = null; this.overlay.innerHTML = '';
     if (!d) return;
-    if (d.kind === 'move' && d.moved) this.commitMove(d);
+    if (d.kind === 'move' && d.moved && this.flowOn) { this._flowDrag = false; if (!this._flowHint) { this._flowHint = true; toast('Flow view is temporary — switch to Spread or Compact to move nodes for real'); } }
+    else if (d.kind === 'move' && d.moved) this.commitMove(d);
     if (d.kind === 'resize' && d.moved) { const n = this.store.node(d.id); const nw = n.w, nh = n.h; n.w = d.w0; if (n.type === 'frame') n.h = d.h0; n.w = nw; n.h = nh; const f = n.type === 'frame' ? { w: nw, h: nh } : { w: nw }; n.w = d.w0; if (n.type === 'frame') n.h = d.h0; this.store.patchNode(n.id, f, `resized ${n.title}`, { quiet: true }); }
     if (d.kind === 'wire') this.endWire(d, e);
     if (d.kind === 'knife') this.cut(d.pts);
@@ -434,7 +563,7 @@ export class GraphEditor {
       const f = { x: n.x, y: n.y }; const s0 = d.start.get(n.id);
       ops.push({ t: 'patch', col: 'nodes', id: n.id, fields: { x: n.x, y: n.y } });
       if (n.type === 'frame' || (n.frame && d.start.has(n.frame))) continue;
-      const r = this.rect(n); const cx = r.x + r.w / 2, cy = r.y + Math.min(r.h, 60) / 2;
+      const r = this.rect(n, true); const cx = r.x + r.w / 2, cy = r.y + Math.min(r.h, 60) / 2;
       const host = frames.filter((fr) => cx > fr.x && cx < fr.x + fr.w && cy > fr.y && cy < fr.y + (fr.h || 200)).sort((a, b) => a.w * a.h - b.w * b.h)[0];
       const nf = host?.id || null; if ((n.frame || null) !== nf) ops[ops.length - 1].fields.frame = nf;
       void f;
@@ -504,7 +633,7 @@ export class GraphEditor {
     el.onblur = () => done(true);
   }
   insertReroute(edge, w) {
-    const rr = makeNode('reroute', w.x, w.y);
+    const wl = this.toLayout(w); const rr = makeNode('reroute', wl.x, wl.y);
     const e1 = { id: uid(), from: edge.from, to: { n: rr.id, s: 'in' }, ...(edge.data ? { data: edge.data } : {}) };
     const e2 = { id: uid(), from: { n: rr.id, s: 'out' }, to: edge.to };
     this.store.batch([{ t: 'del', col: 'edges', id: edge.id }, { t: 'set', col: 'nodes', id: rr.id, doc: rr }, { t: 'set', col: 'edges', id: e1.id, doc: e1 }, { t: 'set', col: 'edges', id: e2.id, doc: e2 }], 'added reroute');
@@ -579,7 +708,7 @@ export class GraphEditor {
     draw(); showPop(x, y, el); inp.focus();
   }
   addNodeAt(type, at, pending) {
-    const n = makeNode(type, at.x, at.y - 14);
+    const al = this.toLayout(at); const n = makeNode(type, al.x, al.y - 14);
     if (type === 'frame') { n.w = 420; n.h = 280; }
     const ops = [{ t: 'set', col: 'nodes', id: n.id, doc: n }];
     if (pending) {
