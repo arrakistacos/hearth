@@ -1,0 +1,381 @@
+// App shell: login, layout, view switching, keyboard shortcuts, workspace actions.
+import { CONFIG } from '../config.js';
+import { store, LocalBackend, DEL } from './store.js';
+import { evaluate } from './engine.js';
+import { NODE_TYPES } from './model.js';
+import { GraphEditor, makeNode } from './graph.js';
+import { Inspector } from './inspector.js';
+import { Dashboard } from './dashboard.js';
+import { Notes, Activity } from './notes.js';
+import { initTips } from './charts.js';
+import { buildDemo } from './demo.js';
+import { buildFromWorkbook, fetchFeed, rowsFromFile } from './importer.js';
+import { $, $$, h, showMenu, closeMenu, closePop, modal, toast, confirmBox } from './ui.js';
+import { uid, esc, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce } from './util.js';
+
+const app = {
+  store, settings: {}, selection: new Set(), selectedEdge: null, result: null, month: thisMonth(), view: 'graph', dashId: null,
+  users: CONFIG.users.map((u, i) => ({ ...u, name: u.name || `Person ${i + 1}` })), user: null,
+};
+window.hearth = app; // handy for poking around in the console
+// SHA-256 of a lower-cased email: config.js stores only these, never the address itself
+export async function emailHash(email) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(email).trim().toLowerCase()));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+app.hash = emailHash; // in the console: await hearth.hash('you@gmail.com')
+// display names come from each person's Google profile and are shared through the private settings doc
+function syncUsers() {
+  const people = store.node('_settings')?.data?.people || {};
+  for (const u of app.users) { const p = u.emailSha256 && people[u.emailSha256]; if (p?.name) u.name = p.name; }
+}
+
+// ------------------------------------------------------------------ settings
+const SKEY = 'hearth:settings';
+app.settings = { theme: 'dark', linkStyle: 'curve', linkMode: 'all', wheel: 'zoom', side: true, sideTab: 'insp', ...JSON.parse(localStorage.getItem(SKEY) || '{}') };
+app.saveSettings = () => localStorage.setItem(SKEY, JSON.stringify(app.settings));
+const shared = () => store.node('_settings')?.data || {};
+function applyTheme() { document.documentElement.dataset.theme = app.settings.theme; }
+applyTheme();
+
+// ------------------------------------------------------------------ login
+async function boot() {
+  initTips();
+  document.title = CONFIG.appName;
+  $$('.brand-name').forEach((x) => { x.textContent = CONFIG.appName; });
+  if (CONFIG.firebase) {
+    const fb = await import('./firebase.js');
+    try { await fb.initFirebase(CONFIG.firebase); } catch (e) { loginError(`Couldn't load Firebase: ${e.message}`); return; }
+    app.fb = fb;
+    fb.onAuth(async (u) => {
+      if (!u) { showLogin(); return; }
+      const email = (u.email || '').toLowerCase();
+      const hash = await emailHash(email);
+      const cu = app.users.find((x) => x.emailSha256 === hash || (x.email && x.email.toLowerCase() === email));
+      if (!cu) { loginError(`This account isn't on the household list. To add it, put this in config.js users: { emailSha256: '${hash}' } — and add the email to the rules in the Firebase console.`); await fb.signOut(); return; }
+      if (!u.emailVerified) { try { await app.fb.sendVerification(u); } catch { } loginError(`Check ${email} for a verification link, then sign in again.`); await fb.signOut(); return; }
+      const name = String(u.displayName || email).split(/[\s@]/)[0] || cu.name;
+      cu.name = name;
+      const user = { uid: u.uid, name, color: cu.color, email, hash };
+      const backend = new fb.FirebaseBackend(CONFIG.spaceId, user);
+      backend.onStatus(renderSync);
+      await start(user, backend);
+    });
+  } else showLogin();
+}
+function loginError(msg) { const e = $('#login .err'); e.textContent = msg; e.classList.remove('hidden'); showLogin(true); }
+function showLogin(keepErr) {
+  const L = $('#login'); L.classList.remove('hidden'); $('#app').classList.add('hidden');
+  if (!keepErr) $('#login .err').classList.add('hidden');
+  const body = $('#login .lbody');
+  if (CONFIG.firebase) {
+    body.innerHTML = `<button class="btn primary block" id="g">Sign in with Google</button><div class="or">or</div>
+      <form id="ef"><input name="email" type="email" placeholder="Email" autocomplete="username" required><input name="pw" type="password" placeholder="Password" autocomplete="current-password" required><button class="btn block">Sign in</button><button type="button" class="linkbtn" id="reset">Forgot password?</button></form>`;
+    $('#g').onclick = () => app.fb.signInGoogle({ sheets: CONFIG.googleSheetsScope }).catch((e) => loginError(e.message));
+    $('#ef').onsubmit = (e) => { e.preventDefault(); app.fb.signInEmail(e.target.email.value, e.target.pw.value).catch((er) => loginError(er.message.replace('Firebase: ', ''))); };
+    $('#reset').onclick = () => { const em = $('#ef').email.value; if (!em) return loginError('Type your email first'); app.fb.sendReset(em).then(() => toast('Reset email sent')).catch((e) => loginError(e.message)); };
+  } else {
+    body.innerHTML = `<p class="muted sm">Local mode — data stays in this browser. Open a second tab as the other person to see live sync. Add a Firebase config in <code>config.js</code> to share across devices.</p>
+      ${app.users.map((u, i) => `<button class="btn block who" data-i="${i}"><i class="av" style="--pc:${u.color}">${esc(u.name[0])}</i>Continue as ${esc(u.name)}</button>`).join('')}`;
+    $$('.who', body).forEach((b) => { b.onclick = () => { const u = app.users[+b.dataset.i]; sessionStorage.setItem('hearth:localUser', b.dataset.i); start({ uid: `local-${u.name}`, name: u.name, color: u.color, email: u.email }, new LocalBackend()); }; });
+    const last = sessionStorage.getItem('hearth:localUser'); if (last != null && app.users[+last]) $$('.who', body)[+last].click();
+  }
+}
+
+// ------------------------------------------------------------------ start
+async function start(user, backend) {
+  app.user = user; app.backend = backend;
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  buildShell();
+  store.on(onStore);
+  await store.start(backend, user);
+  if (user.hash) { const p = shared().people?.[user.hash]; if (!p || p.name !== user.name || p.color !== user.color) setShared({ [`people.${user.hash}`]: { name: user.name, color: user.color } }, true); }
+  syncUsers();
+  renderSync();
+  const empty = ![...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
+  if (empty) onboarding();
+  else { app.graph.render(); requestAnimationFrame(() => { if (!localStorage.getItem('hearth:view')) app.graph.fit(); }); autoFeeds(); }
+  setView(app.settings.view || (innerWidth < 760 ? 'dash' : 'graph'));
+}
+
+function buildShell() {
+  app.graph = new GraphEditor(app, $('#graph'));
+  app.inspector = new Inspector(app, $('#p-insp'));
+  app.dashboard = new Dashboard(app, $('#dash'));
+  app.notes = new Notes(app, $('#p-notes'));
+  app.activity = new Activity(app, $('#p-hist'));
+  $('#me').innerHTML = `<i class="av" style="--pc:${app.user.color}">${esc(app.user.name[0])}</i>`;
+  $('#me').title = `${app.user.name}${app.user.email ? ` · ${app.user.email}` : ''}`;
+  $$('[data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+  $$('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+  $('#mPrev').onclick = () => setMonth(addMonths(app.month, -1)); $('#mNext').onclick = () => setMonth(addMonths(app.month, 1));
+  $('#month').onchange = (e) => e.target.value && setMonth(e.target.value);
+  $('#mNow').onclick = () => setMonth(thisMonth());
+  $('#undo').onclick = () => store.undo(); $('#redo').onclick = () => store.redo();
+  $('#theme').onclick = () => { app.settings.theme = app.settings.theme === 'dark' ? 'light' : 'dark'; app.saveSettings(); applyTheme(); refresh(); };
+  $('#menuBtn').onclick = (e) => workspaceMenu(e);
+  $('#me').onclick = (e) => userMenu(e);
+  $('#sideToggle').onclick = () => toggleSide();
+  if (innerWidth < 760) app.settings.side = false;
+  $('#side').classList.toggle('hidden', !app.settings.side);
+  setTab(app.settings.sideTab || 'insp');
+  window.addEventListener('keydown', onKey);
+  setMonth(app.month, true);
+}
+
+// ------------------------------------------------------------------ evaluation + render loop
+const recompute = debounce(() => refresh(), 30);
+function onStore(info) {
+  if (info.presence) { renderPeople(); app.graph?.render(); return; }
+  if (info.cols?.has?.('nodes') || info.cols?.has?.('edges')) { const sp = shared(); if (sp.paychecksPerYear) setPaychecksPerYear(num(sp.paychecksPerYear)); syncUsers(); }
+  recompute();
+}
+function refresh() {
+  const sp = shared();
+  const nodes = new Map([...store.nodes].filter(([, n]) => NODE_TYPES[n.type]));
+  app.result = evaluate(nodes, store.edges, { month: app.month, start: sp.trackStart || addMonths(app.month, -11) });
+  // drop selections of deleted nodes
+  for (const id of app.selection) if (!store.node(id)) app.selection.delete(id);
+  if (app.view === 'graph') app.graph.render(); else app.dashboard.render();
+  if (app.settings.side) renderSide();
+  renderBadges(); renderPeople();
+}
+function renderSide() {
+  const t = app.settings.sideTab;
+  if (t === 'insp') app.inspector.render(); if (t === 'notes') app.notes.render(); if (t === 'hist') app.activity.render();
+}
+function renderBadges() {
+  const n = app.notes.badge(); const b = $('#notesBadge'); b.textContent = n || ''; b.classList.toggle('hidden', !n);
+  const D = app.result && (app.result.dashboards.get(app.dashboard.dash?.id) || app.result.fallback);
+  const red = D ? D.flags.filter((f) => f.sev === 'red').length : 0; const fb = $('#flagBadge'); fb.textContent = red || ''; fb.classList.toggle('hidden', !red);
+}
+function renderPeople() {
+  const ps = [...store.presence.values()].filter((p) => p.name && p.name !== app.user?.name);
+  const uniq = [...new Map(ps.map((p) => [p.name, p])).values()];
+  $('#people').innerHTML = uniq.map((p) => `<i class="av" style="--pc:${p.color}" title="${esc(p.name)} is online${p.view ? ` · ${p.view === 'dash' ? 'dashboard' : 'graph'}` : ''}">${esc(p.name[0])}</i>`).join('');
+}
+function renderSync() {
+  const s = app.backend?.kind === 'firebase' ? app.backend.status() : 'local';
+  const label = { local: 'Local only', synced: 'Synced', saving: 'Saving…', offline: 'Offline — will sync', error: 'Sync error' }[s];
+  $('#sync').className = `sync ${s}`; $('#sync').textContent = label; $('#sync').title = s === 'local' ? 'Data is stored in this browser. Add Firebase in config.js to share between devices.' : s === 'error' ? String(app.backend.err?.message || '') : '';
+}
+
+// ------------------------------------------------------------------ app API used by modules
+app.select = (ids, primary, silent) => {
+  app.selection = new Set(ids); app.selectedEdge = null;
+  if (ids.length) app.inspector.id = primary || ids[ids.length - 1];
+  app.graph.render();
+  if (!silent) { store.setPresence({ selected: ids, view: app.view }); if (app.settings.side && app.settings.sideTab === 'insp') app.inspector.render(); else if (app.settings.sideTab === 'notes') app.notes.render(); }
+};
+app.selectEdge = (id) => { app.selection = new Set(); app.selectedEdge = id; app.graph.render(); };
+app.commentCount = (id) => app.notes?.openCount(id) || 0;
+app.userByName = (n) => app.users.find((u) => u.name === n);
+app.openInspector = (id) => { if (id) { app.select([id]); } if (!app.settings.side) toggleSide(); setTab('insp'); };
+app.openNotes = (id, compose) => { if (!app.settings.side) toggleSide(); setTab('notes'); app.notes.setNode(id, compose); };
+app.openActivity = (id) => { if (!app.settings.side) toggleSide(); app.activity.nodeFilter = id; setTab('hist'); };
+app.focusNode = (id) => { if (!store.node(id)) return; setView('graph'); const n = store.node(id); if (n.frame && store.node(n.frame)?.data?.collapsed) store.patchNode(n.frame, { 'data.collapsed': false }, 'expanded frame', { quiet: true }); app.select([id]); requestAnimationFrame(() => app.graph.centerOn(id)); if (app.settings.side) setTab('insp'); };
+app.closeFloating = () => { closeMenu(); closePop(); };
+app.addNodeQuiet = (type, extra = {}) => { const n = makeNode(type, 0, 0, extra); store.addNode(n); return n; };
+app.showShortcuts = showShortcuts;
+app.action = async (name, id) => {
+  if (name === 'openDashboard') { app.dashId = id; setView('dash'); }
+  if (name === 'syncFeed') await syncFeed(id, true);
+};
+app.key = (k) => doKey(k);
+
+function setView(v) {
+  app.view = v; app.settings.view = v; app.saveSettings();
+  $$('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  $('#graph').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash');
+  store.setPresence({ selected: [...app.selection], view: v });
+  if (app.result) refresh();
+}
+function setTab(t) {
+  app.settings.sideTab = t; app.saveSettings();
+  $$('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  $$('.ppanel').forEach((p) => p.classList.toggle('hidden', p.id !== `p-${t}`));
+  if (app.result) renderSide(); renderBadges();
+}
+function toggleSide() { app.settings.side = !app.settings.side; app.saveSettings(); $('#side').classList.toggle('hidden', !app.settings.side); if (app.settings.side) renderSide(); }
+function setMonth(m, quiet) { app.month = m; $('#month').value = m; $('#mNow').classList.toggle('hidden', m === thisMonth()); if (!quiet) refresh(); }
+
+// ------------------------------------------------------------------ keyboard
+function onKey(e) {
+  const t = e.target; if (t && (t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
+  if ($('.modal-bg')) return;
+  const k = `${e.ctrlKey || e.metaKey ? 'ctrl+' : ''}${e.altKey ? 'alt+' : ''}${e.shiftKey ? 'shift+' : ''}${e.key.toLowerCase()}`;
+  if (doKey(k, e)) e.preventDefault();
+}
+function doKey(k) {
+  const sel = [...app.selection].map((id) => store.node(id)).filter(Boolean);
+  const map = {
+    'ctrl+z': () => store.undo(), 'ctrl+shift+z': () => store.redo(), 'ctrl+y': () => store.redo(),
+    '1': () => setView('graph'), 'shift+?': () => showShortcuts(), '?': () => showShortcuts(), '2': () => setView('dash'), n: () => toggleSide(), escape: () => { app.closeFloating(); app.select([]); },
+  };
+  if (app.view === 'graph') Object.assign(map, {
+    'shift+a': () => { const m = app.graph.lastMouse || { x: innerWidth / 2, y: innerHeight / 2 }; app.graph.addMenu(m.x, m.y); },
+    x: () => del(), delete: () => del(), backspace: () => del(),
+    h: () => sel.length && store.batch(sel.filter((n) => n.type !== 'frame').map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { collapsed: !sel[0].collapsed } })).concat(sel.filter((n) => n.type === 'frame').map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { 'data.collapsed': !n.data?.collapsed } }))), 'toggled collapse', null, { quiet: true }),
+    'ctrl+h': () => sel.length && store.batch(sel.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { hideUnused: !sel[0].hideUnused } })), 'toggled unused sockets', null, { quiet: true }),
+    m: () => sel.length && store.batch(sel.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { muted: !sel[0].muted } })), `${sel[0].muted ? 'unmuted' : 'muted'} ${sel.length === 1 ? sel[0].title : `${sel.length} nodes`}`, sel[0].id),
+    'ctrl+d': () => duplicate(sel), 'ctrl+c': () => copy(sel), 'ctrl+v': () => paste(), 'ctrl+j': () => frameSel(sel), 'alt+p': () => sel.length && store.batch(sel.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { frame: null } })), 'removed from frame'),
+    home: () => app.graph.fit(), f: () => app.graph.fit(sel.length ? new Set(sel.map((n) => n.id)) : null), 'ctrl+a': () => app.select([...store.nodes.values()].filter((n) => NODE_TYPES[n.type]).map((n) => n.id)),
+    k: () => app.graph.tool('knife'),
+  });
+  const f = map[k]; if (!f) return false; f(); return true;
+}
+function del() {
+  if (app.selectedEdge) { store.removeEdges([app.selectedEdge]); app.selectedEdge = null; return; }
+  const ids = [...app.selection]; if (!ids.length) return;
+  store.removeNodes(ids); app.select([]); toast(`Deleted ${ids.length} node${ids.length > 1 ? 's' : ''} — Ctrl+Z to undo`);
+}
+function cloneNodes(nodes, dx = 40, dy = 40) {
+  const idMap = new Map(nodes.map((n) => [n.id, uid()]));
+  const ns = nodes.map((n) => ({ ...clone(n), id: idMap.get(n.id), x: n.x + dx, y: n.y + dy, title: nodes.length === 1 ? `${n.title} copy` : n.title, frame: idMap.get(n.frame) || (nodes.length === 1 ? n.frame : null), meta: undefined }));
+  const es = [...store.edges.values()].filter((e) => idMap.has(e.from.n) && idMap.has(e.to.n)).map((e) => ({ ...clone(e), id: uid(), from: { ...e.from, n: idMap.get(e.from.n) }, to: { ...e.to, n: idMap.get(e.to.n) } }));
+  return { ns, es };
+}
+function duplicate(sel) {
+  if (!sel.length) return; const { ns, es } = cloneNodes(sel.filter((n) => n.id !== '_settings'));
+  store.batch([...ns.map((n) => ({ t: 'set', col: 'nodes', id: n.id, doc: n })), ...es.map((e) => ({ t: 'set', col: 'edges', id: e.id, doc: e }))], `duplicated ${sel.length === 1 ? sel[0].title : `${sel.length} nodes`}`);
+  app.select(ns.map((n) => n.id));
+}
+function copy(sel) { if (!sel.length) return; const ids = new Set(sel.map((n) => n.id)); localStorage.setItem('hearth:clip', JSON.stringify({ nodes: sel, edges: [...store.edges.values()].filter((e) => ids.has(e.from.n) && ids.has(e.to.n)) })); toast(`Copied ${sel.length} node${sel.length > 1 ? 's' : ''}`); }
+function paste() {
+  const c = JSON.parse(localStorage.getItem('hearth:clip') || 'null'); if (!c?.nodes?.length) return;
+  const m = app.graph.lastMouse ? app.graph.toWorld(app.graph.lastMouse.x, app.graph.lastMouse.y) : { x: 0, y: 0 };
+  const x0 = Math.min(...c.nodes.map((n) => n.x)), y0 = Math.min(...c.nodes.map((n) => n.y));
+  const idMap = new Map(c.nodes.map((n) => [n.id, uid()]));
+  const ns = c.nodes.map((n) => ({ ...n, id: idMap.get(n.id), x: Math.round(m.x + n.x - x0), y: Math.round(m.y + n.y - y0), frame: idMap.get(n.frame) || null, meta: undefined }));
+  const es = c.edges.map((e) => ({ ...e, id: uid(), from: { ...e.from, n: idMap.get(e.from.n) }, to: { ...e.to, n: idMap.get(e.to.n) } }));
+  store.batch([...ns.map((n) => ({ t: 'set', col: 'nodes', id: n.id, doc: n })), ...es.map((e) => ({ t: 'set', col: 'edges', id: e.id, doc: e }))], `pasted ${ns.length} node${ns.length > 1 ? 's' : ''}`);
+  app.select(ns.map((n) => n.id));
+}
+function frameSel(sel) {
+  const ns = sel.filter((n) => n.type !== 'frame'); if (!ns.length) return;
+  const rs = ns.map((n) => app.graph.rect(n)); const pad = 30;
+  const x0 = Math.min(...rs.map((r) => r.x)) - pad, y0 = Math.min(...rs.map((r) => r.y)) - pad - 24, x1 = Math.max(...rs.map((r) => r.x + r.w)) + pad, y1 = Math.max(...rs.map((r) => r.y + r.h)) + pad;
+  const f = makeNode('frame', x0, y0, { w: Math.round(x1 - x0), h: Math.round(y1 - y0), title: 'Group' });
+  store.batch([{ t: 'set', col: 'nodes', id: f.id, doc: f }, ...ns.map((n) => ({ t: 'patch', col: 'nodes', id: n.id, fields: { frame: f.id } }))], `framed ${ns.length} nodes`, f.id);
+  app.select([f.id]);
+}
+
+// ------------------------------------------------------------------ feeds
+async function syncFeed(id, loud) {
+  const n = store.node(id); if (!n) return;
+  const token = app.fb?.googleToken?.();
+  try {
+    const rows = await fetchFeed(n, { token });
+    store.patchNode(id, { 'data.cache': { rows, fetchedAt: Date.now(), by: app.user.name, error: null } }, `fetched ${rows.length} rows into ${n.title}`);
+    if (loud) toast(`Fetched ${rows.length} rows`, 'ok');
+  } catch (e) {
+    store.patchNode(id, { 'data.cache.error': e.message, 'data.cache.fetchedAt': n.data.cache?.fetchedAt || null }, null, { undoable: false });
+    if (loud) toast(e.message, 'err');
+  }
+}
+function autoFeeds() {
+  for (const n of store.nodes.values()) if (n.type === 'sheetfeed' && n.data?.auto && (n.data.url || n.data.sheetId) && Date.now() - (n.data.cache?.fetchedAt || 0) > 6 * 36e5) syncFeed(n.id, false);
+}
+
+// ------------------------------------------------------------------ workspace menu
+function workspaceMenu(e) {
+  const r = e.currentTarget.getBoundingClientRect(); const sel = [...app.selection].map((id) => store.node(id)).filter(Boolean);
+  const log = sel.find((n) => n.type === 'ledger');
+  showMenu(r.left, r.bottom + 4, [
+    { header: 'Bring data in' },
+    { label: 'Import Excel workbook (Overall Outlook)…', action: importWorkbook },
+    { label: log ? `Import CSV / XLSX rows into “${log.title}”…` : 'Import CSV / XLSX rows (select an Expense Log first)', disabled: !log, action: () => importRows(log) },
+    { label: 'Fetch all Google Sheet feeds now', action: () => [...store.nodes.values()].filter((n) => n.type === 'sheetfeed').forEach((n) => syncFeed(n.id, true)) },
+    { sep: true }, { header: 'Workspace' },
+    { label: 'Settings…', action: settingsModal },
+    { label: 'Export backup (.json)', action: () => download(`hearth-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(store.snapshot(), null, 1)) },
+    { label: 'Restore backup…', action: restoreBackup },
+    { label: 'Load demo household', action: loadDemo },
+    { label: 'Clear everything…', danger: true, action: async () => { if (await confirmBox('Delete every node, link and note in this workspace? Export a backup first if unsure.', 'Clear everything', true)) { store.replaceAll({ nodes: [], edges: [] }, 'cleared workspace'); for (const id of store.comments.keys()) store.delComment(id); } } },
+    { sep: true },
+    { label: 'Keyboard shortcuts', hint: '?', action: showShortcuts },
+    { label: 'Setup guide (logins & sync)', action: setupGuide },
+  ]);
+}
+function userMenu(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  showMenu(r.right - 220, r.bottom + 4, [
+    { header: `${app.user.name}${app.user.email ? ` · ${app.user.email}` : ''}` },
+    ...(app.fb ? [{ label: app.fb.googleToken() ? 'Google Sheets connected ✓' : 'Connect Google Sheets (read-only)', action: () => app.fb.reconnectGoogle().then(() => { toast('Google Sheets connected', 'ok'); autoFeeds(); }).catch((er) => toast(er.message, 'err')) }] : []),
+    { label: app.settings.theme === 'dark' ? 'Light theme' : 'Dark theme', action: () => $('#theme').click() },
+    { label: 'Sign out', action: () => { if (app.fb) app.fb.signOut().then(() => location.reload()); else { sessionStorage.removeItem('hearth:localUser'); location.reload(); } } },
+  ]);
+}
+function pickFile(accept) { return new Promise((res) => { const i = h(`<input type="file" accept="${accept}" style="position:fixed;left:-999px">`); document.body.append(i); i.onchange = () => { res(i.files[0]); i.remove(); }; i.click(); }); }
+let xlsxP = null;
+function loadXLSX() { if (window.XLSX) return Promise.resolve(window.XLSX); xlsxP ||= new Promise((res, rej) => { const s = document.createElement('script'); s.src = new URL('../vendor/xlsx.full.min.js', import.meta.url).href; s.onload = () => res(window.XLSX); s.onerror = rej; document.head.append(s); }); return xlsxP; }
+async function importWorkbook() {
+  const f = await pickFile('.xlsx,.xlsm,.xls'); if (!f) return;
+  try {
+    const XLSX = await loadXLSX(); const wb = XLSX.read(await f.arrayBuffer(), { cellDates: true });
+    const g = buildFromWorkbook(XLSX, wb, { month: app.month });
+    const s = g.stats; const hasData = [...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
+    const apply = (mode) => {
+      if (mode === 'replace') store.replaceAll({ nodes: g.nodes, edges: g.edges }, `imported ${f.name}`);
+      else { const maxY = Math.max(0, ...[...store.nodes.values()].map((n) => n.y + 400)); g.nodes.forEach((n) => { n.y += maxY + 200; }); store.batch([...g.nodes.map((n) => ({ t: 'set', col: 'nodes', id: n.id, doc: n })), ...g.edges.map((e) => ({ t: 'set', col: 'edges', id: e.id, doc: e }))], `imported ${f.name}`); }
+      setShared({ trackStart: g.settings.trackStart });
+      setTimeout(() => app.graph.fit(), 120); toast(`Imported ${g.nodes.length} nodes`, 'ok');
+    };
+    modal('Import workbook', `<p>Found <b>${s.people}</b> budget sheets, <b>${s.transactions}</b> transactions, <b>${s.goals}</b> goals, <b>${s.trips}</b> trips and <b>${s.properties}</b> properties in <b>${esc(f.name)}</b>.</p><p class="muted sm">The file is read in your browser; the result is saved to this workspace${app.backend.kind === 'firebase' ? ' (your private Firebase project)' : ' (this browser)'}. Nothing goes into the GitHub repo.</p>`, { actions: [{ label: 'Cancel' }, ...(hasData ? [{ label: 'Add next to current graph', action: () => apply('add') }] : []), { label: hasData ? 'Replace workspace' : 'Import', primary: true, danger: hasData, action: () => apply('replace') }] });
+  } catch (e) { console.error(e); toast(`Import failed: ${e.message}`, 'err'); }
+}
+async function importRows(log) {
+  const f = await pickFile('.csv,.xlsx,.xls'); if (!f) return;
+  try {
+    const XLSX = await loadXLSX(); const rows = rowsFromFile(XLSX, await f.arrayBuffer(), { date: 'Date', line: 'Line item', desc: 'Description / store', amount: 'Amount', category: 'Category (auto)', notes: 'Notes' }, log.data.owner);
+    const have = new Set(rowsOf(log.data.rows).map((r) => `${r.date}|${(+r.amount).toFixed(2)}|${r.desc}`));
+    const fresh = rows.filter((r) => !have.has(`${r.date}|${r.amount.toFixed(2)}|${r.desc}`));
+    if (!fresh.length) return toast('No new rows (all already in the log)');
+    const f2 = {}; fresh.forEach((r, i) => { const { owner, ...rest } = r; void owner; f2[`data.rows.${uid(8)}`] = { ...rest, o: -Date.now() - i }; });
+    store.patchNode(log.id, f2, `imported ${fresh.length} rows into ${log.title}`); toast(`Added ${fresh.length} rows (${rows.length - fresh.length} duplicates skipped)`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function restoreBackup() {
+  const f = await pickFile('.json'); if (!f) return;
+  try { const s = JSON.parse(await f.text()); if (!s.nodes) throw new Error('Not a Hearth backup'); if (await confirmBox(`Replace this workspace with the backup (${s.nodes.length} nodes)?`, 'Restore', true)) { store.replaceAll(s, `restored backup ${f.name}`); setTimeout(() => app.graph.fit(), 120); } } catch (e) { toast(e.message, 'err'); }
+}
+async function loadDemo() {
+  const hasData = [...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
+  if (hasData && !(await confirmBox('Replace this workspace with the demo household?', 'Load demo', true))) return;
+  const d = buildDemo(app.month); store.replaceAll(d, 'loaded demo household'); setShared(d.settings); setTimeout(() => app.graph.fit(), 120);
+}
+function setShared(fields, quiet) {
+  const s = store.node('_settings');
+  if (!s) { const data = {}; for (const [k, v] of Object.entries(fields)) { const ks = k.split('.'); let o = data; ks.slice(0, -1).forEach((x) => { o = o[x] ||= {}; }); o[ks[ks.length - 1]] = v; } store.setNode({ id: '_settings', type: 'settings', title: 'Settings', x: 0, y: 0, data }, { undoable: false }); }
+  else store.patchNode('_settings', Object.fromEntries(Object.entries(fields).map(([k, v]) => [`data.${k}`, v])), quiet ? null : 'changed settings', { undoable: !quiet });
+}
+function settingsModal() {
+  const sp = shared();
+  const body = h(`<div class="form"><label>Tracking starts (first month counted in “to date” totals)<input type="month" name="trackStart" value="${esc(sp.trackStart || '')}"></label>
+    <label>Paychecks per year (for “per paycheck” amounts)<input type="number" name="ppy" value="${esc(sp.paychecksPerYear || 26)}"></label>
+    <p class="muted sm">These are shared by both of you. Theme, link style and wheel behaviour are per device.</p></div>`);
+  modal('Settings', body, { actions: [{ label: 'Cancel' }, { label: 'Save', primary: true, action: () => { setShared({ trackStart: body.querySelector('[name=trackStart]').value, paychecksPerYear: num(body.querySelector('[name=ppy]').value) || 26 }); setPaychecksPerYear(num(body.querySelector('[name=ppy]').value) || 26); } }] });
+}
+function onboarding() {
+  app.graph.render();
+  modal(`Welcome to ${CONFIG.appName}`, `<p>Your household finances as a node graph: budget sheets, expense logs, goals, trips, properties and businesses wired together, with a dashboard that flags anything over budget or off track.</p><p>How do you want to start?</p>`, {
+    actions: [{ label: 'Blank graph' }, { label: 'Load demo household', action: () => loadDemo() }, { label: 'Import my Excel workbook…', primary: true, action: () => importWorkbook() }],
+  });
+}
+function showShortcuts() {
+  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
+  modal('Shortcuts', `<div class="keys">${rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('')}</div>`, { wide: true });
+}
+function setupGuide() {
+  modal('Setup: logins & live sync', `<ol class="guide">
+    <li>Create a free project at <a href="https://console.firebase.google.com" target="_blank" rel="noopener">console.firebase.google.com</a> and add a <b>Web app</b>. Copy its config.</li>
+    <li><b>Authentication → Sign-in method</b>: enable <b>Google</b> (and Email/Password if you like). Under <b>Settings → Authorized domains</b> add your GitHub Pages domain.</li>
+    <li><b>Firestore Database</b> → create (production mode). Paste <code>firestore.rules</code> from the repo into the Rules tab and put your two real emails in it there.</li>
+    <li>For the Sheets feed: in Google Cloud console for the same project, enable the <b>Google Sheets API</b>; on the OAuth consent screen add both of you as test users.</li>
+    <li>Put the config and each person's email fingerprint (<code>await hearth.hash('you@gmail.com')</code> in the browser console) in <code>config.js</code>, push, reload. Each of you signs in with your own account; every change is stamped with who made it.</li>
+    <li>Open <b>Workspace → Import Excel workbook</b> once to load your data.</li></ol>
+    <p class="muted sm">Right now: <b>${app.backend.kind === 'firebase' ? 'Firebase mode' : 'Local mode'}</b>. The README in the repo has the same steps with screenshots-free detail.</p>`, { wide: true });
+}
+
+boot();
+void DEL; void toMap; void monthLabel;

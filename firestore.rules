@@ -1,0 +1,22 @@
+rules_version = '2';
+// Hearth — only the two of you can read or write the shared workspace.
+// Keep this list in sync with `users` in config.js (lower-case emails).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function household() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'you@example.com',
+          'her@example.com'
+        ];
+    }
+    match /spaces/{space}/{document=**} {
+      allow read, write: if household();
+    }
+    // everything else is closed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hearth</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23222'/%3E%3Ccircle cx='9' cy='11' r='4' fill='%23f0a040'/%3E%3Ccircle cx='23' cy='21' r='4' fill='%234aa3ff'/%3E%3Cpath d='M13 11 C19 11 15 21 19 21' stroke='%23ddd' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <div class="lcard">
+      <div class="lbrand"><span class="logo"></span><b class="brand-name">Hearth</b></div>
+      <p class="muted">Household finances as a node graph.</p>
+      <div class="err hidden"></div>
+      <div class="lbody"></div>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="top">
+      <div class="brand"><span class="logo"></span><b class="brand-name">Hearth</b></div>
+      <nav class="views">
+        <button data-view="graph" title="Graph (1)">Graph</button>
+        <button data-view="dash" title="Dashboard (2)">Dashboard<span id="flagBadge" class="badge red hidden"></span></button>
+      </nav>
+      <div class="month">
+        <button id="mPrev" class="icon-btn" title="Previous month">‹</button>
+        <input type="month" id="month" title="Viewing month — drives “this month” numbers">
+        <button id="mNext" class="icon-btn" title="Next month">›</button>
+        <button id="mNow" class="linkbtn hidden">today</button>
+      </div>
+      <div class="spacer"></div>
+      <span id="sync" class="sync"></span>
+      <div id="people" class="people"></div>
+      <button id="undo" class="icon-btn" title="Undo (Ctrl Z)">↶</button>
+      <button id="redo" class="icon-btn" title="Redo (Ctrl Shift Z)">↷</button>
+      <button id="theme" class="icon-btn" title="Light / dark"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor"/></svg></button>
+      <button id="menuBtn" class="btn sm">Workspace ▾</button>
+      <button id="sideToggle" class="icon-btn" title="Side panel (N)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <button id="me" class="me"></button>
+    </header>
+    <main>
+      <div id="graph" class="graph"></div>
+      <div id="dash" class="dash hidden"></div>
+      <aside id="side" class="side">
+        <div class="tabs">
+          <button data-tab="insp">Inspector</button>
+          <button data-tab="notes">Notes<span id="notesBadge" class="badge hidden"></span></button>
+          <button data-tab="hist">History</button>
+        </div>
+        <div id="p-insp" class="ppanel insp"></div>
+        <div id="p-notes" class="ppanel notes hidden"></div>
+        <div id="p-hist" class="ppanel hist hidden"></div>
+      </aside>
+    </main>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

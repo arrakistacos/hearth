@@ -1,0 +1,103 @@
+// Firebase backend: Auth (Google / email) + Firestore realtime sync + presence.
+// Loaded only when config.js has a firebase block, so local mode never touches the network.
+import { isDel, COLS } from './store.js';
+import { throttle } from './util.js';
+
+const V = '10.12.2';
+const BASE = `https://www.gstatic.com/firebasejs/${V}`;
+let F = null; // { app, auth, fs, appMod, authMod, fsMod }
+
+export async function initFirebase(cfg) {
+  if (F) return F;
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import(`${BASE}/firebase-app.js`), import(`${BASE}/firebase-auth.js`), import(`${BASE}/firebase-firestore.js`),
+  ]);
+  const app = appMod.initializeApp(cfg);
+  const auth = authMod.getAuth(app);
+  let fs;
+  try {
+    fs = fsMod.initializeFirestore(app, { localCache: fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }) });
+  } catch { fs = fsMod.getFirestore(app); }
+  F = { app, auth, fs, appMod, authMod, fsMod };
+  return F;
+}
+
+const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+export function storeGoogleToken(result) {
+  const cred = F.authMod.GoogleAuthProvider.credentialFromResult(result);
+  if (cred?.accessToken) sessionStorage.setItem('hearth:gtoken', JSON.stringify({ t: cred.accessToken, exp: Date.now() + 55 * 60 * 1000 }));
+}
+export function googleToken() {
+  try { const g = JSON.parse(sessionStorage.getItem('hearth:gtoken') || 'null'); return g && g.exp > Date.now() ? g.t : null; } catch { return null; }
+}
+export async function signInGoogle({ sheets = true } = {}) {
+  const p = new F.authMod.GoogleAuthProvider();
+  if (sheets) p.addScope(SHEETS_SCOPE);
+  p.setCustomParameters({ prompt: 'select_account' });
+  const r = await F.authMod.signInWithPopup(F.auth, p);
+  storeGoogleToken(r);
+  return r.user;
+}
+export async function reconnectGoogle() { return signInGoogle({ sheets: true }); }
+export const signInEmail = (email, pw) => F.authMod.signInWithEmailAndPassword(F.auth, email, pw).then((r) => r.user);
+export const sendVerification = (user) => F.authMod.sendEmailVerification(user);
+export const sendReset = (email) => F.authMod.sendPasswordResetEmail(F.auth, email);
+export const signOut = () => F.authMod.signOut(F.auth);
+export const onAuth = (fn) => F.authMod.onAuthStateChanged(F.auth, fn);
+
+export class FirebaseBackend {
+  constructor(spaceId, user) { this.space = spaceId; this.user = user; this.kind = 'firebase'; this.pending = 0; this.err = null; this.statusFns = new Set(); }
+  col(c) { return F.fsMod.collection(F.fs, 'spaces', this.space, c); }
+  ref(c, id) { return F.fsMod.doc(F.fs, 'spaces', this.space, c, id); }
+  onStatus(fn) { this.statusFns.add(fn); }
+  _status() { for (const f of this.statusFns) f(this.status()); }
+  status() { if (this.err) return 'error'; if (!navigator.onLine) return 'offline'; return this.pending ? 'saving' : 'synced'; }
+
+  async start({ onDoc, onPresence, onReady }) {
+    const { onSnapshot, query, orderBy, limit } = F.fsMod;
+    let ready = 0; const need = COLS.length;
+    this.unsubs = COLS.map((c) => {
+      const q = c === 'activity' ? query(this.col(c), orderBy('ts', 'desc'), limit(300)) : this.col(c);
+      let first = true;
+      return onSnapshot(q, { includeMetadataChanges: false }, (snap) => {
+        for (const ch of snap.docChanges()) onDoc(c, ch.doc.id, ch.type === 'removed' ? null : { ...ch.doc.data(), id: ch.doc.id });
+        if (first) { first = false; if (++ready === need) { this.empty = snap.size === 0 && c === 'nodes'; onReady(); } }
+      }, (e) => { console.error('snapshot', c, e); this.err = e; this._status(); });
+    });
+    this.unsubs.push(onSnapshot(this.col('presence'), (snap) => {
+      for (const ch of snap.docChanges()) {
+        if (ch.doc.id === this.user.uid) continue;
+        const p = ch.doc.data();
+        onPresence(ch.doc.id, ch.type === 'removed' || !p || Date.now() - (p.ts || 0) > 5 * 60e3 ? null : p);
+      }
+    }));
+    window.addEventListener('online', () => this._status()); window.addEventListener('offline', () => this._status());
+    window.addEventListener('beforeunload', () => { try { F.fsMod.deleteDoc(this.ref('presence', this.user.uid)); } catch { } });
+    this._presence = throttle((p) => F.fsMod.setDoc(this.ref('presence', this.user.uid), p).catch(() => { }), 2000);
+    setInterval(() => this._lastP && this._presence({ ...this._lastP, ts: Date.now() }), 60e3);
+  }
+  async isEmpty() { const s = await F.fsMod.getDocs(F.fsMod.query(this.col('nodes'), F.fsMod.limit(1))); return s.empty; }
+
+  write(ops) {
+    const { writeBatch, deleteField } = F.fsMod;
+    const clean = (v) => JSON.parse(JSON.stringify(v ?? null));
+    for (let i = 0; i < ops.length; i += 400) {
+      const b = writeBatch(F.fs);
+      for (const op of ops.slice(i, i + 400)) {
+        const r = this.ref(op.col, op.id);
+        if (op.t === 'set') b.set(r, clean(op.doc));
+        else if (op.t === 'del') b.delete(r);
+        else if (op.t === 'patch') {
+          const f = {}; for (const [k, v] of Object.entries(op.fields)) f[k] = isDel(v) ? deleteField() : clean(v);
+          b.update(r, f);
+        }
+      }
+      this.pending++; this._status();
+      b.commit().then(() => { this.err = null; }).catch((e) => {
+        console.warn('write failed', e);
+        if (String(e.code).includes('permission')) { this.err = e; }
+      }).finally(() => { this.pending--; this._status(); });
+    }
+  }
+  setPresence(p) { this._lastP = p; this._presence({ ...p, uid: this.user.uid }); }
+}

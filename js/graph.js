@@ -1,0 +1,604 @@
+// Blender-style node editor: pan/zoom, sockets, noodles, frames, folding, knife, add menu, minimap.
+import { NODE_TYPES, TYPES, CATS, ADD_MENU, canConnect, periodShort } from './model.js';
+import { socketsOf, socketDef } from './engine.js';
+import { uid, esc, clamp, money, PERIODS, num } from './util.js';
+import { h, showMenu, showPop, closePop, toast } from './ui.js';
+
+const HEAD = 26, ROW = 22, TOP = 4;
+export const FRAME_TINTS = { blue: '#3b5a80', green: '#3d6b48', purple: '#5f4a80', orange: '#806040', red: '#7a3e3e', gray: '#555' };
+const NOTE_TINTS = { yellow: '#e9d98a', blue: '#9cc3e6', green: '#a9d6a0', pink: '#ecb0c8', gray: '#cfcfcf' };
+
+export function makeNode(type, x, y, extra = {}) {
+  const T = NODE_TYPES[type];
+  const n = { id: uid(), type, title: T.label, x: Math.round(x), y: Math.round(y), w: T.w || 220, collapsed: false, data: T.defaults() };
+  if (type === 'frame') { n.h = 260; n.title = 'Frame'; }
+  return Object.assign(n, extra, { data: { ...n.data, ...(extra.data || {}) } });
+}
+
+export class GraphEditor {
+  constructor(app, root) {
+    this.app = app; this.root = root; this.store = app.store;
+    this.view = JSON.parse(localStorage.getItem('hearth:view') || 'null') || { x: 80, y: 60, z: 0.85 };
+    this.els = new Map(); this.frameEls = new Map(); this.sig = new Map();
+    root.innerHTML = `
+      <div class="world"><div class="frames"></div><svg class="wires" width="1" height="1"></svg><div class="nodes"></div></div>
+      <svg class="overlay"></svg>
+      <div class="gtools">
+        <button data-t="add" title="Add node (Shift+A)">＋ Add</button>
+        <button data-t="fit" title="Frame all (Home)">⤢</button>
+        <button data-t="style" title="Link style">∿</button>
+        <button data-t="links" title="Show links: all / selected only">⇄</button>
+        <button data-t="fold" title="Fold / unfold links going into Dashboard">⇥</button>
+        <button data-t="knife" title="Knife: cut links (or Ctrl + right-drag)">✂</button>
+        <button data-t="wheel" title="Mouse wheel: zoom or pan">🖱</button>
+        <button data-t="help" title="Shortcuts">?</button>
+      </div>
+      <canvas class="minimap" width="200" height="130"></canvas>
+      <div class="gempty hidden"></div>`;
+    this.world = root.querySelector('.world'); this.wires = root.querySelector('.wires'); this.nodesEl = root.querySelector('.nodes');
+    this.framesEl = root.querySelector('.frames'); this.overlay = root.querySelector('.overlay'); this.mini = root.querySelector('.minimap');
+    this.bind(); this.applyView();
+  }
+  get s() { return this.app.settings; }
+
+  // ------------------------------------------------------------ view
+  applyView() {
+    const { x, y, z } = this.view;
+    this.world.style.transform = `translate(${x}px,${y}px) scale(${z})`;
+    this.root.style.setProperty('--gx', `${x}px`); this.root.style.setProperty('--gy', `${y}px`); this.root.style.setProperty('--gs', `${24 * z}px`);
+    this.root.classList.toggle('far', z < 0.28);
+    clearTimeout(this._vt); this._vt = setTimeout(() => localStorage.setItem('hearth:view', JSON.stringify(this.view)), 300);
+    this.drawMini();
+  }
+  toWorld(cx, cy) { const r = this.root.getBoundingClientRect(); return { x: (cx - r.left - this.view.x) / this.view.z, y: (cy - r.top - this.view.y) / this.view.z }; }
+  zoomAt(cx, cy, f) {
+    const r = this.root.getBoundingClientRect(); const p = this.toWorld(cx, cy);
+    this.view.z = clamp(this.view.z * f, 0.15, 2.5);
+    this.view.x = cx - r.left - p.x * this.view.z; this.view.y = cy - r.top - p.y * this.view.z; this.applyView();
+  }
+  fit(ids) {
+    const ns = [...this.store.nodes.values()].filter((n) => (!ids || ids.has(n.id)) && this.visible(n)); if (!ns.length) return;
+    const bb = ns.reduce((b, n) => { const r = this.rect(n); return { x0: Math.min(b.x0, r.x), y0: Math.min(b.y0, r.y), x1: Math.max(b.x1, r.x + r.w), y1: Math.max(b.y1, r.y + r.h) }; }, { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 });
+    const R = this.root.getBoundingClientRect(); const pad = 60;
+    const z = clamp(Math.min((R.width - pad * 2) / (bb.x1 - bb.x0 || 1), (R.height - pad * 2) / (bb.y1 - bb.y0 || 1)), 0.2, 1.2);
+    this.view = { z, x: (R.width - (bb.x1 - bb.x0) * z) / 2 - bb.x0 * z, y: (R.height - (bb.y1 - bb.y0) * z) / 2 - bb.y0 * z };
+    this.applyView();
+  }
+  centerOn(id) { const n = this.store.node(id); if (!n) return; const R = this.root.getBoundingClientRect(); const r = this.rect(n); this.view.x = R.width / 2 - (r.x + r.w / 2) * this.view.z; this.view.y = R.height / 2 - (r.y + Math.min(r.h, 200) / 2) * this.view.z; this.applyView(); this.flash(id); }
+  flash(id) { const el = this.els.get(id); if (!el) return; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+
+  // ------------------------------------------------------------ geometry
+  frameOf(n) { return n.frame ? this.store.node(n.frame) : null; }
+  hiddenByFrame(n) { const f = this.frameOf(n); return !!(f && f.data?.collapsed); }
+  visible(n) { return !!NODE_TYPES[n.type] && !this.hiddenByFrame(n); }
+  connectedKeys(n) { const s = new Set(); for (const e of this.store.edges.values()) { if (e.from.n === n.id) s.add(`out:${e.from.s}`); if (e.to.n === n.id) s.add(`in:${e.to.s}`); } return s; }
+  rows(n) {
+    const { inputs, outputs } = socketsOf(n); let rows = [...outputs.map((s) => ({ ...s, side: 'out' })), ...inputs.map((s) => ({ ...s, side: 'in' }))];
+    if (n.hideUnused) { const c = this.connectedKeys(n); rows = rows.filter((r) => c.has(`${r.side}:${r.k}`)); }
+    return rows;
+  }
+  rect(n) {
+    if (n.type === 'frame') return n.data?.collapsed ? { x: n.x, y: n.y, w: Math.min(n.w, 240), h: HEAD + 8 } : { x: n.x, y: n.y, w: n.w, h: n.h || 200 };
+    if (n.type === 'reroute') return { x: n.x - 8, y: n.y - 8, w: 16, h: 16 };
+    const el = this.els.get(n.id); const hh = el?.offsetHeight || 120;
+    return { x: n.x, y: n.y, w: n.w, h: n.collapsed ? HEAD : hh };
+  }
+  sockPos(n, side, k) {
+    const f = this.frameOf(n);
+    if (f && f.data?.collapsed) { const r = this.rect(f); return { x: side === 'out' ? r.x + r.w : r.x, y: r.y + r.h / 2, folded: true }; }
+    if (n.type === 'reroute') return { x: n.x, y: n.y };
+    if (n.collapsed) return { x: side === 'out' ? n.x + n.w : n.x, y: n.y + HEAD / 2 };
+    const i = this.rows(n).findIndex((r) => r.side === side && r.k === k);
+    return { x: side === 'out' ? n.x + n.w : n.x, y: n.y + HEAD + TOP + Math.max(0, i) * ROW + ROW / 2 };
+  }
+  path(a, b) {
+    const st = this.s.linkStyle || 'curve';
+    if (st === 'straight') return `M${a.x},${a.y} L${b.x},${b.y}`;
+    if (st === 'step') { const mx = a.x + Math.max(20, (b.x - a.x) / 2); return `M${a.x},${a.y} H${mx} V${b.y} H${b.x}`; }
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
+    return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
+  }
+  mid(a, b) {
+    const st = this.s.linkStyle || 'curve';
+    if (st !== 'curve') return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5); const t = 0.5, u = 0.5;
+    const p1 = { x: a.x + dx, y: a.y }, p2 = { x: b.x - dx, y: b.y };
+    return { x: u ** 3 * a.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * b.x, y: u ** 3 * a.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * b.y };
+  }
+
+  // ------------------------------------------------------------ render
+  render() {
+    const res = this.app.result?.results; const sel = this.app.selection;
+    const pres = this.presenceMap();
+    const seen = new Set();
+    for (const n of this.store.nodes.values()) {
+      if (n.type === 'frame' || !NODE_TYPES[n.type]) continue;
+      seen.add(n.id);
+      let el = this.els.get(n.id);
+      if (!el) { el = document.createElement('div'); el.dataset.id = n.id; this.nodesEl.append(el); this.els.set(n.id, el); }
+      const r = res?.get(n.id);
+      const sig = JSON.stringify([n.title, n.type, n.w, n.collapsed, n.hideUnused, n.muted, n.data?.tint, n.type === 'note' ? n.data?.text : '', r?.preview, r?.status, r?.flags?.length, this.app.commentCount(n.id), pres.get(n.id), n.hideUnused ? [...this.connectedKeys(n)] : 0]);
+      if (this.sig.get(n.id) !== sig) { this.sig.set(n.id, sig); el.innerHTML = this.nodeHTML(n, r, pres.get(n.id)); }
+      el.className = `node t-${n.type} st-${r?.status || 'idle'}${sel.has(n.id) ? ' sel' : ''}${n.collapsed ? ' collapsed' : ''}${n.muted ? ' muted' : ''}${pres.get(n.id) ? ' other' : ''}`;
+      if (pres.get(n.id)) el.style.setProperty('--pc', pres.get(n.id).color);
+      el.style.display = this.visible(n) ? '' : 'none';
+      this.place(n);
+    }
+    for (const [id, el] of this.els) if (!seen.has(id)) { el.remove(); this.els.delete(id); this.sig.delete(id); }
+    this.renderFrames(sel);
+    this.renderWires();
+    this.drawMini();
+    const empty = this.root.querySelector('.gempty'); const any = [...this.store.nodes.values()].some((n) => NODE_TYPES[n.type]);
+    empty.classList.toggle('hidden', any);
+    if (!any) empty.innerHTML = `<div><b>Empty graph.</b><br>Press <kbd>Shift</kbd>+<kbd>A</kbd> or right-click to add a node — or use <b>Workspace → Import Excel</b> / <b>Load demo</b>.</div>`;
+  }
+  place(n) {
+    const el = this.els.get(n.id); if (!el) return;
+    if (n.type === 'reroute') { el.style.transform = `translate(${n.x - 8}px,${n.y - 8}px)`; return; }
+    el.style.transform = `translate(${n.x}px,${n.y}px)`; el.style.width = `${n.w}px`;
+  }
+  presenceMap() {
+    const m = new Map(); for (const p of this.store.presence.values()) for (const id of p.selected || []) m.set(id, { name: p.name, color: p.color }); return m;
+  }
+  nodeHTML(n, r, pres) {
+    const T = NODE_TYPES[n.type];
+    if (n.type === 'reroute') { const t = n._inType || 'any'; return `<i class="sock rr" data-sock="in:in" style="--sc:${TYPES[t]?.color}"></i><i class="sock rr out" data-sock="out:out" style="--sc:${TYPES[t]?.color}"></i>`; }
+    if (n.type === 'note') return `<div class="note-body" style="--nt:${NOTE_TINTS[n.data?.tint] || NOTE_TINTS.yellow}"><div class="nh note-h"><span class="nh-title">${esc(n.title)}</span>${this.badges(n, r, pres)}</div><div class="note-text">${esc(n.data?.text || '').replace(/\n/g, '<br>')}</div><div class="rs" title="Resize"></div></div>`;
+    const flags = (r?.flags || []).filter((f) => f.sev !== 'info').length;
+    let html = `<div class="nh" style="--hc:${CATS[T.cat] || '#555'}"><button class="nh-tog" data-act="collapse" title="Collapse (H)">${n.collapsed ? '▸' : '▾'}</button><span class="nh-title" title="${esc(T.label)}">${esc(n.title)}</span>${flags ? `<span class="nflag ${r.status}">${flags}</span>` : ''}${this.badges(n, r, pres)}</div>`;
+    if (n.collapsed) {
+      const { inputs, outputs } = socketsOf(n);
+      if (inputs.length) html += `<i class="sock cin" data-sock="in:${inputs[0].k}" style="--sc:#888"></i>`;
+      if (outputs.length) html += `<i class="sock cout" data-sock="out:${outputs[0].k}" style="--sc:#888"></i>`;
+      return html;
+    }
+    html += '<div class="nb">';
+    const conn = this.connectedKeys(n);
+    for (const s of this.rows(n)) {
+      const t = s.t === 'any' && n.type === 'reroute' ? n._inType : s.t; const c = TYPES[t]?.color || '#999';
+      const shape = s.t === 'flow' ? ' dia' : s.multi ? ' multi' : '';
+      html += s.side === 'out'
+        ? `<div class="srow out"><span>${esc(s.label)}</span><i class="sock${shape}${conn.has(`out:${s.k}`) ? ' on' : ''}" data-sock="out:${s.k}" style="--sc:${c}" title="${esc(TYPES[s.t]?.label)}"></i></div>`
+        : `<div class="srow in"><i class="sock${shape}${conn.has(`in:${s.k}`) ? ' on' : ''}" data-sock="in:${s.k}" style="--sc:${c}" title="${esc(TYPES[s.t]?.label)}${s.multi ? ' (many)' : ''}"></i><span>${esc(s.label)}</span></div>`;
+    }
+    html += `<div class="prev">${(r?.preview || []).map((p) => this.prevHTML(p)).join('')}</div></div><div class="rs" title="Resize"></div>`;
+    return html;
+  }
+  badges(n, r, pres) {
+    const c = this.app.commentCount(n.id);
+    return `${c ? `<button class="nbadge cm" data-act="comments" title="${c} open note(s)">💬${c}</button>` : ''}${pres ? `<span class="nbadge pr" style="--pc:${pres.color}" title="${esc(pres.name)} is looking at this">${esc(pres.name[0])}</span>` : ''}`;
+  }
+  prevHTML(p) {
+    if (p.chips) return `<div class="pchips">${p.chips.map((c) => `<span>${esc(c)}</span>`).join('')}${p.more ? `<span class="more">+${p.more}</span>` : ''}</div>`;
+    if (p.big != null) return `<div class="pbig">${esc(p.big)}</div>`;
+    if (p.bar != null) return `<div class="pbar st-${p.state}"><i style="width:${clamp(p.bar * 100, 0, 100)}%"></i></div>`;
+    if (p.chip) return `<div class="pchip">${esc(p.chip)}</div>`;
+    return `<div class="pl"><span>${esc(p.l)}</span><b class="${p.c || ''}">${esc(p.v)}</b></div>`;
+  }
+  renderFrames(sel) {
+    const seen = new Set();
+    for (const f of this.store.nodes.values()) {
+      if (f.type !== 'frame') continue; seen.add(f.id);
+      let el = this.frameEls.get(f.id);
+      if (!el) { el = document.createElement('div'); el.dataset.id = f.id; this.framesEl.append(el); this.frameEls.set(f.id, el); }
+      const kids = [...this.store.nodes.values()].filter((n) => n.frame === f.id);
+      const res = this.app.result?.results; const bad = kids.some((k) => res?.get(k.id)?.status === 'bad'), warn = kids.some((k) => res?.get(k.id)?.status === 'warn');
+      const col = f.data?.collapsed; const r = this.rect(f);
+      el.className = `frame${sel.has(f.id) ? ' sel' : ''}${col ? ' fcol' : ''}`;
+      el.style.cssText = `transform:translate(${r.x}px,${r.y}px);width:${r.w}px;height:${r.h}px;--ft:${FRAME_TINTS[f.data?.tint] || FRAME_TINTS.blue}`;
+      const sig = JSON.stringify([f.title, col, kids.length, bad, warn]);
+      if (el._sig !== sig) {
+        el._sig = sig;
+        el.innerHTML = `<div class="fh"><button class="nh-tog" data-act="fcollapse" title="Collapse frame">${col ? '▸' : '▾'}</button><span class="fh-title">${esc(f.title)}</span>${col ? `<span class="fcount">${kids.length} nodes</span>${bad ? '<span class="nflag bad">!</span>' : warn ? '<span class="nflag warn">!</span>' : ''}` : ''}</div>${col ? '' : '<div class="rs"></div>'}`;
+      }
+    }
+    for (const [id, el] of this.frameEls) if (!seen.has(id)) { el.remove(); this.frameEls.delete(id); }
+  }
+  renderWires() {
+    const nodes = this.store.nodes; const res = this.app.result; const sel = this.app.selection;
+    const mode = this.s.linkMode || 'all';
+    let out = ''; const bundled = new Map(); const labels = []; const foldIn = new Map();
+    for (const e of this.store.edges.values()) {
+      const a = nodes.get(e.from.n), b = nodes.get(e.to.n); if (!a || !b) continue;
+      const fa = this.frameOf(a), fb = this.frameOf(b);
+      if (fa && fb && fa.id === fb.id && fa.data?.collapsed) continue; // internal to collapsed frame
+      const fs = socketDef(a, 'out', e.from.s); const t = a.type === 'reroute' ? a._inType : fs?.t;
+      const color = TYPES[t]?.color || '#999';
+      const p1 = this.sockPos(a, 'out', e.from.s), p2 = this.sockPos(b, 'in', e.to.s);
+      const invalid = res?.invalid?.has(e.id); const isSel = this.app.selectedEdge === e.id;
+      const touch = sel.has(a.id) || sel.has(b.id);
+      if (mode === 'selected' && !touch && !isSel && t !== 'flow') continue;
+      if (p1.folded || p2.folded) { const k = `${Math.round(p1.x)},${Math.round(p1.y)}>${Math.round(p2.x)},${Math.round(p2.y)}`; if (bundled.has(k)) { bundled.get(k).n++; continue; } bundled.set(k, { n: 1 }); }
+      const cls = `w${invalid ? ' bad' : ''}${e.muted ? ' muted' : ''}${isSel ? ' sel' : ''}${t === 'flow' ? ' flow' : ''}${touch ? ' hot' : ''}`;
+      if (e.folded) {
+        const L = 34;
+        out += `<g class="${cls}" data-edge="${e.id}"><path class="hit" d="M${p1.x},${p1.y} h${L}"/><path d="M${p1.x},${p1.y} h${L}" stroke="${color}"/><path class="hit" d="M${p2.x - L},${p2.y} h${L}"/><path d="M${p2.x - L},${p2.y} h${L}" stroke="${color}"/></g>`;
+        labels.push(`<div class="ftag out" data-edge="${e.id}" style="transform:translate(${p1.x + L + 2}px,${p1.y}px);--sc:${color}">→ ${esc(b.title)}${t === 'flow' ? ` · ${esc(this.flowText(e))}` : ''}</div>`);
+        const gk = `${Math.round(p2.x)},${Math.round(p2.y)}`; const g = foldIn.get(gk) || { p2, color, es: [] }; g.es.push({ e, a, t }); foldIn.set(gk, g);
+        continue;
+      }
+      const d = this.path(p1, p2);
+      out += `<g class="${cls}" data-edge="${e.id}"><path class="hit" d="${d}"/><path d="${d}" stroke="${invalid ? '#e04848' : color}"/></g>`;
+      if (t === 'flow') { const m = this.mid(p1, p2); labels.push(`<div class="flabel${isSel ? ' sel' : ''}" data-edge="${e.id}" style="transform:translate(${m.x}px,${m.y}px)">${esc(this.flowText(e))}</div>`); }
+    }
+    for (const { p2, color, es } of foldIn.values()) {
+      const L = 34; const pos = `transform:translate(${p2.x - L - 2}px,${p2.y}px);--sc:${color}`;
+      if (es.length === 1) { const { e, a, t } = es[0]; labels.push(`<div class="ftag in" data-edge="${e.id}" style="${pos}">${esc(a.title)}${t === 'flow' ? ` · ${esc(this.flowText(e))}` : ''} →</div>`); }
+      else  labels.push(`<div class="ftag in grp" data-edge="${es[0].e.id}" data-edges="${es.map((x) => x.e.id).join(',')}" style="${pos}" title="${esc(es.map((x) => x.a.title).join('\n'))}">${es.length} folded links →</div>`);
+    }
+    for (const [k, v] of bundled) if (v.n > 1) { const [p1] = k.split('>'); const [x, y] = p1.split(',').map(Number); labels.push(`<div class="bcount" style="transform:translate(${x + 8}px,${y - 16}px)">×${v.n}</div>`); }
+    if (this.drag?.kind === 'wire') { const w = this.drag; out += `<g class="w live"><path d="${w.side === 'out' ? this.path(w.p, w.cur) : this.path(w.cur, w.p)}" stroke="${w.color}"/></g>`; }
+    this.wires.innerHTML = out;
+    let lab = this.world.querySelector('.labels'); if (!lab) { lab = h('<div class="labels"></div>'); this.world.append(lab); }
+    lab.innerHTML = labels.join('');
+  }
+  flowText(e) { const d = e.data || {}; return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${d.label ? ` · ${d.label}` : ''}` : 'set amount'; }
+
+  drawMini() {
+    const c = this.mini; if (!c) return; const g = c.getContext('2d'); const W = c.width, H = c.height; g.clearRect(0, 0, W, H);
+    const ns = [...this.store.nodes.values()].filter((n) => this.visible(n)); if (!ns.length) { c.style.display = 'none'; return; } c.style.display = '';
+    const rs = ns.map((n) => [n, this.rect(n)]);
+    const R = this.root.getBoundingClientRect();
+    const vw = { x: -this.view.x / this.view.z, y: -this.view.y / this.view.z, w: R.width / this.view.z, h: R.height / this.view.z };
+    let x0 = Math.min(vw.x, ...rs.map(([, r]) => r.x)), y0 = Math.min(vw.y, ...rs.map(([, r]) => r.y)), x1 = Math.max(vw.x + vw.w, ...rs.map(([, r]) => r.x + r.w)), y1 = Math.max(vw.y + vw.h, ...rs.map(([, r]) => r.y + r.h));
+    const sc = Math.min((W - 8) / (x1 - x0), (H - 8) / (y1 - y0)); this._mini = { x0, y0, sc };
+    const st = getComputedStyle(document.documentElement);
+    for (const [n, r] of rs) {
+      const res = this.app.result?.results.get(n.id);
+      g.fillStyle = n.type === 'frame' ? 'rgba(120,140,180,.18)' : res?.status === 'bad' ? '#d9534f' : res?.status === 'warn' ? '#e0a030' : st.getPropertyValue('--mini-node') || '#888';
+      g.fillRect(4 + (r.x - x0) * sc, 4 + (r.y - y0) * sc, Math.max(2, r.w * sc), Math.max(2, r.h * sc));
+    }
+    g.strokeStyle = st.getPropertyValue('--accent') || '#4af'; g.lineWidth = 1.5; g.strokeRect(4 + (vw.x - x0) * sc, 4 + (vw.y - y0) * sc, vw.w * sc, vw.h * sc);
+  }
+
+  // ------------------------------------------------------------ interaction
+  bind() {
+    const root = this.root;
+    root.addEventListener('contextmenu', (e) => e.preventDefault());
+    root.addEventListener('wheel', (e) => {
+      if (e.target.closest('.prev') && e.target.closest('.node')?.querySelector('.prev')?.scrollHeight > 300) return;
+      e.preventDefault();
+      if (e.ctrlKey || (this.s.wheel || 'zoom') === 'zoom' && !e.shiftKey) this.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+      else { this.view.x -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; this.view.y -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; this.applyView(); }
+    }, { passive: false });
+    root.addEventListener('pointerdown', (e) => this.down(e));
+    window.addEventListener('pointermove', (e) => this.move(e));
+    window.addEventListener('pointerup', (e) => this.up(e));
+    root.addEventListener('dblclick', (e) => this.dbl(e));
+    root.querySelector('.gtools').addEventListener('click', (e) => { const t = e.target.closest('button')?.dataset.t; if (t) this.tool(t, e); });
+    this.mini.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.miniGo(e); this.miniDrag = true; });
+    window.addEventListener('pointerup', () => { this.miniDrag = false; });
+    this.mini.addEventListener('pointermove', (e) => this.miniDrag && this.miniGo(e));
+    root.addEventListener('pointermove', (e) => { this.lastMouse = { x: e.clientX, y: e.clientY }; });
+    window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !this.typing(e)) this.space = true; });
+    window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.space = false; });
+    new ResizeObserver(() => this.drawMini()).observe(root);
+  }
+  typing(e) { const t = e.target; return t && (t.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(t.tagName)); }
+  miniGo(e) { const m = this._mini; if (!m) return; const r = this.mini.getBoundingClientRect(); const R = this.root.getBoundingClientRect(); const wx = (e.clientX - r.left - 4) / m.sc + m.x0, wy = (e.clientY - r.top - 4) / m.sc + m.y0; this.view.x = R.width / 2 - wx * this.view.z; this.view.y = R.height / 2 - wy * this.view.z; this.applyView(); }
+
+  tool(t, e) {
+    const S = this.app.settings;
+    if (t === 'add') { const r = e.target.getBoundingClientRect(); this.addMenu(r.left, r.bottom + 4); }
+    if (t === 'fit') this.fit();
+    if (t === 'style') { S.linkStyle = { curve: 'straight', straight: 'step', step: 'curve' }[S.linkStyle || 'curve']; toast(`Link style: ${S.linkStyle}`); this.app.saveSettings(); this.renderWires(); }
+    if (t === 'links') { S.linkMode = S.linkMode === 'selected' ? 'all' : 'selected'; toast(S.linkMode === 'all' ? 'Showing all links' : 'Showing links of selected nodes (money flows stay visible)'); this.app.saveSettings(); this.renderWires(); }
+    if (t === 'fold') this.foldDash();
+    if (t === 'knife') { this.knifeMode = !this.knifeMode; this.root.classList.toggle('knife', this.knifeMode); toast(this.knifeMode ? 'Knife: drag across links to cut them' : 'Knife off'); }
+    if (t === 'wheel') { S.wheel = S.wheel === 'pan' ? 'zoom' : 'pan'; toast(S.wheel === 'pan' ? 'Wheel / trackpad pans · Ctrl+wheel or pinch zooms' : 'Wheel zooms · Shift+wheel pans'); this.app.saveSettings(); }
+    if (t === 'help') this.app.showShortcuts();
+  }
+  foldDash() {
+    const dashIds = new Set([...this.store.nodes.values()].filter((n) => n.type === 'dashboard').map((n) => n.id));
+    const es = [...this.store.edges.values()].filter((e) => dashIds.has(e.to.n)); if (!es.length) return toast('Nothing is wired into a Dashboard yet');
+    const fold = es.some((e) => !e.folded);
+    this.store.batch(es.map((e) => ({ t: 'patch', col: 'edges', id: e.id, fields: { folded: fold } })), fold ? 'folded dashboard links' : 'unfolded dashboard links');
+  }
+
+  hitSock(t) { const s = t.closest?.('[data-sock]'); if (!s) return null; const id = s.closest('.node')?.dataset.id; const [side, k] = s.dataset.sock.split(':'); return { n: id, side, k, el: s }; }
+
+  down(e) {
+    if (e.target.closest('.gtools,.minimap')) return;
+    this.app.closeFloating?.();
+    const t = e.target; const w = this.toWorld(e.clientX, e.clientY);
+    this.downAt = { x: e.clientX, y: e.clientY, t: Date.now() };
+    // pan
+    if (e.button === 1 || (e.button === 0 && (this.space || e.altKey))) { this.drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, vx: this.view.x, vy: this.view.y }; this.root.setPointerCapture(e.pointerId); return; }
+    // knife
+    if ((e.button === 2 && (e.ctrlKey || e.metaKey)) || (e.button === 0 && this.knifeMode)) { this.drag = { kind: 'knife', pts: [{ x: e.clientX, y: e.clientY }] }; return; }
+    if (e.button === 2) { this.drag = { kind: 'rclick' }; return; }
+    if (e.button !== 0) return;
+    // touch two-finger etc. ignored; buttons
+    const act = t.closest('[data-act]');
+    if (act) {
+      const id = act.closest('[data-id]')?.dataset.id; const n = this.store.node(id); e.stopPropagation();
+      if (act.dataset.act === 'collapse') this.store.patchNode(id, { collapsed: !n.collapsed }, n.collapsed ? `expanded ${n.title}` : `collapsed ${n.title}`, { quiet: true });
+      if (act.dataset.act === 'fcollapse') this.store.patchNode(id, { 'data.collapsed': !n.data?.collapsed }, `${n.data?.collapsed ? 'expanded' : 'collapsed'} frame ${n.title}`);
+      if (act.dataset.act === 'comments') this.app.openNotes(id);
+      return;
+    }
+    // socket
+    const sk = this.hitSock(t);
+    if (sk) {
+      const n = this.store.node(sk.n);
+      if (sk.side === 'in') {
+        const ex = [...this.store.edges.values()].filter((x) => x.to.n === sk.n && x.to.s === sk.k);
+        if (ex.length) { // detach & re-drag from source (Blender)
+          const last = ex[ex.length - 1]; const src = this.store.node(last.from.n);
+          this.store.removeEdges([last.id], 'detached link');
+          this.startWire(src, 'out', last.from.s, w, last); return;
+        }
+      }
+      this.startWire(n, sk.side, sk.k, w); return;
+    }
+    // edge label / folded tag
+    const lab = t.closest('[data-edge]');
+    if (lab && lab.dataset.edges) {
+      const ids = lab.dataset.edges.split(',');
+      showMenu(e.clientX, e.clientY, [{ header: `${ids.length} folded links` }, ...ids.map((id) => { const ed = this.store.edges.get(id); const a = ed && this.store.node(ed.from.n); return a && { label: `Go to ${a.title}`, action: () => this.app.focusNode(a.id) }; }), { sep: true }, { label: 'Unfold all of these', action: () => this.store.batch(ids.map((id) => ({ t: 'patch', col: 'edges', id, fields: { folded: false } })), 'unfolded links') }]);
+      return;
+    }
+    if (lab) { this.app.selectEdge(lab.dataset.edge); if (lab.classList.contains('flabel') || lab.classList.contains('ftag')) this.editEdge(lab.dataset.edge, e.clientX, e.clientY); return; }
+    // resize handle
+    if (t.classList.contains('rs')) {
+      const id = t.closest('[data-id]').dataset.id; const n = this.store.node(id);
+      this.drag = { kind: 'resize', id, sx: w.x, sy: w.y, w0: n.w, h0: n.h || 0 }; return;
+    }
+    // frame header
+    const fr = t.closest('.frame');
+    if (fr && t.closest('.fh')) {
+      const id = fr.dataset.id; this.selectFor(id, e.shiftKey);
+      const ids = new Set([...this.app.selection]); for (const n of this.store.nodes.values()) if (n.frame && ids.has(n.frame)) ids.add(n.id);
+      this.startMove(ids, w); return;
+    }
+    // node
+    const ne = t.closest('.node');
+    if (ne) {
+      const id = ne.dataset.id;
+      this.selectFor(id, e.shiftKey || e.ctrlKey || e.metaKey);
+      if (!this.app.selection.has(id)) return;
+      const ids = new Set(this.app.selection); for (const n of this.store.nodes.values()) if (n.type !== 'frame' && n.frame && ids.has(n.frame)) ids.add(n.id);
+      this.startMove(ids, w); return;
+    }
+    // wire click
+    const wg = t.closest('g[data-edge]');
+    if (wg) { this.app.selectEdge(wg.dataset.edge); return; }
+    // empty: box select
+    if (!e.shiftKey) { this.app.select([]); }
+    this.drag = { kind: 'box', sx: e.clientX, sy: e.clientY, add: e.shiftKey, base: new Set(this.app.selection) };
+  }
+  selectFor(id, toggle) {
+    const sel = this.app.selection;
+    if (toggle) { const s = new Set(sel); s.has(id) ? s.delete(id) : s.add(id); this.app.select([...s]); }
+    else if (!sel.has(id)) this.app.select([id]);
+    else this.app.select([...sel], id);
+  }
+  startMove(ids, w) {
+    const start = new Map(); for (const id of ids) { const n = this.store.node(id); if (n) start.set(id, { x: n.x, y: n.y }); }
+    this.drag = { kind: 'move', w0: w, start, moved: false };
+  }
+  startWire(n, side, k, w, old) {
+    const def = socketDef(n, side, k); const t = n.type === 'reroute' ? n._inType || 'any' : def.t;
+    this.drag = { kind: 'wire', n: n.id, side, k, t, p: this.sockPos(n, side, k), cur: w, color: TYPES[t]?.color || '#ccc', old };
+    this.renderWires();
+  }
+  move(e) {
+    const d = this.drag; if (!d) return;
+    if (d.kind === 'pan') { this.view.x = d.vx + e.clientX - d.sx; this.view.y = d.vy + e.clientY - d.sy; this.applyView(); return; }
+    const w = this.toWorld(e.clientX, e.clientY);
+    if (d.kind === 'move') {
+      const dx = w.x - d.w0.x, dy = w.y - d.w0.y; if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
+      for (const [id, p] of d.start) { const n = this.store.node(id); if (!n) continue; n.x = Math.round(p.x + dx); n.y = Math.round(p.y + dy); if (n.type === 'frame') { const el = this.frameEls.get(id); if (el) el.style.transform = `translate(${n.x}px,${n.y}px)`; } else this.place(n); }
+      this.renderWires(); return;
+    }
+    if (d.kind === 'resize') {
+      const n = this.store.node(d.id); n.w = Math.max(n.type === 'frame' ? 160 : 150, Math.round(d.w0 + w.x - d.sx)); if (n.type === 'frame') n.h = Math.max(80, Math.round(d.h0 + w.y - d.sy));
+      if (n.type === 'frame') this.renderFrames(this.app.selection); else this.place(n);
+      d.moved = true; this.renderWires(); return;
+    }
+    if (d.kind === 'wire') {
+      d.cur = w; const sk = this.hitSock(document.elementFromPoint(e.clientX, e.clientY));
+      this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
+      if (sk && sk.side !== d.side && sk.n !== d.n) { sk.el.classList.add('target'); d.cur = this.sockPos(this.store.node(sk.n), sk.side, sk.k); }
+      this.renderWires(); return;
+    }
+    if (d.kind === 'box') {
+      const x0 = Math.min(d.sx, e.clientX), y0 = Math.min(d.sy, e.clientY), x1 = Math.max(d.sx, e.clientX), y1 = Math.max(d.sy, e.clientY);
+      const R = this.root.getBoundingClientRect();
+      this.overlay.innerHTML = `<rect class="box" x="${x0 - R.left}" y="${y0 - R.top}" width="${x1 - x0}" height="${y1 - y0}"/>`;
+      const a = this.toWorld(x0, y0), b = this.toWorld(x1, y1); const s = new Set(d.base);
+      for (const n of this.store.nodes.values()) { if (!this.visible(n)) continue; const r = this.rect(n); if (r.x < b.x && r.x + r.w > a.x && r.y < b.y && r.y + r.h > a.y && (n.type !== 'frame' || (r.x > a.x && r.y > a.y && r.x + r.w < b.x && r.y + r.h < b.y))) s.add(n.id); }
+      this.app.select([...s], null, true); return;
+    }
+    if (d.kind === 'knife') {
+      d.pts.push({ x: e.clientX, y: e.clientY }); const R = this.root.getBoundingClientRect();
+      this.overlay.innerHTML = `<polyline class="knife" points="${d.pts.map((p) => `${p.x - R.left},${p.y - R.top}`).join(' ')}"/>`; return;
+    }
+    if (d.kind === 'rclick' && this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > 6 && (e.ctrlKey || e.metaKey)) { this.drag = { kind: 'knife', pts: [this.downAt] }; }
+  }
+  up(e) {
+    const d = this.drag; this.drag = null; this.overlay.innerHTML = '';
+    if (!d) return;
+    if (d.kind === 'move' && d.moved) this.commitMove(d);
+    if (d.kind === 'resize' && d.moved) { const n = this.store.node(d.id); const nw = n.w, nh = n.h; n.w = d.w0; if (n.type === 'frame') n.h = d.h0; n.w = nw; n.h = nh; const f = n.type === 'frame' ? { w: nw, h: nh } : { w: nw }; n.w = d.w0; if (n.type === 'frame') n.h = d.h0; this.store.patchNode(n.id, f, `resized ${n.title}`, { quiet: true }); }
+    if (d.kind === 'wire') this.endWire(d, e);
+    if (d.kind === 'knife') this.cut(d.pts);
+    if (d.kind === 'rclick') this.context(e);
+    if (d.kind === 'box') this.app.select([...this.app.selection]);
+  }
+  commitMove(d) {
+    const ops = []; const moved = [...d.start.keys()].map((id) => this.store.node(id)).filter(Boolean);
+    // reparent into frames
+    const frames = [...this.store.nodes.values()].filter((n) => n.type === 'frame' && !n.data?.collapsed && !d.start.has(n.id));
+    for (const n of moved) {
+      const f = { x: n.x, y: n.y }; const s0 = d.start.get(n.id);
+      ops.push({ t: 'patch', col: 'nodes', id: n.id, fields: { x: n.x, y: n.y } });
+      if (n.type === 'frame' || (n.frame && d.start.has(n.frame))) continue;
+      const r = this.rect(n); const cx = r.x + r.w / 2, cy = r.y + Math.min(r.h, 60) / 2;
+      const host = frames.filter((fr) => cx > fr.x && cx < fr.x + fr.w && cy > fr.y && cy < fr.y + (fr.h || 200)).sort((a, b) => a.w * a.h - b.w * b.h)[0];
+      const nf = host?.id || null; if ((n.frame || null) !== nf) ops[ops.length - 1].fields.frame = nf;
+      void f;
+    }
+    for (const n of moved) { const s0 = d.start.get(n.id); n.x = s0.x; n.y = s0.y; } // so undo captures the old spot
+    this.store.batch(ops, moved.length === 1 ? `moved ${moved[0].title}` : `moved ${moved.length} nodes`, moved[0]?.id, { quiet: true });
+  }
+  endWire(d, e) {
+    this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
+    const sk = this.hitSock(document.elementFromPoint(e.clientX, e.clientY));
+    if (sk && sk.side !== d.side && sk.n !== d.n) { this.connect(d, sk); return; }
+    this.renderWires();
+    const moved = this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > 10;
+    if (moved && !sk) this.addMenu(e.clientX, e.clientY, { pending: d });
+  }
+  connect(d, sk) {
+    const from = d.side === 'out' ? { n: d.n, s: d.k } : { n: sk.n, s: sk.k };
+    const to = d.side === 'out' ? { n: sk.n, s: sk.k } : { n: d.n, s: d.k };
+    const A = this.store.node(from.n), B = this.store.node(to.n);
+    const fs = socketDef(A, 'out', from.s), ts = socketDef(B, 'in', to.s);
+    const ft = A.type === 'reroute' ? A._inType || 'any' : fs.t;
+    if (!canConnect(ft, ts.t)) { toast(`Can't connect ${TYPES[ft]?.label} → ${TYPES[ts.t]?.label}`, 'err'); this.renderWires(); return; }
+    const ops = [];
+    if (!ts.multi) for (const x of this.store.edges.values()) if (x.to.n === to.n && x.to.s === to.s) ops.push({ t: 'del', col: 'edges', id: x.id });
+    if ([...this.store.edges.values()].some((x) => x.from.n === from.n && x.from.s === from.s && x.to.n === to.n && x.to.s === to.s)) { this.renderWires(); return; }
+    const edge = { id: uid(), from, to, data: ft === 'flow' ? { ...(d.old?.data || { amount: 0, period: 'month' }) } : undefined };
+    if (!edge.data) delete edge.data;
+    ops.push({ t: 'set', col: 'edges', id: edge.id, doc: edge });
+    this.store.batch(ops, `linked ${A.title} → ${B.title}`, B.id);
+    if (ft === 'flow' && !d.old) setTimeout(() => { const lab = this.root.querySelector(`.flabel[data-edge="${edge.id}"]`); const r = lab?.getBoundingClientRect(); this.editEdge(edge.id, r ? r.left : innerWidth / 2, r ? r.bottom + 4 : innerHeight / 2); }, 60);
+  }
+  cut(pts) {
+    if (pts.length < 2) return;
+    const segs = []; for (let i = 1; i < pts.length; i++) segs.push([this.toWorld(pts[i - 1].x, pts[i - 1].y), this.toWorld(pts[i].x, pts[i].y)]);
+    const hits = [];
+    for (const e of this.store.edges.values()) {
+      const a = this.store.node(e.from.n), b = this.store.node(e.to.n); if (!a || !b) continue;
+      const p1 = this.sockPos(a, 'out', e.from.s), p2 = this.sockPos(b, 'in', e.to.s);
+      const poly = this.samplePath(p1, p2, e.folded);
+      if (poly.some((q, i) => i && segs.some(([s1, s2]) => segInt(poly[i - 1], q, s1, s2)))) hits.push(e.id);
+    }
+    if (hits.length) this.store.removeEdges(hits, `cut ${hits.length} link${hits.length > 1 ? 's' : ''}`);
+  }
+  samplePath(a, b, folded) {
+    if (folded) return [a, { x: a.x + 34, y: a.y }];
+    const st = this.s.linkStyle || 'curve';
+    if (st === 'straight') return [a, b];
+    if (st === 'step') { const mx = a.x + Math.max(20, (b.x - a.x) / 2); return [a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]; }
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5); const p1 = { x: a.x + dx, y: a.y }, p2 = { x: b.x - dx, y: b.y }; const out = [];
+    for (let i = 0; i <= 24; i++) { const t = i / 24, u = 1 - t; out.push({ x: u ** 3 * a.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * b.x, y: u ** 3 * a.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * b.y }); }
+    return out;
+  }
+  dbl(e) {
+    if (e.target.closest('.gtools,.minimap')) return;
+    const title = e.target.closest('.nh-title,.fh-title');
+    if (title) { const id = title.closest('[data-id]').dataset.id; this.rename(id, title); return; }
+    const wg = e.target.closest('g[data-edge]');
+    if (wg) { const ed = this.store.edges.get(wg.dataset.edge); if (ed) { const w = this.toWorld(e.clientX, e.clientY); this.insertReroute(ed, w); } return; }
+    const ne = e.target.closest('.node,.frame');
+    if (ne) { this.app.openInspector(ne.dataset.id); return; }
+    this.addMenu(e.clientX, e.clientY);
+  }
+  rename(id, el) {
+    const n = this.store.node(id); el.contentEditable = 'true'; el.focus(); document.execCommand?.('selectAll', false, null);
+    const done = (save) => { el.contentEditable = 'false'; const v = el.textContent.trim(); if (save && v && v !== n.title) this.store.patchNode(id, { title: v }, `renamed ${n.title} → ${v}`); else el.textContent = n.title; };
+    el.onkeydown = (k) => { if (k.key === 'Enter') { k.preventDefault(); el.blur(); } if (k.key === 'Escape') { done(false); el.blur(); } k.stopPropagation(); };
+    el.onblur = () => done(true);
+  }
+  insertReroute(edge, w) {
+    const rr = makeNode('reroute', w.x, w.y);
+    const e1 = { id: uid(), from: edge.from, to: { n: rr.id, s: 'in' }, ...(edge.data ? { data: edge.data } : {}) };
+    const e2 = { id: uid(), from: { n: rr.id, s: 'out' }, to: edge.to };
+    this.store.batch([{ t: 'del', col: 'edges', id: edge.id }, { t: 'set', col: 'nodes', id: rr.id, doc: rr }, { t: 'set', col: 'edges', id: e1.id, doc: e1 }, { t: 'set', col: 'edges', id: e2.id, doc: e2 }], 'added reroute');
+  }
+
+  editEdge(id, x, y) {
+    const e = this.store.edges.get(id); if (!e) return;
+    const A = this.store.node(e.from.n), B = this.store.node(e.to.n);
+    const isFlow = socketDef(A, 'out', e.from.s)?.t === 'flow' || A.type === 'reroute' && A._inType === 'flow';
+    const d = e.data || {};
+    const el = h(`<div class="edge-pop"><div class="ep-h">${esc(A.title)} → ${esc(B.title)}</div>
+      ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount ?? '')}"></label>
+      <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>` : ''}
+      <div class="ep-b"><button data-a="fold">${e.folded ? 'Unfold link' : 'Fold link'}</button><button data-a="mute">${e.muted ? 'Unmute' : 'Mute'}</button><button data-a="del" class="danger">Delete</button></div></div>`);
+    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value; this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : v}`); });
+    el.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.target.dispatchEvent(new Event('change', { bubbles: true })); closePop(); } });
+    el.addEventListener('click', (ev) => {
+      const a = ev.target.dataset.a; if (!a) return;
+      if (a === 'fold') this.store.patchEdge(id, { folded: !e.folded }, e.folded ? 'unfolded link' : 'folded link');
+      if (a === 'mute') this.store.patchEdge(id, { muted: !e.muted }, e.muted ? 'unmuted link' : 'muted link');
+      if (a === 'del') this.store.removeEdges([id]);
+      closePop();
+    });
+    showPop(x, y, el); el.querySelector('input')?.focus(); el.querySelector('input')?.select();
+  }
+
+  context(e) {
+    const t = e.target; const sel = this.app.selection;
+    const wg = t.closest('g[data-edge],[data-edge]');
+    if (wg) { this.app.selectEdge(wg.dataset.edge); this.editEdge(wg.dataset.edge, e.clientX, e.clientY); return; }
+    const ne = t.closest('.node,.frame');
+    if (ne) {
+      const id = ne.dataset.id; if (!sel.has(id)) this.app.select([id]);
+      const n = this.store.node(id); const ids = [...this.app.selection];
+      showMenu(e.clientX, e.clientY, [
+        { header: ids.length > 1 ? `${ids.length} nodes` : n.title },
+        { label: 'Open in inspector', action: () => this.app.openInspector(id) },
+        { label: 'Add note for review…', action: () => this.app.openNotes(id, true) },
+        { sep: true },
+        { label: n.collapsed ? 'Expand' : 'Collapse', hint: 'H', action: () => this.app.key('h') },
+        { label: n.hideUnused ? 'Show all sockets' : 'Hide unused sockets', hint: 'Ctrl H', action: () => this.app.key('ctrl+h') },
+        { label: n.muted ? 'Unmute' : 'Mute (ignore in totals)', hint: 'M', action: () => this.app.key('m') },
+        { label: 'Duplicate', hint: 'Ctrl D', action: () => this.app.key('ctrl+d') },
+        { label: 'Put in new frame', hint: 'Ctrl J', action: () => this.app.key('ctrl+j') },
+        ...(n.frame ? [{ label: 'Remove from frame', hint: 'Alt P', action: () => this.app.key('alt+p') }] : []),
+        { label: 'Fold all its links', action: () => this.foldLinksOf(ids) },
+        { sep: true },
+        { label: 'Delete', hint: 'X', danger: true, action: () => this.app.key('x') },
+      ]);
+      return;
+    }
+    this.addMenu(e.clientX, e.clientY);
+  }
+  foldLinksOf(ids) { const s = new Set(ids); const es = [...this.store.edges.values()].filter((e) => s.has(e.from.n) || s.has(e.to.n)); const fold = es.some((e) => !e.folded); this.store.batch(es.map((e) => ({ t: 'patch', col: 'edges', id: e.id, fields: { folded: fold } })), fold ? 'folded links' : 'unfolded links'); }
+
+  addMenu(x, y, { pending } = {}) {
+    const at = this.toWorld(x, y);
+    const items = ADD_MENU.flatMap(([cat, types]) => types.map((t) => ({ cat, t, T: NODE_TYPES[t] })))
+      .filter(({ t }) => { if (!pending) return true; const T = NODE_TYPES[t]; const list = pending.side === 'out' ? T.inputs : T.outputs; return (list || []).some((s) => (pending.side === 'out' ? canConnect(pending.t, s.t) : canConnect(s.t, pending.t))); });
+    const el = h(`<div class="addmenu"><input placeholder="Search nodes…"><div class="am-list"></div></div>`);
+    const list = el.querySelector('.am-list'); const inp = el.querySelector('input'); let idx = 0;
+    const draw = () => {
+      const q = inp.value.toLowerCase(); const f = items.filter((i) => !q || `${i.T.label} ${i.cat} ${i.T.desc || ''}`.toLowerCase().includes(q));
+      let html = '', last = ''; f.forEach((i, j) => { if (i.cat !== last && !q) { html += `<div class="am-cat">${i.cat}</div>`; last = i.cat; } html += `<button class="am-i${j === idx ? ' on' : ''}" data-t="${i.t}"><i style="background:${CATS[i.cat]}"></i><b>${esc(i.T.label)}</b><small>${esc((i.T.desc || '').split('.')[0])}</small></button>`; });
+      list.innerHTML = html || '<div class="am-cat">No match</div>'; el._f = f;
+    };
+    const pick = (t) => { closePop(); this.addNodeAt(t, at, pending); };
+    inp.oninput = () => { idx = 0; draw(); };
+    inp.onkeydown = (k) => { k.stopPropagation(); const f = el._f || []; if (k.key === 'ArrowDown') { idx = Math.min(f.length - 1, idx + 1); draw(); } if (k.key === 'ArrowUp') { idx = Math.max(0, idx - 1); draw(); } if (k.key === 'Enter' && f[idx]) pick(f[idx].t); if (k.key === 'Escape') closePop(); };
+    list.onclick = (k) => { const b = k.target.closest('[data-t]'); if (b) pick(b.dataset.t); };
+    draw(); showPop(x, y, el); inp.focus();
+  }
+  addNodeAt(type, at, pending) {
+    const n = makeNode(type, at.x, at.y - 14);
+    if (type === 'frame') { n.w = 420; n.h = 280; }
+    const ops = [{ t: 'set', col: 'nodes', id: n.id, doc: n }];
+    if (pending) {
+      const T = NODE_TYPES[type]; const list = pending.side === 'out' ? T.inputs : T.outputs;
+      const s = list.find((x) => (pending.side === 'out' ? canConnect(pending.t, x.t) : canConnect(x.t, pending.t)));
+      if (s) {
+        if (pending.side === 'in') n.x -= n.w;
+        const e = pending.side === 'out' ? { id: uid(), from: { n: pending.n, s: pending.k }, to: { n: n.id, s: s.k } } : { id: uid(), from: { n: n.id, s: s.k }, to: { n: pending.n, s: pending.k } };
+        if (pending.t === 'flow' || s.t === 'flow') e.data = pending.old?.data || { amount: 0, period: 'month' };
+        ops.push({ t: 'set', col: 'edges', id: e.id, doc: e });
+      }
+    }
+    this.store.batch(ops, `added ${n.title}`, n.id);
+    this.app.select([n.id]);
+  }
+}
+
+function segInt(p1, p2, p3, p4) {
+  const d = (p2.x - p1.x) * (p4.y - p3.y) - (p2.y - p1.y) * (p4.x - p3.x); if (!d) return false;
+  const u = ((p3.x - p1.x) * (p4.y - p3.y) - (p3.y - p1.y) * (p4.x - p3.x)) / d, v = ((p3.x - p1.x) * (p2.y - p1.y) - (p3.y - p1.y) * (p2.x - p1.x)) / d;
+  return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+}
