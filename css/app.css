@@ -352,3 +352,11 @@ textarea.code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 body.resizing { cursor: col-resize; user-select: none; }
 body.resizing iframe, body.resizing .graph { pointer-events: none; }
 .th > span { overflow: visible; text-overflow: clip; }
+
+/* budget sheet: plan + allocations */
+.plan-card .pl b { font-variant-numeric: tabular-nums; }
+.plan-total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; } .plan-total .pl span { color: var(--text); font-weight: 600; }
+.alloc-to { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 2px 3px; min-width: 0; }
+.alloc-to .linkbtn { font-size: 12.5px; text-align: left; } .alloc-to .chip { font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.pad0 { padding: 4px 10px 8px; }
+.tbl-tools select[data-alloc] { flex: 1; }

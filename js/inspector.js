@@ -21,7 +21,7 @@ export class Inspector {
   show(id) { this.id = id; this.render(); }
 
   render(force) {
-    const ae = document.activeElement; const keep = ae && this.el.contains(ae) && ae.dataset.path ? { path: ae.dataset.path, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, search: ae.dataset.search } : ae && this.el.contains(ae) && ae.dataset.search ? { search: ae.dataset.search, s: ae.selectionStart } : null;
+    const ae = document.activeElement; const keep = ae && this.el.contains(ae) && ae.dataset.edge ? { edge: ae.dataset.edge, ek: ae.dataset.ek, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, path: 1 } : ae && this.el.contains(ae) && ae.dataset.path ? { path: ae.dataset.path, val: ae.value, s: ae.selectionStart, e: ae.selectionEnd, search: ae.dataset.search } : ae && this.el.contains(ae) && ae.dataset.search ? { search: ae.dataset.search, s: ae.selectionStart } : null;
     const sel = [...this.app.selection];
     if (sel.length > 1) { this.el.innerHTML = this.multiHTML(sel); return; }
     const n = this.node;
@@ -38,7 +38,7 @@ export class Inspector {
     html += `<div class="insp-foot"><button class="btn sm" data-act="notes">💬 Notes${cm ? ` (${cm})` : ''}</button><button class="btn sm" data-act="history">History</button><button class="btn sm" data-act="focus">Find on canvas</button></div>`;
     this.el.innerHTML = html;
     if (keep) {
-      const el = keep.path ? this.el.querySelector(`[data-path="${CSS.escape(keep.path)}"]`) : this.el.querySelector(`[data-search="${CSS.escape(keep.search)}"]`);
+      const el = keep.edge ? this.el.querySelector(`[data-edge="${keep.edge}"][data-ek="${keep.ek}"]`) : keep.path ? this.el.querySelector(`[data-path="${CSS.escape(keep.path)}"]`) : this.el.querySelector(`[data-search="${CSS.escape(keep.search)}"]`);
       if (el) { if (keep.path && el.value !== keep.val && el.type !== 'checkbox') el.value = keep.val; el.focus(); try { el.setSelectionRange(keep.s, keep.e ?? keep.s); } catch { } }
     }
   }
@@ -126,6 +126,31 @@ export class Inspector {
     }
     return html + '</details>';
   }
+  allocHTML(n, r) {
+    const S = r.summary || {}; const outs = S.flowsOut || []; const ins = S.flowsIn || [];
+    const key = `${n.id}:alloc`; const isOpen = this.open[key] ?? true;
+    const res = this.app.result?.results;
+    const chip = (id) => { const t = res?.get(id)?.summary; if (!t || !t.statusText) return ''; const c = t.status === 'bad' ? 'bad' : t.status === 'warn' ? 'warn' : t.status === 'ok' || t.status === 'done' ? 'good' : ''; return `<span class="chip ${c}" title="${esc(t.statusText)}">${esc(t.statusText)}</span>`; };
+    // things that can receive money: any node with a Funding / Transfers in socket (except this one)
+    const targets = [...this.store.nodes.values()].filter((x) => x.id !== n.id && NODE_TYPES[x.type]?.inputs?.some((i) => i.k === 'funding') && !outs.some((o) => o.toId === x.id)).sort((a, b) => a.title.localeCompare(b.title));
+    const cols = 'minmax(120px,2fr) minmax(76px,1fr) minmax(104px,1.1fr) minmax(90px,1.2fr) minmax(70px,.8fr) 22px';
+    let html = `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Allocations — money out <small>${outs.length}</small></summary>`;
+    if (outs.length) {
+      html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>Amount</span><span>Per</span><span>Label</span><span>Per month</span><span></span></div>`;
+      for (const o of outs) {
+        const e = this.store.edges.get(o.edgeId); const d = e?.data || {};
+        html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${chip(o.toId)}</span>
+          <input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">
+          <select data-edge="${o.edgeId}" data-ek="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <input data-edge="${o.edgeId}" data-ek="label" value="${esc(d.label || '')}" placeholder="e.g. A32">
+          <span class="cmp">${money(o.monthly)}</span><button class="rdel" data-deledge="${o.edgeId}" title="Stop this allocation">×</button></div>`;
+      }
+      html += `</div><div class="tbl-sum">Total ${money(S.allocations)}/mo going out of ${esc(n.title)}.</div>`;
+    } else html += `<div class="muted sm pad0">Nothing allocated yet. Pick a goal, trip, property or another sheet below, or drag from the orange <b>Allocate $</b> socket on the canvas.</div>`;
+    html += `<div class="tbl-tools"><select data-alloc><option value="">＋ Allocate to…</option>${targets.map((x) => `<option value="${x.id}">${esc(x.title)} · ${esc(NODE_TYPES[x.type].label)}</option>`).join('')}</select></div>`;
+    if (ins.length) html += `<div class="tbl-sum"><b>Coming in:</b> ${ins.map((f) => `${esc(f.from)} ${money(f.monthly)}/mo`).join(' · ')}</div>`;
+    return html + '</details>';
+  }
   linesFor(n) {
     const out = new Set();
     const walk = (id, depth) => { if (depth > 4) return; for (const e of this.store.edges.values()) if (e.from.n === id) { const t = this.store.node(e.to.n); if (!t) continue; if (t.type === 'person') rowsOf(t.data.budget).forEach((l) => l.name && out.add(l.name)); else walk(t.id, depth + 1); } };
@@ -143,8 +168,18 @@ export class Inspector {
       const needGoogle = n.data.mode === 'api' && !this.app.fb?.googleToken?.();
       return `<div class="card-mini"><div class="cm-h">Feed</div>${needGoogle ? (this.app.fb ? '<button class="btn sm block" data-action="connectGoogle">Connect Google Sheets (read-only)</button>' : '<div class="flag info">The Sheets API needs Firebase sign-in (not available in local mode).</div>') : ''}${c?.error ? `<div class="flag amber">${esc(c.error)}</div>` : ''}<div class="pl"><span>Rows</span><b>${rows.length}</b></div><div class="pl"><span>Last fetched</span><b>${c?.fetchedAt ? new Date(c.fetchedAt).toLocaleString() : 'never'}</b></div>${c?.by ? `<div class="pl"><span>By</span><b>${esc(c.by)}</b></div>` : ''}
         ${rows.slice(-5).reverse().map((x) => `<div class="pl sm"><span>${esc(x.date)} · ${esc(x.desc || x.line)}</span><b>${money(num(x.amount), true)}</b></div>`).join('')}
-        <p class="muted sm">${n.data.mode === 'csv' ? 'In Google Sheets: File → Share → Publish to web → pick the expense tab → CSV → copy the link. Anyone with that link can read the tab.' : 'Uses the Google account you signed in with (read-only Sheets access). Paste the spreadsheet URL; range like <code>'My Expenses'!B5:H</code> — the tab name exactly as it appears, in single quotes.'}</p></div>`;
+        <p class="muted sm">${n.data.mode === 'csv' ? 'In Google Sheets: File → Share → Publish to web → pick the expense tab → CSV → copy the link. Anyone with that link can read the tab.' : 'Uses the Google account you signed in with (read-only Sheets access). Paste the spreadsheet URL; range like <code>&#39;My Expenses&#39;!B5:H</code> — the tab name exactly as it appears, in single quotes.'}</p></div>`;
     }
+    if (kind === 'plan') {
+      const S = r.summary; if (!S) return '';
+      const row = (l, v, c = '') => `<div class="pl"><span>${l}</span><b class="${c}">${v}</b></div>`;
+      return `<div class="card-mini plan-card"><div class="cm-h">Monthly plan</div>
+        ${row('Income', money(S.incomeMonthly))}${S.transfersIn ? row('Transfers in', `+ ${money(S.transfersIn)}`) : ''}
+        ${row('Expense budget', `− ${money(S.expenseBudget)}`)}${S.savingLines ? row('Saving lines', `− ${money(S.savingLines)}`) : ''}
+        ${row(`Allocated to ${(S.flowsOut || []).length} plan${(S.flowsOut || []).length === 1 ? '' : 's'}`, `− ${money(S.allocations)}`)}
+        <div class="plan-total">${row('Free cash', `${money(S.surplus)}/mo`, S.surplus < 0 ? 'neg' : 'pos')}</div></div>`;
+    }
+    if (kind === 'allocations') return this.allocHTML(n, r);
     if (kind === 'dashInputs') {
       const es = [...this.store.edges.values()].filter((e) => e.to.n === n.id);
       return `<div class="card-mini"><div class="cm-h">Rolls up</div>${es.length ? es.map((e) => `<div class="pl sm"><span>${esc(this.store.node(e.from.n)?.title)}</span></div>`).join('') : '<div class="muted sm">Nothing wired in — the dashboard uses the whole graph.</div>'}</div>`;
@@ -156,6 +191,17 @@ export class Inspector {
   onChange(e) {
     const t = e.target; const n = this.node;
     if (t.dataset.field === 'title' && n) { const v = t.value.trim(); if (v && v !== n.title) this.store.patchNode(n.id, { title: v }, `renamed ${n.title} → ${v}`); return; }
+    if (t.dataset.edge) {
+      const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
+      const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
+      this.store.patchEdge(e.id, { [`data.${k}`]: v }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : `label “${v}”`}`); return;
+    }
+    if (t.dataset.alloc !== undefined && n) {
+      const to = this.store.node(t.value); if (!to) return;
+      const edge = { id: uid(), from: { n: n.id, s: 'allocate' }, to: { n: to.id, s: 'funding' }, data: { amount: 0, period: 'month', label: '' } };
+      this.store.addEdge(edge, `allocated ${n.title} → ${to.title}`);
+      setTimeout(() => { const f = this.el.querySelector(`[data-edge="${edge.id}"][data-ek="amount"]`); f?.focus(); f?.select?.(); }, 60); return;
+    }
     const path = t.dataset.path; if (!path || !n) return;
     let v = t.type === 'checkbox' ? t.checked : t.value;
     if (t.type === 'number') v = t.value === '' ? '' : num(t.value);
@@ -197,6 +243,8 @@ export class Inspector {
       return;
     }
     if (t.dataset.del) { const [tb, rid] = t.dataset.del.split('.'); const row = n.data[tb]?.[rid]; this.store.patchNode(n.id, { [`data.${tb}.${rid}`]: DEL }, `removed “${row?.name || row?.desc || row?.text || row?.program || row?.task || 'row'}” from ${n.title}`); return; }
+    if (t.dataset.goto) { this.app.focusNode(t.dataset.goto); return; }
+    if (t.dataset.deledge) { const e = this.store.edges.get(t.dataset.deledge); this.store.removeEdges([t.dataset.deledge], `stopped allocation ${n.title} → ${this.store.node(e?.to.n)?.title}`); return; }
     if (t.dataset.pg) { const [k1, k2, dir] = t.dataset.pg.split(':'); const key = `${k1}:${k2}`; this.page[key] = Math.max(0, (this.page[key] || 0) + +dir); this.render(true); return; }
     if (t.dataset.action) { this.app.action(t.dataset.action, n.id); return; }
     if (t.dataset.act === 'notes') this.app.openNotes(n.id, true);

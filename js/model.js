@@ -243,7 +243,9 @@ export const NODE_TYPES = {
     ui: [
       { f: 'owner', label: 'Owner name', type: 'text' }, { f: 'kind', label: 'Kind', type: 'select', options: ['individual', 'joint'] },
       { table: 'income', label: 'Income', cols: [{ k: 'name', label: 'Source', type: 'text', w: 2 }, { k: 'category', label: 'Kind', type: 'select', options: 'in:incomeCats', w: 1.3 }, { k: 'amount', label: 'Amount', type: 'money', w: 1.1 }, { k: 'period', label: 'Per', type: 'period', w: 1.2 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
+      { preview: 'plan' },
       { table: 'budget', label: 'Monthly budget', computed: 'lineStats', cols: [{ k: 'name', label: 'Line item', type: 'text', w: 2 }, { k: 'category', label: 'Category', type: 'select', options: 'in:expenseCats', w: 1.4 }, { k: 'kind', label: 'Kind', type: 'select', options: ['Expense', 'Saving'], w: 1 }, { k: 'amount', label: 'Amount', type: 'money', w: 1 }, { k: 'period', label: 'Per', type: 'period', w: 1.1 }, { k: 'household', label: 'In household', type: 'bool', w: 0.8, def: true, title: 'Count in household totals (untick when the same bill is already on Joint)' }, { k: '_spent', label: 'Spent', type: 'computed', w: 1 }] },
+      { preview: 'allocations' },
       { table: 'balances', label: 'Accounts, assets & debts', cols: [{ k: 'name', label: 'Account', type: 'text', w: 2 }, { k: 'side', label: 'Side', type: 'select', options: ['asset', 'liability'], w: 1 }, { k: 'type', label: 'Type', type: 'select', options: (d, inp, row) => listNames(row?.side === 'liability' ? inp.debtCats : inp.assetCats), w: 1.3 }, { k: 'institution', label: 'Institution', type: 'select', options: 'in:accountCats', w: 1.2 }, { k: 'value', label: 'Balance', type: 'money', w: 1.1, history: true }, { k: 'rate', label: 'Rate', type: 'percent', w: 0.8 }, { k: 'payment', label: 'Pmt/mo', type: 'money', w: 0.9 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.3 }] },
       { table: 'cards', label: 'Credit cards', collapsed: true, cols: [{ k: 'name', label: 'Card', type: 'text', w: 2 }, { k: 'limit', label: 'Limit', type: 'money', w: 1 }, { k: 'dueDay', label: 'Due day', type: 'number', w: 0.7 }, { k: 'annualFee', label: 'Annual fee', type: 'money', w: 0.9 }, { k: 'feeMonth', label: 'Fee month', type: 'select', options: ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], w: 1.1 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
       { table: 'profile', label: 'Profile & to-dos', collapsed: true, cols: [{ k: 'item', label: 'Item', type: 'text', w: 2 }, { k: 'value', label: 'Value', type: 'text', w: 1.5 }, { k: 'notes', label: 'Notes', type: 'text', w: 2 }] },
@@ -316,7 +318,7 @@ export const NODE_TYPES = {
         out: { summary: null, allocate: null, budget: lines, balances, ledger: rowsOut, surplus, netWorth },
         flags, lineStats: Object.fromEntries(lines.map((l) => [l.id, l])),
         preview: [
-          transfersIn ? { l: 'Transfers in', v: `${moneyShort(transfersIn)}/mo` } : { l: 'Income', v: `${moneyShort(incomeMonthly)}/mo` }, { l: 'Budget', v: `${moneyShort(expenseBudget)}/mo` },
+          transfersIn ? { l: 'Transfers in', v: `${moneyShort(transfersIn)}/mo` } : { l: 'Income', v: `${moneyShort(incomeMonthly)}/mo` }, { l: 'Budget', v: `${moneyShort(expenseBudget)}/mo` }, ...(allocations ? [{ l: 'Allocated', v: `${moneyShort(allocations)}/mo` }] : []),
           { l: `Spent ${monthLabel(ctx.month)}`, v: moneyShort(spentMonth), c: spentMonth > expenseBudget ? 'neg' : '' },
           unfunded ? { l: 'Needs funding', v: `${moneyShort(-surplus)}/mo`, c: 'warn' } : { l: 'Free cash', v: `${moneyShort(surplus)}/mo`, c: surplus < 0 ? 'neg' : 'pos' }, { l: 'Net worth', v: moneyShort(netWorth), c: netWorth < 0 ? 'neg' : '' },
           ...(flags.length ? [{ l: 'Flags', v: flags.filter((f) => f.sev !== 'info').length, c: status === 'bad' ? 'neg' : status === 'warn' ? 'warn' : '' }] : []),
@@ -325,7 +327,7 @@ export const NODE_TYPES = {
           kind: d.kind === 'joint' ? 'Joint sheet' : 'Budget sheet', owner, status, statusText: status === 'ok' ? 'Within budget' : `${flags.filter((f) => f.sev !== 'info').length} issues`,
           progress: expenseBudget > 0 ? spentMonth / expenseBudget : null,
           metrics: [{ label: transfersIn ? 'In/mo' : 'Income/mo', value: incomeMonthly + transfersIn, fmt: 'money' }, { label: 'Budget/mo', value: expenseBudget, fmt: 'money' }, { label: 'Spent', value: spentMonth, fmt: 'money' }, { label: 'Left', value: left, fmt: 'money' }, { label: 'Free cash/mo', value: surplus, fmt: 'money' }, { label: 'Net worth', value: netWorth, fmt: 'money' }],
-          incomeMonthly, transfersIn, expenseBudget, savingLines, allocations, surplus, spentMonth, spentHousehold, spentToDate, left, assets, liabilities, netWorth, balances, lines, categories: [...cat.values()], income, flowsOut,
+          incomeMonthly, transfersIn, flowsIn: flat(inp.funding), expenseBudget, savingLines, allocations, surplus, spentMonth, spentHousehold, spentToDate, left, assets, liabilities, netWorth, balances, lines, categories: [...cat.values()], income, flowsOut,
           householdBudget: sum(lines.filter((l) => l.kind === 'Expense' && l.household), 'monthly'), householdSavings: sum(lines.filter((l) => l.kind === 'Saving' && l.household), 'monthly'),
         },
       };
