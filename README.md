@@ -20,7 +20,7 @@ It's a static site with no build step, so it runs on GitHub Pages. Firebase hand
 | **Points & Miles, Checklist, Note, Value, Date, Math, Formula** | Small helper nodes. |
 | **Dashboard** | Everything wired into it rolls up into the dashboard view. |
 
-**Money flows are links.** Drag from a sheet's *Allocate $* socket to a goal's *Funding* socket, then double-click the $ label to set the amount, the period and a label (e.g. `$560 / paycheck · Mexico`). The sheet's free cash goes down by that amount and the goal's funding goes up. Shared bills work the same way: each person's *Allocate $* goes into the Joint sheet's *Transfers in*.
+**Money flows are links.** Drag from a sheet's *Allocate $* socket to a goal's *Funding* socket (or use *Allocate to…* in the sheet's Inspector), then pick **which account pays** — any asset or debt on that sheet — plus the amount, period and a label (e.g. `$560 / paycheck · Travel savings`). Each account's balance row shows how much it's committed per month; funding from a debt is noted. The sheet's free cash goes down by that amount and the goal's funding goes up. Shared bills work the same way: each person's *Allocate $* goes into the Joint sheet's *Transfers in*.
 
 **Rules** live on the dashboard and check every budget sheet. Examples: *cut eating out 10%*, *cap Clothing at $100/mo*, *planned savings rate ≥ 30%*, *goals & trips on track*, *net worth ≥ $X*. Tick **Apply** on a "cut" rule to actually lower those budgets everywhere.
 

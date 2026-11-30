@@ -75,7 +75,12 @@ export function evaluate(nodesMap, edgesMap, opts) {
 
   // flows (allocation edges) out of each node
   const flowsOut = new Map();
-  const flowOf = (e) => { const d = e.data || {}; const to = nodes.get(e.to.n); return { edgeId: e.id, amount: num(d.amount), period: d.period || 'month', monthly: toMonthly(d.amount, d.period || 'month'), label: d.label || '', from: nodes.get(e.from.n)?.title, fromId: e.from.n, to: to?.title, toId: e.to.n }; };
+  const flowOf = (e) => {
+    const d = e.data || {}; const to = nodes.get(e.to.n); const src = nodes.get(e.from.n);
+    const acct = d.account ? src?.data?.balances?.[d.account] : null;
+    return { edgeId: e.id, amount: num(d.amount), period: d.period || 'month', monthly: toMonthly(d.amount, d.period || 'month'), label: d.label || '', from: src?.title, fromId: e.from.n, to: to?.title, toId: e.to.n,
+      account: d.account || null, accountName: acct?.name || null, accountSide: acct?.side || null, accountMissing: !!(d.account && !acct) };
+  };
   for (const e of valid) { const src = nodes.get(e.from.n); const fs = socketDef(src, 'out', e.from.s); if (fs?.t === 'flow') { if (!flowsOut.has(src.id)) flowsOut.set(src.id, []); flowsOut.get(src.id).push(flowOf(e)); } }
 
   const adjust = (line, node) => {

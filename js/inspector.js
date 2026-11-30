@@ -5,6 +5,16 @@ import { esc, uid, num, money, pct, rowsOf, nextOrder, deepGet, PERIODS, relTime
 import { socketsOf } from './engine.js';
 
 const PAGE = 60;
+// account pickers for allocations: assets first, then debts
+export function acctOptions(n, sel) {
+  const bs = rowsOf(n?.data?.balances).filter((b) => b.name);
+  const grp = (side, label) => { const xs = bs.filter((b) => (b.side || 'asset') === side); return xs.length ? `<optgroup label="${label}">${xs.map((b) => `<option value="${b.id}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}${b.type ? ` · ${esc(b.type)}` : ''}</option>`).join('')}</optgroup>` : ''; };
+  return `<option value="" ${!sel ? 'selected' : ''}>— pick account —</option>${grp('asset', 'Assets')}${grp('liability', 'Debts')}`;
+}
+export function defaultAccount(n) {
+  const bs = rowsOf(n?.data?.balances).filter((b) => b.name && (b.side || 'asset') === 'asset');
+  return (bs.find((b) => /checking|cash|saving/i.test(`${b.type} ${b.name}`)) || bs[0])?.id || null;
+}
 // a column is never narrower than its header text or a usable input for its type
 const TYPE_MIN = { bool: 30, money: 76, number: 64, percent: 60, date: 122, month: 112, select: 92, period: 104, color: 44, computed: 70, text: 80 };
 const colMin = (c) => Math.round(Math.max(TYPE_MIN[c.type] ?? 80, (c.w || 1) * 48, String(c.label || '').length * 7.4 + 16));
@@ -108,6 +118,7 @@ export class Inspector {
     for (const row of shown) {
       html += `<div class="tr" data-row="${row.id}">`;
       for (const c of spec.cols) {
+        if (c.type === 'computed' && c.fmt === 'out') { const s = stats[row.id]; html += s ? `<span class="cmp" title="Pays for ${esc(s.to.join(', '))}">${money(s.out)}/mo</span>` : '<span class="cmp muted">—</span>'; continue; }
         if (c.type === 'computed') { const s = stats[row.id]; html += s ? `<span class="cmp ${s.spent > s.monthly + 0.5 && s.kind === 'Expense' ? 'neg' : ''}" title="${money(s.spent)} spent of ${money(s.monthly)} (${monthLabel(this.app.month)})${s.factor !== 1 ? ` · rule-adjusted from ${money(s.baseMonthly)}` : ''}">${money(s.spent)}${s.factor !== 1 ? '*' : ''}</span>` : '<span></span>'; continue; }
         html += this.fieldHTML(n, c, `data.${spec.table}.${row.id}.${c.k}`, row[c.k], row);
       }
@@ -133,13 +144,15 @@ export class Inspector {
     const chip = (id) => { const t = res?.get(id)?.summary; if (!t || !t.statusText) return ''; const c = t.status === 'bad' ? 'bad' : t.status === 'warn' ? 'warn' : t.status === 'ok' || t.status === 'done' ? 'good' : ''; return `<span class="chip ${c}" title="${esc(t.statusText)}">${esc(t.statusText)}</span>`; };
     // things that can receive money: any node with a Funding / Transfers in socket (except this one)
     const targets = [...this.store.nodes.values()].filter((x) => x.id !== n.id && NODE_TYPES[x.type]?.inputs?.some((i) => i.k === 'funding') && !outs.some((o) => o.toId === x.id)).sort((a, b) => a.title.localeCompare(b.title));
-    const cols = 'minmax(120px,2fr) minmax(76px,1fr) minmax(104px,1.1fr) minmax(90px,1.2fr) minmax(70px,.8fr) 22px';
+    const cols = 'minmax(120px,1.8fr) minmax(130px,1.6fr) minmax(76px,1fr) minmax(104px,1.1fr) minmax(90px,1.1fr) minmax(70px,.8fr) 22px';
+    const acctOpts = (sel) => acctOptions(n, sel);
     let html = `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Allocations — money out <small>${outs.length}</small></summary>`;
     if (outs.length) {
-      html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>Amount</span><span>Per</span><span>Label</span><span>Per month</span><span></span></div>`;
+      html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>From account</span><span>Amount</span><span>Per</span><span>Label</span><span>Per month</span><span></span></div>`;
       for (const o of outs) {
         const e = this.store.edges.get(o.edgeId); const d = e?.data || {};
         html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${chip(o.toId)}</span>
+          <select data-edge="${o.edgeId}" data-ek="account" class="${!o.account || o.accountMissing ? 'need' : ''}">${acctOpts(o.account)}</select>
           <input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">
           <select data-edge="${o.edgeId}" data-ek="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <input data-edge="${o.edgeId}" data-ek="label" value="${esc(d.label || '')}" placeholder="e.g. A32">
@@ -160,7 +173,7 @@ export class Inspector {
     if (kind === 'funding') {
       const f = r.funding; if (!f) return '';
       const flows = f.flows || [];
-      return `<div class="card-mini"><div class="cm-h">Funding</div>${flows.length ? flows.map((x) => `<div class="pl"><span>from ${esc(x.from)}${x.label ? ` · ${esc(x.label)}` : ''}</span><b>${money(x.monthly)}/mo</b></div>`).join('') : '<div class="muted sm">No money flowing in yet. Drag from a budget sheet’s orange <b>Allocate $</b> socket to this node’s <b>Funding</b> socket.</div>'}
+      return `<div class="card-mini"><div class="cm-h">Funding</div>${flows.length ? flows.map((x) => `<div class="pl"><span>from ${esc(x.from)}${x.accountName ? ` · ${esc(x.accountName)}${x.accountSide === 'liability' ? ' (debt)' : ''}` : ' · <i class="neg">no account picked</i>'}${x.label ? ` · ${esc(x.label)}` : ''}</span><b>${money(x.monthly)}/mo</b></div>`).join('') : '<div class="muted sm">No money flowing in yet. Drag from a budget sheet’s orange <b>Allocate $</b> socket to this node’s <b>Funding</b> socket.</div>'}
         ${(() => { const stage = r.summary?.stage; const live = !stage || stage === 'Open'; const txt = live ? f.text : r.summary.statusText; return `<div class="pl"><span>Status</span><b class="${live && f.state === 'bad' ? 'neg' : live ? 'pos' : ''}">${esc(txt)}</b></div>${(live || stage === 'Draft') && f.needed != null ? `<div class="pl"><span>${live ? 'Needed' : 'Would need'} per month</span><b>${money(f.needed)}</b></div>` : ''}${live && f.projected != null ? `<div class="pl"><span>Projected by due date</span><b>${money(f.projected)}</b></div>` : ''}`; })()}</div>`;
     }
     if (kind === 'feed') {
@@ -194,11 +207,12 @@ export class Inspector {
     if (t.dataset.edge) {
       const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
       const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
-      this.store.patchEdge(e.id, { [`data.${k}`]: v }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : `label “${v}”`}`); return;
+      const acctName = k === 'account' ? this.store.node(e.from.n)?.data?.balances?.[v]?.name : '';
+      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : `label “${v}”`}`); return;
     }
     if (t.dataset.alloc !== undefined && n) {
       const to = this.store.node(t.value); if (!to) return;
-      const edge = { id: uid(), from: { n: n.id, s: 'allocate' }, to: { n: to.id, s: 'funding' }, data: { amount: 0, period: 'month', label: '' } };
+      const edge = { id: uid(), from: { n: n.id, s: 'allocate' }, to: { n: to.id, s: 'funding' }, data: { amount: 0, period: 'month', label: '', account: defaultAccount(n) } };
       this.store.addEdge(edge, `allocated ${n.title} → ${to.title}`);
       setTimeout(() => { const f = this.el.querySelector(`[data-edge="${edge.id}"][data-ek="amount"]`); f?.focus(); f?.select?.(); }, 60); return;
     }

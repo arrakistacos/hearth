@@ -3,6 +3,7 @@ import { NODE_TYPES, TYPES, CATS, ADD_MENU, canConnect, periodShort } from './mo
 import { socketsOf, socketDef } from './engine.js';
 import { uid, esc, clamp, money, PERIODS, num } from './util.js';
 import { h, showMenu, showPop, closePop, toast } from './ui.js';
+import { acctOptions, defaultAccount } from './inspector.js';
 
 const HEAD = 26, ROW = 22, TOP = 4;
 export const FRAME_TINTS = { blue: '#3b5a80', green: '#3d6b48', purple: '#5f4a80', orange: '#806040', red: '#7a3e3e', gray: '#555' };
@@ -352,7 +353,11 @@ export class GraphEditor {
     let lab = this.world.querySelector('.labels'); if (!lab) { lab = h('<div class="labels"></div>'); this.world.append(lab); }
     lab.innerHTML = labels.join('');
   }
-  flowText(e) { const d = e.data || {}; return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${d.label ? ` · ${d.label}` : ''}` : 'set amount'; }
+  flowText(e) {
+    const d = e.data || {}; const src = this.store.node(e.from.n); const acct = d.account ? src?.data?.balances?.[d.account]?.name : null;
+    const from = src?.type === 'person' ? (acct ? ` · ${acct}` : ' · pick account') : '';
+    return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${from}${d.label ? ` · ${d.label}` : ''}` : `set amount${from}`;
+  }
 
   drawMini() {
     const c = this.mini; if (!c) return; const g = c.getContext('2d'); const W = c.width, H = c.height; g.clearRect(0, 0, W, H);
@@ -589,7 +594,7 @@ export class GraphEditor {
     const ops = [];
     if (!ts.multi) for (const x of this.store.edges.values()) if (x.to.n === to.n && x.to.s === to.s) ops.push({ t: 'del', col: 'edges', id: x.id });
     if ([...this.store.edges.values()].some((x) => x.from.n === from.n && x.from.s === from.s && x.to.n === to.n && x.to.s === to.s)) { this.renderWires(); return; }
-    const edge = { id: uid(), from, to, data: ft === 'flow' ? { ...(d.old?.data || { amount: 0, period: 'month' }) } : undefined };
+    const edge = { id: uid(), from, to, data: ft === 'flow' ? { ...(d.old?.data || { amount: 0, period: 'month', account: A.type === 'person' ? defaultAccount(A) : null }) } : undefined };
     if (!edge.data) delete edge.data;
     ops.push({ t: 'set', col: 'edges', id: edge.id, doc: edge });
     this.store.batch(ops, `linked ${A.title} → ${B.title}`, B.id);
@@ -645,11 +650,12 @@ export class GraphEditor {
     const isFlow = socketDef(A, 'out', e.from.s)?.t === 'flow' || A.type === 'reroute' && A._inType === 'flow';
     const d = e.data || {};
     const el = h(`<div class="edge-pop"><div class="ep-h">${esc(A.title)} → ${esc(B.title)}</div>
-      ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount ?? '')}"></label>
+      ${isFlow && A.type === 'person' ? `<label>From<select data-k="account">${acctOptions(A, d.account)}</select></label>` : ''}
+      ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount || '')}" placeholder="0"></label>
       <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>` : ''}
       <div class="ep-b"><button data-a="fold">${e.folded ? 'Unfold link' : 'Fold link'}</button><button data-a="mute">${e.muted ? 'Unmute' : 'Mute'}</button><button data-a="del" class="danger">Delete</button></div></div>`);
-    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value; this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : v}`); });
+    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : v}`); });
     el.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.target.dispatchEvent(new Event('change', { bubbles: true })); closePop(); } });
     el.addEventListener('click', (ev) => {
       const a = ev.target.dataset.a; if (!a) return;
@@ -717,7 +723,7 @@ export class GraphEditor {
       if (s) {
         if (pending.side === 'in') n.x -= n.w;
         const e = pending.side === 'out' ? { id: uid(), from: { n: pending.n, s: pending.k }, to: { n: n.id, s: s.k } } : { id: uid(), from: { n: n.id, s: s.k }, to: { n: pending.n, s: pending.k } };
-        if (pending.t === 'flow' || s.t === 'flow') e.data = pending.old?.data || { amount: 0, period: 'month' };
+        if (pending.t === 'flow' || s.t === 'flow') { const src = this.store.node(e.from.n); e.data = pending.old?.data || { amount: 0, period: 'month', account: src?.type === 'person' ? defaultAccount(src) : null }; }
         ops.push({ t: 'set', col: 'edges', id: e.id, doc: e });
       }
     }

@@ -370,3 +370,6 @@ body.resizing iframe, body.resizing .graph { pointer-events: none; }
 .node.st-draft .nh { background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(255,255,255,.07) 8px 14px); }
 .plan.st-closed { opacity: .55; } .plan.st-draft { border-style: dashed; }
 .pbar.st-draft i { background: var(--s7); } .pbar.st-closed i { background: var(--text3); }
+
+.tr select.need { border-color: var(--warning) !important; background: color-mix(in srgb, var(--warning) 10%, var(--input)) !important; }
+.edge-pop select { min-width: 0; }

@@ -251,7 +251,7 @@ export const NODE_TYPES = {
       { preview: 'plan' },
       { table: 'budget', label: 'Monthly budget', computed: 'lineStats', cols: [{ k: 'name', label: 'Line item', type: 'text', w: 2 }, { k: 'category', label: 'Category', type: 'select', options: 'in:expenseCats', w: 1.4 }, { k: 'kind', label: 'Kind', type: 'select', options: ['Expense', 'Saving'], w: 1 }, { k: 'amount', label: 'Amount', type: 'money', w: 1 }, { k: 'period', label: 'Per', type: 'period', w: 1.1 }, { k: 'household', label: 'In household', type: 'bool', w: 0.8, def: true, title: 'Count in household totals (untick when the same bill is already on Joint)' }, { k: '_spent', label: 'Spent', type: 'computed', w: 1 }] },
       { preview: 'allocations' },
-      { table: 'balances', label: 'Accounts, assets & debts', cols: [{ k: 'name', label: 'Account', type: 'text', w: 2 }, { k: 'side', label: 'Side', type: 'select', options: ['asset', 'liability'], w: 1 }, { k: 'type', label: 'Type', type: 'select', options: (d, inp, row) => listNames(row?.side === 'liability' ? inp.debtCats : inp.assetCats), w: 1.3 }, { k: 'institution', label: 'Institution', type: 'select', options: 'in:accountCats', w: 1.2 }, { k: 'value', label: 'Balance', type: 'money', w: 1.1, history: true }, { k: 'rate', label: 'Rate', type: 'percent', w: 0.8 }, { k: 'payment', label: 'Pmt/mo', type: 'money', w: 0.9 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.3 }] },
+      { table: 'balances', label: 'Accounts, assets & debts', cols: [{ k: 'name', label: 'Account', type: 'text', w: 2 }, { k: 'side', label: 'Side', type: 'select', options: ['asset', 'liability'], w: 1 }, { k: 'type', label: 'Type', type: 'select', options: (d, inp, row) => listNames(row?.side === 'liability' ? inp.debtCats : inp.assetCats), w: 1.3 }, { k: 'institution', label: 'Institution', type: 'select', options: 'in:accountCats', w: 1.2 }, { k: 'value', label: 'Balance', type: 'money', w: 1.1, history: true }, { k: 'rate', label: 'Rate', type: 'percent', w: 0.8 }, { k: 'payment', label: 'Pmt/mo', type: 'money', w: 0.9 }, { k: '_out', label: 'Allocated', type: 'computed', fmt: 'out', w: 1 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.3 }], computed: 'acctStats' },
       { table: 'cards', label: 'Credit cards', collapsed: true, cols: [{ k: 'name', label: 'Card', type: 'text', w: 2 }, { k: 'limit', label: 'Limit', type: 'money', w: 1 }, { k: 'dueDay', label: 'Due day', type: 'number', w: 0.7 }, { k: 'annualFee', label: 'Annual fee', type: 'money', w: 0.9 }, { k: 'feeMonth', label: 'Fee month', type: 'select', options: ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], w: 1.1 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
       { table: 'profile', label: 'Profile & to-dos', collapsed: true, cols: [{ k: 'item', label: 'Item', type: 'text', w: 2 }, { k: 'value', label: 'Value', type: 'text', w: 1.5 }, { k: 'notes', label: 'Notes', type: 'text', w: 2 }] },
       { f: 'notes', label: 'Notes', type: 'textarea' },
@@ -302,6 +302,13 @@ export const NODE_TYPES = {
       const expenseBudget = sum(lines.filter((l) => l.kind === 'Expense'), 'monthly');
       const savingLines = sum(lines.filter((l) => l.kind === 'Saving'), 'monthly');
       const flowsOut = ctx.flowsOut(node.id);
+      // every allocation should name the account (asset or debt) that pays for it
+      const acctStats = {};
+      for (const f of flowsOut) if (f.account && !f.accountMissing) { const a = (acctStats[f.account] ||= { out: 0, to: [] }); a.out += f.monthly; a.to.push(f.to); }
+      const noAcct = flowsOut.filter((f) => !f.account), gone = flowsOut.filter((f) => f.accountMissing), onDebt = flowsOut.filter((f) => f.accountSide === 'liability');
+      if (noAcct.length) flags.push(flag('amber', `Pick the account that pays for: ${noAcct.map((f) => f.to).join(', ')}`, { key: 'noacct' }));
+      if (gone.length) flags.push(flag('amber', `Allocation to ${gone.map((f) => f.to).join(', ')} uses an account that was deleted`, { key: 'goneacct' }));
+      for (const f of onDebt) flags.push(flag('info', `${f.to} is funded from ${f.accountName} (debt) — ${money(f.monthly)}/mo added to what you owe`, { key: `debt:${f.edgeId}` }));
       const allocations = sum(flowsOut, 'monthly');
       const transfersIn = flowSum(inp.funding);
       const surplus = incomeMonthly + transfersIn - expenseBudget - savingLines - allocations;
@@ -321,7 +328,7 @@ export const NODE_TYPES = {
       const status = statusOf(flags);
       return {
         out: { summary: null, allocate: null, budget: lines, balances, ledger: rowsOut, surplus, netWorth },
-        flags, lineStats: Object.fromEntries(lines.map((l) => [l.id, l])),
+        flags, lineStats: Object.fromEntries(lines.map((l) => [l.id, l])), acctStats,
         preview: [
           transfersIn ? { l: 'Transfers in', v: `${moneyShort(transfersIn)}/mo` } : { l: 'Income', v: `${moneyShort(incomeMonthly)}/mo` }, { l: 'Budget', v: `${moneyShort(expenseBudget)}/mo` }, ...(allocations ? [{ l: 'Allocated', v: `${moneyShort(allocations)}/mo` }] : []),
           { l: `Spent ${monthLabel(ctx.month)}`, v: moneyShort(spentMonth), c: spentMonth > expenseBudget ? 'neg' : '' },

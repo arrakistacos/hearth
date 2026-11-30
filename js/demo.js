@@ -5,6 +5,7 @@ export function buildDemo(month = thisMonth()) {
   const nodes = [], edges = [];
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const node = (type, title, x, y, data, extra = {}) => { const n = { id: uid(), type, title, x, y, w: { person: 270, frame: 300 }[type] || 235, collapsed: false, data, ...extra }; nodes.push(n); return n; };
+  const acct = (p, name) => Object.entries(p.data.balances).find(([, b]) => b.name === name)?.[0] || null;
   const link = (a, as, b, bs, data, extra = {}) => { const e = { id: uid(), from: { n: a.id, s: as }, to: { n: b.id, s: bs }, ...extra }; if (data) e.data = data; edges.push(e); };
   const list = (kind, names) => ({ kind, items: toMap(names.map((name) => ({ name }))) });
   const prev = addMonths(month, -1), prev2 = addMonths(month, -2);
@@ -39,16 +40,16 @@ export function buildDemo(month = thisMonth()) {
   const J = node('person', 'Joint', 700, 1000, { owner: 'Joint', kind: 'joint', income: {}, budget: toMap([B('Mortgage', 'Housing', 2150), B('Electric', 'Utilities', 160), B('Internet', 'Utilities', 65), B('Home insurance', 'Insurance', 2100, 'Expense', true, 'year')]), balances: toMap([bal('Joint checking', 'asset', 'Cash', 4300)]), cards: {}, profile: {}, notes: 'Bills we split. Alex and Sam each allocate into this sheet’s goals.' });
   for (const p of [A, S, J]) { link(EC, 'list', p, 'expenseCats'); link(AC, 'list', p, 'assetCats'); link(DC, 'list', p, 'debtCats'); link(IC, 'list', p, 'incomeCats'); }
   link(LA, 'ledger', A, 'expenses'); link(LS, 'ledger', S, 'expenses');
-  link(A, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills' }, { folded: true }); link(S, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills' }, { folded: true });
+  link(A, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills', account: acct(A, 'Checking') }, { folded: true }); link(S, 'allocate', J, 'funding', { amount: 1350, period: 'month', label: 'bills', account: acct(S, 'Savings') }, { folded: true });
 
   node('frame', 'Goals & travel', 1120, -60, { tint: 'purple' }, { w: 560, h: 900 });
   const EF = node('goal', 'Emergency fund', 1150, 0, { stage: 'Open', target: 24000, saved: 15800, due: `${addMonths(month, 10)}-01`, priority: 'High', notes: '3 months of household budget' });
   const CAR = node('goal', 'Next car', 1410, 0, { stage: 'Open', target: 12000, saved: 2500, due: `${addMonths(month, 14)}-01`, priority: 'Medium', notes: '' });
-  link(A, 'allocate', EF, 'funding', { amount: 400, period: 'month', label: '' }); link(S, 'allocate', EF, 'funding', { amount: 250, period: 'month', label: '' });
-  link(S, 'allocate', CAR, 'funding', { amount: 150, period: 'paycheck', label: 'B12' });
+  link(A, 'allocate', EF, 'funding', { amount: 400, period: 'month', label: '', account: acct(A, 'Checking') }); link(S, 'allocate', EF, 'funding', { amount: 250, period: 'month', label: '', account: acct(S, 'Savings') });
+  link(S, 'allocate', CAR, 'funding', { amount: 150, period: 'paycheck', label: 'B12', account: acct(S, 'Savings') });
   const PTS = node('points', 'Points & miles', 1410, 260, { programs: toMap([{ program: 'Airline miles', owner: 'Sam', card: 'Airline card', balance: 64000, cpp: 1.2 }, { program: 'Bank points', owner: 'Alex', card: 'Travel Visa', balance: 38000, cpp: 1.25 }]) });
   const JP = node('trip', 'Japan', 1150, 260, { destination: 'Tokyo & Kyoto', start: `${addMonths(month, 7)}-10`, end: `${addMonths(month, 7)}-24`, status: 'Planning', saved: 1900, usePoints: 900, items: toMap([{ name: 'Flights', budget: 2200 }, { name: 'Hotels', budget: 2400 }, { name: 'Food', budget: 1100 }, { name: 'Rail pass & transport', budget: 650 }, { name: 'Activities', budget: 500 }]), notes: '' });
-  link(A, 'allocate', JP, 'funding', { amount: 300, period: 'month', label: 'Japan' }); link(PTS, 'value', JP, 'points');
+  link(A, 'allocate', JP, 'funding', { amount: 300, period: 'month', label: 'Japan', account: acct(A, 'Checking') }); link(PTS, 'value', JP, 'points');
   node('trip', 'Iceland', 1150, 620, { destination: 'Iceland', status: 'Idea', items: {}, saved: 0 }, { collapsed: true });
   node('trip', 'Costa Rica', 1410, 620, { destination: 'Costa Rica', status: 'Idea', items: {}, saved: 0 }, { collapsed: true });
 
