@@ -2,6 +2,7 @@
 import { CONFIG } from '../config.js';
 import { store, LocalBackend, DEL } from './store.js';
 import { evaluate } from './engine.js';
+import { Timeline } from './timeline.js';
 import { NODE_TYPES } from './model.js';
 import { GraphEditor, makeNode } from './graph.js';
 import { Inspector } from './inspector.js';
@@ -101,6 +102,7 @@ async function start(user, backend) {
 
 function buildShell() {
   app.graph = new GraphEditor(app, $('#graph'));
+  app.timeline = new Timeline(app, $('#tl'));
   app.inspector = new Inspector(app, $('#p-insp'));
   app.dashboard = new Dashboard(app, $('#dash'));
   app.notes = new Notes(app, $('#p-notes'));
@@ -155,7 +157,8 @@ function refresh() {
   app.result = evaluate(nodes, store.edges, { month: app.month, start: sp.trackStart || addMonths(app.month, -11) });
   // drop selections of deleted nodes
   for (const id of app.selection) if (!store.node(id)) app.selection.delete(id);
-  if (app.view === 'graph') app.graph.render(); else app.dashboard.render();
+  app.timeline.compute();
+  if (app.view === 'graph') { app.graph.render(); app.timeline.render(); } else app.dashboard.render();
   if (app.settings.side) renderSide();
   renderBadges(); renderPeople();
 }
@@ -184,6 +187,7 @@ app.select = (ids, primary, silent) => {
   app.selection = new Set(ids); app.selectedEdge = null;
   if (ids.length) app.inspector.id = primary || ids[ids.length - 1];
   app.graph.render();
+  if (app.view === 'graph' && app.result) app.timeline?.update();
   if (!silent) { store.setPresence({ selected: ids, view: app.view }); if (app.settings.side && app.settings.sideTab === 'insp') app.inspector.render(); else if (app.settings.sideTab === 'notes') app.notes.render(); }
 };
 app.selectEdge = (id) => { app.selection = new Set(); app.selectedEdge = id; app.graph.render(); };
@@ -206,7 +210,7 @@ app.key = (k) => doKey(k);
 function setView(v) {
   app.view = v; app.settings.view = v; app.saveSettings();
   $$('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  $('#graph').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash');
+  $('#gcol').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash');
   store.setPresence({ selected: [...app.selection], view: v });
   if (app.result) refresh();
 }
@@ -242,6 +246,7 @@ function doKey(k) {
     home: () => app.graph.fit(), f: () => app.graph.fit(sel.length ? new Set(sel.map((n) => n.id)) : null), 'ctrl+a': () => app.select([...store.nodes.values()].filter((n) => NODE_TYPES[n.type]).map((n) => n.id)),
     k: () => app.graph.tool('knife'),
     e: () => app.graph.toggleExplode(),
+    t: () => app.timeline.toggle(),
   });
   const f = map[k]; if (!f) return false; f(); return true;
 }
@@ -385,7 +390,7 @@ function onboarding() {
   });
 }
 function showShortcuts() {
-  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
+  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['T', 'Timeline drawer — money over time'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
   modal('Shortcuts', `<div class="keys">${rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('')}</div>`, { wide: true });
 }
 function setupGuide() {

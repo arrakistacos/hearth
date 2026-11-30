@@ -32,6 +32,21 @@ sum(ledger.filter(r => r.month === month && r.category === 'Food'), 'amount')
 goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: g.status }))
 ```
 
+## Timeline: money over time
+
+Press **T** (or click **Timeline** at the bottom of the graph) to open a drawer that plays nodes forward month by month as **financial batteries**. It works for budget sheets, properties, businesses, goals, trips, and any node with a Funding socket.
+
+- **What each lane holds:** a starting balance (checking + savings for a budget sheet, *saved so far* for a goal), what flows in (income, rent, allocations) and what drains it (budget, mortgage, HOA, the trip itself).
+- **Candles:** one per month. The body runs from the opening balance to the closing balance; the wick reaches up by money in and down by money out. Hollow = charged, filled = drained.
+- **Status:** ✓ healthy · ▼ draining or behind pace · ✕ short (below zero or below your *keep at least*, or a goal/trip that misses its date) · ○ nothing linked to pay for it. Goals show a target line and a ◆ where they reach it.
+- **What it would take:** when a lane runs short it says how much extra per month keeps it whole. Open ⚙ → *Add support from…* to allocate that from a budget sheet's account.
+- **Allocations over time:** any allocation can have a **Starts** and **Ends** month (⚙, the link popover, or the Allocations table). Choose *one time* to make it a single transfer in its start month.
+- **Which lanes show:** *Pinned & selected* shows pinned nodes plus whatever is selected on the graph; *Everything* shows all of them. Pin a node from ⚙, the lane's **Pin** button or right-click → *Add to timeline*; pins are shared between you. Pinned nodes get a small battery badge on the graph.
+- **Per-lane window:** each lane can track its own months. Drag a lane's edges or set them in ⚙; double-click an edge to reset. ⚙ also sets the starting balance, *keep at least*, extra upkeep, and one-off events (repairs, bonuses, tax refunds).
+- **Strip** view packs every lane into one row of coloured months, for "what's happy and what's starving" at a glance.
+
+Past months use actual spending where you have it; future months use the plan.
+
 ## Editor controls (Blender-ish)
 
 | | |
@@ -44,6 +59,7 @@ goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: 
 | Ctrl J / Alt P | Put in a frame / remove from frame. Collapsing a frame folds its links into one. |
 | ⇥ tool | Fold every link into the Dashboard, so they show as short labelled stubs instead of long wires |
 | E, or ✷ Explode (▾ for options) | Switch between your compact layout and an exploded view: **Spread** keeps your layout with more room (moves still save), **Flow** re-arranges by data flow left→right to untangle links (view only). Either way your partner's view and the saved layout are untouched. |
+| T, or Timeline at the bottom | Open or close the timeline drawer: money over time for budget sheets, properties, goals and trips. |
 | ⇄ tool | Show only the links of the selected nodes |
 | ∿ tool | Curved / straight / stepped links |
 | Ctrl D / C / V, X, Ctrl Z | Duplicate / copy / paste, delete, undo |

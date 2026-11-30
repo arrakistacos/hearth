@@ -1,9 +1,10 @@
 // Blender-style node editor: pan/zoom, sockets, noodles, frames, folding, knife, add menu, minimap.
 import { NODE_TYPES, TYPES, CATS, ADD_MENU, canConnect, periodShort } from './model.js';
 import { socketsOf, socketDef } from './engine.js';
-import { uid, esc, clamp, money, PERIODS, num } from './util.js';
+import { uid, esc, clamp, money, PERIODS, num, monthLabel } from './util.js';
 import { h, showMenu, showPop, closePop, toast } from './ui.js';
 import { acctOptions, defaultAccount } from './inspector.js';
+import { hasBattery } from './timeline.js';
 
 const HEAD = 26, ROW = 22, TOP = 4;
 export const FRAME_TINTS = { blue: '#3b5a80', green: '#3d6b48', purple: '#5f4a80', orange: '#806040', red: '#7a3e3e', gray: '#555' };
@@ -287,7 +288,9 @@ export class GraphEditor {
   }
   badges(n, r, pres) {
     const c = this.app.commentCount(n.id);
-    return `${c ? `<button class="nbadge cm" data-act="comments" title="${c} open note(s)">💬${c}</button>` : ''}${pres ? `<span class="nbadge pr" style="--pc:${pres.color}" title="${esc(pres.name)} is looking at this">${esc(pres.name[0])}</span>` : ''}`;
+    const tl = n.data?.tl?.on ? this.app.timeline?.statusOf(n.id) : null;
+    const tlb = tl ? `<button class="nbadge tlb st-${tl.state}" data-act="timeline" title="On the timeline — ${esc(tl.verdict)}"><svg viewBox="0 0 14 8" width="13" height="8"><rect x=".6" y=".6" width="11" height="6.8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="12" y="2.6" width="1.4" height="2.8" rx=".5" fill="currentColor"/><rect x="2" y="2" width="${tl.state === 'starving' ? 2 : tl.state === 'draining' || tl.state === 'unsupplied' ? 5 : 8}" height="4" rx=".6" fill="currentColor"/></svg></button>` : '';
+    return `${tlb}${c ? `<button class="nbadge cm" data-act="comments" title="${c} open note(s)">💬${c}</button>` : ''}${pres ? `<span class="nbadge pr" style="--pc:${pres.color}" title="${esc(pres.name)} is looking at this">${esc(pres.name[0])}</span>` : ''}`;
   }
   prevHTML(p) {
     if (p.chips) return `<div class="pchips">${p.chips.map((c) => `<span>${esc(c)}</span>`).join('')}${p.more ? `<span class="more">+${p.more}</span>` : ''}</div>`;
@@ -356,7 +359,8 @@ export class GraphEditor {
   flowText(e) {
     const d = e.data || {}; const src = this.store.node(e.from.n); const acct = d.account ? src?.data?.balances?.[d.account]?.name : null;
     const from = src?.type === 'person' ? (acct ? ` · ${acct}` : ' · pick account') : '';
-    return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${from}${d.label ? ` · ${d.label}` : ''}` : `set amount${from}`;
+    const when = d.start && d.end ? ` · ${monthLabel(d.start)}–${monthLabel(d.end)}` : d.start ? ` · from ${monthLabel(d.start)}` : d.end ? ` · until ${monthLabel(d.end)}` : '';
+    return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${from}${when}${d.label ? ` · ${d.label}` : ''}` : `set amount${from}`;
   }
 
   drawMini() {
@@ -523,6 +527,7 @@ export class GraphEditor {
       if (act.dataset.act === 'collapse') this.store.patchNode(id, { collapsed: !n.collapsed }, n.collapsed ? `expanded ${n.title}` : `collapsed ${n.title}`, { quiet: true });
       if (act.dataset.act === 'fcollapse') this.store.patchNode(id, { 'data.collapsed': !n.data?.collapsed }, `${n.data?.collapsed ? 'expanded' : 'collapsed'} frame ${n.title}`);
       if (act.dataset.act === 'comments') this.app.openNotes(id);
+      if (act.dataset.act === 'timeline') this.app.timeline.reveal(id);
       return;
     }
     // socket
@@ -734,9 +739,11 @@ export class GraphEditor {
       ${isFlow && A.type === 'person' ? `<label>From<select data-k="account">${acctOptions(A, d.account)}</select></label>` : ''}
       ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount || '')}" placeholder="0"></label>
       <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>` : ''}
+      <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>
+      <label>Starts<input type="month" data-k="start" value="${esc(d.start || '')}" title="Blank = already running"></label>
+      <label>Ends<input type="month" data-k="end" value="${esc(d.end || '')}" title="Blank = keeps going"></label>` : ''}
       <div class="ep-b"><button data-a="fold">${e.folded ? 'Unfold link' : 'Fold link'}</button><button data-a="mute">${e.muted ? 'Unmute' : 'Mute'}</button><button data-a="del" class="danger">Delete</button></div></div>`);
-    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : v}`); });
+    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : v}`); });
     el.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.target.dispatchEvent(new Event('change', { bubbles: true })); closePop(); } });
     el.addEventListener('click', (ev) => {
       const a = ev.target.dataset.a; if (!a) return;
@@ -760,6 +767,7 @@ export class GraphEditor {
         { header: ids.length > 1 ? `${ids.length} nodes` : n.title },
         { label: 'Open in inspector', action: () => this.app.openInspector(id) },
         { label: 'Add note for review…', action: () => this.app.openNotes(id, true) },
+        ...(hasBattery(n) ? [n.data?.tl?.on ? { label: 'Remove from timeline', action: () => ids.forEach((x) => this.app.timeline.pin(x, false)) } : { label: 'Add to timeline', action: () => ids.filter((x) => hasBattery(this.store.node(x))).forEach((x) => this.app.timeline.pin(x, true)) }] : []),
         { sep: true },
         { label: n.collapsed ? 'Expand' : 'Collapse', hint: 'H', action: () => this.app.key('h') },
         { label: n.hideUnused ? 'Show all sockets' : 'Hide unused sockets', hint: 'Ctrl H', action: () => this.app.key('ctrl+h') },
