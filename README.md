@@ -105,3 +105,5 @@ vendor/xlsx.full.min.js   SheetJS (loaded only when importing)
 ```
 
 Backups: **Workspace → Export backup** downloads everything as JSON. **Restore backup** loads it back.
+
+**After editing any file**, run `python3 tools/stamp.py` before committing. It stamps a version on every script and stylesheet in `index.html`, so browsers and phones load the new code right away instead of a cached copy.

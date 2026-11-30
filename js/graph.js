@@ -386,10 +386,10 @@ export class GraphEditor {
       if (e.ctrlKey || (this.s.wheel || 'zoom') === 'zoom' && !e.shiftKey) this.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
       else { this.view.x -= e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; this.view.y -= e.shiftKey && !e.deltaX ? 0 : e.deltaY; this.applyView(); }
     }, { passive: false });
-    root.addEventListener('pointerdown', (e) => (e.pointerType === 'touch' ? this.tDown(e) : this.down(e)));
-    window.addEventListener('pointermove', (e) => (e.pointerType === 'touch' ? this.tMove(e) : this.move(e)));
-    window.addEventListener('pointerup', (e) => (e.pointerType === 'touch' ? this.tUp(e) : this.up(e)));
-    window.addEventListener('pointercancel', (e) => { if (e.pointerType === 'touch') this.tUp(e, true); });
+    root.addEventListener('pointerdown', (e) => (e.pointerType && e.pointerType !== 'mouse' ? this.tDown(e) : this.down(e)));
+    window.addEventListener('pointermove', (e) => (e.pointerType && e.pointerType !== 'mouse' ? this.tMove(e) : this.move(e)));
+    window.addEventListener('pointerup', (e) => (e.pointerType && e.pointerType !== 'mouse' ? this.tUp(e) : this.up(e)));
+    window.addEventListener('pointercancel', (e) => { if (e.pointerType && e.pointerType !== 'mouse') this.tUp(e, true); });
     root.addEventListener('dblclick', (e) => { if (Date.now() - (this._lastTouch || 0) < 800) return; this.dbl(e); });
     root.querySelector('.gtools').addEventListener('click', (e) => { const t = e.target.closest('button')?.dataset.t; if (t) this.tool(t, e); });
     this.mini.addEventListener('pointerdown', (e) => { e.stopPropagation(); this.miniGo(e); this.miniDrag = true; });
@@ -611,7 +611,7 @@ export class GraphEditor {
       d.moved = true; this.renderWires(); return;
     }
     if (d.kind === 'wire') {
-      d.cur = w; const sk = this.hitSock(e.pointerType === 'touch' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
+      d.cur = w; const sk = this.hitSock(e.pointerType && e.pointerType !== 'mouse' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
       this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
       if (sk && sk.side !== d.side && sk.n !== d.n) { sk.el.classList.add('target'); d.cur = this.sockPos(this.store.node(sk.n), sk.side, sk.k); }
       this.renderWires(); return;
@@ -659,7 +659,7 @@ export class GraphEditor {
   }
   endWire(d, e) {
     this.root.querySelectorAll('.sock.target').forEach((x) => x.classList.remove('target'));
-    const sk = this.hitSock(e.pointerType === 'touch' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
+    const sk = this.hitSock(e.pointerType && e.pointerType !== 'mouse' ? this.nearestSock(e.clientX, e.clientY, d.side === 'out' ? 'in' : 'out') : document.elementFromPoint(e.clientX, e.clientY));
     if (sk && sk.side !== d.side && sk.n !== d.n) { this.connect(d, sk); return; }
     this.renderWires();
     const moved = this.downAt && Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y) > 10;
