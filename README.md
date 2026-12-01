@@ -32,6 +32,21 @@ sum(ledger.filter(r => r.month === month && r.category === 'Food'), 'amount')
 goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: g.status }))
 ```
 
+## Custom node — build your own
+
+**Add → Custom** gives a blank money node you shape yourself. **Property manager**, **Side income** and **Reimbursements** are the same node with lines already filled in, and everything in them can be changed.
+
+- **Money in & out:** one row per line, each with In/Out, an amount, Per, and optional Starts/Ends months. A *one time* line happens in its Starts month.
+- **Formulas:** an amount starting with `=` is a formula. It can use:
+  - other lines by name (`=rent * 0.09`, `=(sales - supplies) * 0.25`; lines can be in any order);
+  - values linked into *Use in formulas* (`a`, `b`, `c`… in link order, or by the source node's name);
+  - `node("Lake cabin").cashflow`, `month`, and the dashboard helpers.
+- **Actuals:** add statement rows (month, line, amount), or link a feed into *Actuals feed*. Feed rows match a line by line item, category or description. An actual replaces that month's estimate, and formulas built on it follow, so the fee tracks the rent actually collected.
+- **Send money:** links from *Send money* can carry a set amount, or **whatever is left** each month (Share % splits it between several such links). The link label shows the current amount.
+- **Holds now / Target:** a starting balance and an optional target and month, used by the timeline.
+
+**Property manager:** link its *Send money* (whatever is left) to the property's **Funding**, so the payout covers the mortgage. Or link it to a budget sheet with *Into: Checking* if the mortgage drafts from there. A property paid by a Custom node uses that payout as its rent instead of its own Rent field, so nothing is counted twice.
+
 ## Timeline: money over time
 
 Press **T** (or click **Timeline** at the bottom of the graph) to open a drawer that plays nodes forward month by month as **financial batteries**. It works for budget sheets, properties, businesses, goals, trips, and any node with a Funding socket.

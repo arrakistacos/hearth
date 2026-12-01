@@ -1,5 +1,5 @@
 // Node type registry: sockets, defaults, inspector layout and compute functions.
-import { keyRows, num, rowsOf, toMonthly, monthOf, monthDiff, addMonths, norm, sum, money, moneyShort, pct, PERIOD_SHORT, todayISO, monthLabel } from './util.js';
+import { toMap, flowAt, slugOf, keyRows, num, rowsOf, toMonthly, monthOf, monthDiff, addMonths, norm, sum, money, moneyShort, pct, PERIOD_SHORT, todayISO, monthLabel } from './util.js';
 
 export const TYPES = {
   list: { label: 'List', color: '#c7c729' },
@@ -23,7 +23,7 @@ export function canConnect(from, to) {
 
 // header colors per category (Blender-ish)
 export const CATS = {
-  Lists: '#7a7a2e', Sheets: '#2f6f8f', Plans: '#8a4a6f', Assets: '#3e6a46', Data: '#3d5c99', Math: '#4b4b8f', Output: '#933c3c', Layout: '#555',
+  Lists: '#7a7a2e', Custom: '#7d5fb0', Sheets: '#2f6f8f', Plans: '#8a4a6f', Assets: '#3e6a46', Data: '#3d5c99', Math: '#4b4b8f', Output: '#933c3c', Layout: '#555',
 };
 
 const MONEY = { type: 'money' };
@@ -437,12 +437,14 @@ export const NODE_TYPES = {
       const incRows = flat(inp.income), expRows = flat(inp.expenses);
       const recent = (rows) => { const r = rows.filter((x) => inPeriod(x, ctx, 'last3')); const months = new Set(r.map((x) => x.month)).size; return months ? sum(r, 'amount') / Math.max(months, 1) : null; };
       const actualIncome = recent(incRows); const actualExp = recent(expRows) || 0;
+      // a Custom node (e.g. a property manager) paying into this property replaces its own Rent field
+      const managed = flat(inp.funding).filter((f) => f.fromType === 'custom'); const payout = sum(managed, 'monthly');
       const expected = isRental ? num(d.rent) * (1 - num(d.vacancy)) : 0;
-      const income = actualIncome ?? expected;
+      const income = managed.length ? payout : actualIncome ?? expected;
       const hoaMonthly = d.hoaYear !== undefined ? num(d.hoaYear) / 12 : num(d.hoa); // `hoa` (per month) is the old field, kept for older data
       const carrying = num(d.payment) + hoaMonthly + (d.escrow ? 0 : (num(d.taxYear) + num(d.insYear)) / 12);
       const cashflow = income - carrying - actualExp;
-      const noIncomeInfo = isRental && !num(d.rent) && actualIncome == null;
+      const noIncomeInfo = isRental && !num(d.rent) && actualIncome == null && !managed.length;
       if (noIncomeInfo) flags.push(flag('info', `${node.title}: add expected rent or wire in payouts to check cash flow`, { key: 'norent' }));
       else if (isRental && cashflow < -0.5) flags.push(flag('red', `${node.title}: under water ${money(cashflow)}/mo`, { key: 'cashflow' }));
       if (value > 0 && equity < 0) flags.push(flag('red', `${node.title}: negative equity ${money(equity)}`, { key: 'equity' }));
@@ -485,6 +487,113 @@ export const NODE_TYPES = {
         out: { summary: null, net, ledger: [...flat(inp.income), ...flat(inp.expenses)] }, flags,
         preview: [{ l: `Net ${yr}`, v: money(net), c: net < 0 ? 'neg' : 'pos' }, { l: 'Avg / mo', v: money(avg) }, ...(num(d.target) ? [{ l: 'Target', v: `${money(num(d.target))}/mo` }] : []), ...(!all.length ? [{ l: 'No entries yet', v: '' }] : [])],
         summary: { kind: 'Business', status: st, statusText: !all.length ? 'No data yet' : net < 0 ? 'Under water' : `${money(avg)}/mo avg`, progress: num(d.target) > 0 ? Math.max(0, Math.min(1, avg / num(d.target))) : null, net, income, expense, avg, series, metrics: [{ label: 'Income YTD', value: income, fmt: 'money' }, { label: 'Expense YTD', value: expense, fmt: 'money' }, { label: 'Net YTD', value: net, fmt: 'money' }, { label: 'Target/mo', value: num(d.target), fmt: 'money' }] },
+      };
+    },
+  },
+  custom: {
+    label: 'Custom', cat: 'Custom', w: 250,
+    desc: 'Your own money node: list what comes in and goes out (amounts can be formulas), log actuals, and send what is left anywhere. Property manager, side income, reimbursements — anything.',
+    inputs: [{ k: 'funding', label: 'Money in', t: 'flow', multi: true }, { k: 'vars', label: 'Use in formulas', t: 'any', multi: true }, { k: 'actuals', label: 'Actuals feed', t: 'ledger', multi: true }],
+    outputs: [{ k: 'allocate', label: 'Send money', t: 'flow' }, { k: 'summary', label: 'Summary', t: 'summary' }, { k: 'net', label: 'Net / mo', t: 'number' }, { k: 'ledger', label: 'Actuals', t: 'ledger' }],
+    defaults: () => ({ kind: '', lines: {}, actuals: {}, balance: 0, target: 0, due: '', unmatched: 'Ignore', notes: '' }),
+    templates: [
+      { key: 'manager', label: 'Property manager', desc: 'Collects rent, keeps a fee, pays out the rest — wire the payout to the property or a checking account', title: 'Property manager',
+        data: () => ({ kind: 'Property manager', lines: toMap([
+          { name: 'Rent', dir: 'In', amount: '2400', period: 'month', notes: 'What the tenant pays' },
+          { name: 'Management fee', dir: 'Out', amount: '=rent * 0.09', period: 'month', notes: 'Their cut' },
+          { name: 'Repairs & turnover', dir: 'Out', amount: '1200', period: 'year', notes: 'Deducted from payouts' },
+          { name: 'Leasing fee', dir: 'Out', amount: '=rent * 0.5', period: 'once', notes: 'Set Starts to the month a new lease signs' }]) }) },
+      { key: 'side', label: 'Side income', desc: 'Money in, costs out, the profit sent to a sheet or goal', title: 'Side income',
+        data: () => ({ kind: 'Side income', lines: toMap([{ name: 'Sales', dir: 'In', amount: '600', period: 'month' }, { name: 'Supplies', dir: 'Out', amount: '=sales * 0.3', period: 'month' }, { name: 'Taxes set aside', dir: 'Out', amount: '=(sales - supplies) * 0.25', period: 'month' }]) }) },
+      { key: 'reimb', label: 'Reimbursements', desc: 'Money you front and get paid back later (work travel, HSA)', title: 'Reimbursements',
+        data: () => ({ kind: 'Reimbursements', lines: toMap([{ name: 'Paid out of pocket', dir: 'Out', amount: '300', period: 'month' }, { name: 'Paid back', dir: 'In', amount: '=paid_out_of_pocket', period: 'month' }]) }) },
+    ],
+    ui: [{ f: 'kind', label: 'What it is', type: 'text', placeholder: 'e.g. Property manager' },
+      { preview: 'custom' },
+      { table: 'lines', label: 'Money in & out', cols: [{ k: 'name', label: 'Line', type: 'text', w: 1.7 }, { k: 'dir', label: 'In / Out', type: 'select', options: ['In', 'Out'], w: 0.8, def: 'In' },
+        { k: 'amount', label: 'Amount or =formula', type: 'text', w: 1.6, title: 'A number, or a formula starting with = that can use other lines by name (=rent * 0.09), connected values (a, b, c…), node("Name").field and month' },
+        { k: 'period', label: 'Per', type: 'period', w: 1.1 }, { k: 'start', label: 'Starts', type: 'month', w: 1.2, title: 'Blank = already running. For "one time" lines: the month it happens' }, { k: 'end', label: 'Ends', type: 'month', w: 1.2, title: 'Blank = keeps going' }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
+      { preview: 'allocations' },
+      { table: 'actuals', label: 'Actuals (statements)', sort: (a, b) => String(b.month || '').localeCompare(String(a.month || '')), cols: [{ k: 'month', label: 'Month', type: 'month', w: 1.2 }, { k: 'line', label: 'Line', type: 'select', options: (d) => rowsOf(d.lines).map((l) => l.name).filter(Boolean), w: 1.6 }, { k: 'amount', label: 'Amount', type: 'money', w: 1 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.8 }] },
+      { f: 'balance', label: 'Holds now (starting balance on the timeline)', type: 'money' },
+      { f: 'target', label: 'Target to build up to (optional)', type: 'money' }, { f: 'due', label: 'Target month (optional)', type: 'month' },
+      { f: 'unmatched', label: 'Feed rows that match no line count as', type: 'select', options: ['Ignore', 'In', 'Out'] },
+      { f: 'notes', label: 'Notes', type: 'textarea' }],
+    compute(node, inp, ctx) {
+      const d = node.data || {}; const flags = [];
+      const lines = rowsOf(d.lines).filter((l) => String(l.name || '').trim()).map((l) => ({ ...l, slug: slugOf(l.name), dir: l.dir === 'Out' ? 'Out' : 'In', expr: String(l.amount ?? '').trim() }));
+      const bySlug = new Map(lines.map((l) => [l.slug, l]));
+      // actuals: the table, plus any feed whose line / category / description names a line
+      const act = new Map(); const addAct = (slug, m, v) => { const k = `${slug}|${m}`; act.set(k, (act.get(k) || 0) + v); };
+      for (const r of rowsOf(d.actuals)) { const l = bySlug.get(slugOf(r.line)); if (l && r.month) addAct(l.slug, r.month, num(r.amount)); }
+      const feed = flat(inp.actuals); let unmatched = 0;
+      if (d.unmatched === 'In' || d.unmatched === 'Out') lines.push({ id: '_other', name: 'Other (from feed)', slug: 'other_from_feed', dir: d.unmatched, expr: '0', synthetic: true });
+      for (const r of feed) {
+        const m = r.month || monthOf(r.date); if (!m) continue;
+        const hit = [r.line, r.category, r.desc].map(slugOf).find((k) => k && bySlug.has(k));
+        if (hit) addAct(hit, m, Math.abs(num(r.amount))); else { unmatched++; if (d.unmatched === 'In' || d.unmatched === 'Out') addAct('other_from_feed', m, Math.abs(num(r.amount))); }
+      }
+      // connected values: a, b, c… in link order; summaries also by their node's name
+      const scope0 = { balance: num(d.balance) };
+      (inp.vars || []).forEach((v, i) => { scope0[String.fromCharCode(97 + i)] = v; if (v && typeof v === 'object' && v.title) scope0[slugOf(v.title)] = v; });
+      const own = ctx.flowsOut(node.id); const fixed = own.filter((f) => !f.rest), rests = own.filter((f) => f.rest);
+      const funding = flat(inp.funding);
+      const errs = new Map(); const cache = new Map();
+      const calc = (m) => {
+        if (cache.has(m)) return cache.get(m);
+        // every line name is in scope from the start (undefined until worked out), so formulas can list lines in any order
+        const vals = { ...scope0, month: m }, per = new Map(), seen = new Set(); for (const l of lines) if (!(l.slug in vals)) vals[l.slug] = undefined;
+        const todo = [...lines];
+        for (let pass = 0; todo.length && pass <= lines.length; pass++) {
+          for (let i = 0; i < todo.length; i++) {
+            const l = todo[i]; let v = 0; const a = act.get(`${l.slug}|${m}`); const inWin = (!l.start || m >= l.start) && (!l.end || m <= l.end);
+            if (a !== undefined) v = a;
+            else if (!inWin || l.synthetic) v = 0;
+            else if (l.period === 'once' && m !== l.start) v = 0; // a one-time line happens in its Starts month (none set = not scheduled)
+            else {
+              let raw;
+              if (l.expr.startsWith('=')) {
+                try { raw = Number(ctx.evalExpr(l.expr.slice(1), vals)); } catch (e) { if (pass < lines.length) continue; errs.set(l.name, e.message); raw = 0; }
+                if (!Number.isFinite(raw)) { if (pass < lines.length) continue; errs.set(l.name, 'is not a number (does it use a line that does not exist, or refer to itself?)'); raw = 0; }
+              } else raw = num(l.expr);
+              v = l.period === 'once' ? raw : toMonthly(raw, l.period || 'month');
+            }
+            if (!Number.isFinite(v)) v = 0;
+            per.set(l.id, v); vals[l.slug] = (seen.has(l.slug) ? vals[l.slug] : 0) + v; seen.add(l.slug);
+            todo.splice(i--, 1);
+          }
+        }
+        const ins = sum(lines.filter((l) => l.dir === 'In'), (l) => per.get(l.id) || 0), outs = sum(lines.filter((l) => l.dir === 'Out'), (l) => per.get(l.id) || 0);
+        const fundIn = sum(funding, (f) => flowAt(f, m, ctx.month)); const sentFixed = sum(fixed, (f) => flowAt(f, m, ctx.month));
+        const r = { m, per, ins, outs, fundIn, sentFixed, left: ins + fundIn - outs - sentFixed };
+        cache.set(m, r); return r;
+      };
+      // how 'whatever is left' links split it: a set Share % each, the rest shared equally
+      const setShare = sum(rests.filter((f) => num(f.share) > 0), (f) => num(f.share) / 100); const nFree = rests.filter((f) => !(num(f.share) > 0)).length;
+      for (const f of rests) {
+        const sh = num(f.share) > 0 ? num(f.share) / 100 : nFree ? Math.max(0, 1 - setShare) / nFree : 0;
+        f.restAt = (m) => Math.max(0, calc(m).left) * sh; f.restMonthly = f.restAt(ctx.month);
+        f.amount = f.baseMonthly = f.restMonthly; f.monthly = f.active ? f.restMonthly : 0;
+      }
+      const c = calc(ctx.month); const restSent = sum(rests, 'monthly');
+      for (const [name, msg] of errs) flags.push(flag('red', `${node.title}: formula for “${name}” — ${msg}`, { key: `f:${name}` }));
+      const net = c.ins + c.fundIn - c.outs; const kept = c.left - restSent;
+      if (lines.length && net < -0.5) flags.push(flag('amber', `${node.title}: costs ${money(-net)}/mo more than it brings in`, { key: 'neg' }));
+      if (c.left < -0.5) flags.push(flag('amber', `${node.title}: sends ${money(-c.left)}/mo more than it has`, { key: 'over' }));
+      if (rests.length && c.left <= 0.5 && lines.length) flags.push(flag('amber', `${node.title}: nothing left to pay out this month`, { key: 'rest0' }));
+      if (unmatched && d.unmatched !== 'In' && d.unmatched !== 'Out') flags.push(flag('info', `${node.title}: ${unmatched} feed row${unmatched === 1 ? '' : 's'} match no line`, { key: 'unm' }));
+      const lineStats = lines.map((l) => ({ id: l.id, name: l.name, slug: l.slug, dir: l.dir, expr: l.expr, period: l.period || 'month', start: l.start, end: l.end, monthly: c.per.get(l.id) || 0, actual: act.has(`${l.slug}|${ctx.month}`) }));
+      const ledger = [...act.entries()].map(([k, v]) => { const [slug, month] = k.split('|'); const l = bySlug.get(slug) || lines.find((x) => x.slug === slug); return { month, date: `${month}-01`, desc: l?.name || slug, category: d.kind || node.title, line: l?.name, amount: l?.dir === 'In' ? v : -v }; });
+      const st = !lines.length && !funding.length ? 'idle' : statusOf(flags);
+      return {
+        out: { summary: null, net, ledger, _calc: calc },
+        flags,
+        preview: [...(d.kind ? [{ l: d.kind, v: '' }] : []), { l: 'Money in', v: `${money(c.ins + c.fundIn)}/mo`, c: 'pos' }, { l: 'Money out', v: `${money(c.outs)}/mo` },
+          ...(own.length ? [{ l: `Sends (${own.length})`, v: `${money(c.sentFixed + restSent)}/mo` }] : []), { l: own.length ? 'Keeps' : 'Net', v: `${money(own.length ? kept : net)}/mo`, c: (own.length ? kept : net) < -0.5 ? 'neg' : '' },
+          ...(!lines.length && !funding.length ? [{ l: 'Add lines in the inspector', v: '' }] : [])],
+        summary: { kind: d.kind || 'Custom', status: st, statusText: !lines.length && !funding.length ? 'Empty' : `${money(net)}/mo net`, net, in: c.ins + c.fundIn, out: c.outs, sent: c.sentFixed + restSent, kept, allocations: c.sentFixed + restSent,
+          lines: lineStats, flowsOut: own, flowsIn: funding, balance: num(d.balance), target: num(d.target), due: d.due || null,
+          metrics: [{ label: 'In / mo', value: c.ins + c.fundIn, fmt: 'money' }, { label: 'Out / mo', value: c.outs, fmt: 'money' }, { label: 'Sent / mo', value: c.sentFixed + restSent, fmt: 'money' }, { label: 'Net / mo', value: net, fmt: 'money' }] },
       };
     },
   },
@@ -547,6 +656,6 @@ export const periodShort = (p) => PERIOD_SHORT[p] || '/mo';
 
 export const ADD_MENU = [
   ['Lists', ['categories']], ['Sheets', ['person']], ['Data', ['ledger', 'sheetfeed', 'filter', 'aggregate']],
-  ['Plans', ['goal', 'trip', 'checklist']], ['Assets', ['property', 'business', 'points']], ['Math', ['value', 'date', 'math', 'formula']],
+  ['Plans', ['goal', 'trip', 'checklist']], ['Assets', ['property', 'business', 'points']], ['Custom', ['custom', 'custom:manager', 'custom:side', 'custom:reimb']], ['Math', ['value', 'date', 'math', 'formula']],
   ['Output', ['dashboard']], ['Layout', ['note', 'frame', 'reroute']],
 ];

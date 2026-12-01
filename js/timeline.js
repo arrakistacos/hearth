@@ -3,7 +3,7 @@
 // month's gross money in (up) and out (down). Hollow = charging, filled = draining; colour = health.
 import { NODE_TYPES } from './model.js';
 import { DEL } from './store.js';
-import { num, esc, money, moneyShort, pct, monthLabel, monthRange, monthDiff, addMonths, monthOf, rowsOf, sum, uid, PERIODS } from './util.js';
+import { flowAt, num, esc, money, moneyShort, pct, monthLabel, monthRange, monthDiff, addMonths, monthOf, rowsOf, sum, uid, PERIODS } from './util.js';
 import { h, showPop, closePop, toast, modal } from './ui.js';
 import { defaultAccount, mainAccount } from './inspector.js';
 
@@ -21,11 +21,7 @@ const worst = (a, b) => (ST[a].rank <= ST[b].rank ? a : b);
 const LIQ = /cash|checking|saving|money market/i;
 
 // ---------------------------------------------------------------- per-month money
-export function flowAt(f, m, first) {
-  if (f.start && m < f.start) return 0; if (f.end && m > f.end) return 0;
-  if (f.period === 'once') return m === (f.start || first) ? f.amount : 0;
-  return f.baseMonthly ?? f.monthly;
-}
+export { flowAt };
 export const whenText = (f) => (f.start && f.end ? `${monthLabel(f.start)}–${monthLabel(f.end)}` : f.start ? `from ${monthLabel(f.start)}` : f.end ? `until ${monthLabel(f.end)}` : '');
 const byMonth = (rows, abs = true) => { const m = new Map(); for (const r of rows || []) { const k = r.month || monthOf(r.date); if (k) m.set(k, (m.get(k) || 0) + (abs ? Math.abs(num(r.amount)) : num(r.amount))); } return m; };
 const recentAvg = (map, before) => { const ks = [...map.keys()].filter((k) => k < before).sort().slice(-3); return ks.length ? sum(ks, (k) => map.get(k)) / ks.length : null; };
@@ -54,6 +50,8 @@ const ADAPT = {
     const act = (map, m) => m <= x.today && map.has(m);
     const supply = [];
     if (rent || inc.size) supply.push({ label: 'Rent (after vacancy)', labelAt: (m) => (act(inc, m) ? 'Rent / payouts (actual)' : 'Rent (after vacancy)'), at: (m) => (act(inc, m) ? inc.get(m) : m < x.today ? 0 : rent) });
+    const managed = (r.inputs?.funding || []).flat().some((f) => f?.fromType === 'custom');
+    if (managed) supply.length = 0; // its rent arrives through the Custom node (e.g. a property manager's payout)
     supply.push(...flowsIn(r.inputs?.funding, x));
     const demand = [];
     if (num(d.payment)) demand.push({ label: d.escrow ? 'Mortgage (with tax & insurance)' : 'Mortgage', at: () => num(d.payment) });
@@ -85,6 +83,15 @@ const ADAPT = {
     return { kind: 'reservoir', open: 0, openNote: 'Business cash on hand',
       supply: [{ label: 'Income', labelAt: (m) => (m < x.today ? 'Income (actual)' : 'Income (recent average)'), at: at(inc, ia) }, ...flowsIn(r.inputs?.funding, x)],
       demand: [{ label: 'Expenses', labelAt: (m) => (m < x.today ? 'Expenses (actual)' : 'Expenses (recent average)'), at: at(exp, ea) }] };
+  },
+  custom(n, r, x) {
+    const C = r.out?._calc; const S = r.summary || {}; if (!C) return { idle: 'Not calculated yet' };
+    const L = S.lines || []; const d = n.data || {};
+    const line = (l) => ({ label: l.name, at: (m) => C(m).per.get(l.id) || 0 });
+    return { kind: num(d.target) > 0 ? 'fill' : 'reservoir', open: num(d.balance), openNote: 'Holds now', target: num(d.target), due: monthOf(d.due) || null,
+      supply: [...L.filter((l) => l.dir === 'In').map(line), ...flowsIn(S.flowsIn, x)],
+      demand: [...L.filter((l) => l.dir === 'Out').map(line), ...(S.flowsOut || []).map((f) => ({ label: `To ${f.to}${f.rest ? ' (what’s left)' : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first) }))],
+      help: 'Lines use their actuals where you have them, estimates otherwise.' };
   },
   generic(n, r, x) { return { kind: 'reservoir', open: 0, openNote: 'Set a starting balance', supply: flowsIn(r.inputs?.funding, x), demand: [] }; },
 };
@@ -212,7 +219,7 @@ export function simulate(node, r, range, today) {
 
 // ---------------------------------------------------------------- drawer UI
 const HATCH = (id) => `<pattern id="${id}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="transparent"/><line x1="0" y1="0" x2="0" y2="6" stroke="var(--line2)" stroke-width="1.4"/></pattern>`;
-const TYPE_ORDER = { person: 0, property: 1, business: 2, goal: 3, trip: 4 };
+const TYPE_ORDER = { person: 0, custom: 1, property: 2, business: 3, goal: 4, trip: 5 };
 
 export class Timeline {
   constructor(app, el) {

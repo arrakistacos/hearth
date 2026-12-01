@@ -81,8 +81,10 @@ export function evaluate(nodesMap, edgesMap, opts) {
     const tacct = d.toAccount ? to?.data?.balances?.[d.toAccount] : null;
     // optional window: an allocation can start and/or stop on a month ('YYYY-MM'); outside it, it moves nothing
     const start = d.start || '', end = d.end || ''; const active = (!start || ctx0.month >= start) && (!end || ctx0.month <= end);
-    const base = toMonthly(d.amount, d.period || 'month');
-    return { edgeId: e.id, amount: num(d.amount), period: d.period || 'month', monthly: active ? base : 0, baseMonthly: base, start, end, active, label: d.label || '', from: src?.title, fromId: e.from.n, to: to?.title, toId: e.to.n,
+    // 'rest' = send whatever the source has left each month; the source works that out when it computes
+    const rest = d.mode === 'rest'; const pre = rest ? flowsOut.get(e.from.n)?.find((f) => f.edgeId === e.id) : null;
+    const base = rest ? pre?.restMonthly ?? 0 : toMonthly(d.amount, d.period || 'month');
+    return { edgeId: e.id, amount: rest ? base : num(d.amount), period: rest ? 'month' : d.period || 'month', monthly: active ? base : 0, baseMonthly: base, start, end, active, rest, share: d.share, restAt: pre?.restAt, label: d.label || '', from: src?.title, fromId: e.from.n, fromType: src?.type, to: to?.title, toId: e.to.n,
       account: d.account || null, accountName: acct?.name || null, accountSide: acct?.side || null, accountMissing: !!(d.account && !acct),
       toAccount: d.toAccount || null, toAccountName: tacct?.name || null, toAccountMissing: !!(d.toAccount && !tacct) };
   };

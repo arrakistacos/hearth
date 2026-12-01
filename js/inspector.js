@@ -177,12 +177,12 @@ export class Inspector {
     const acctOpts = (sel) => acctOptions(n, sel);
     let html = `<details class="tbl" ${isOpen ? 'open' : ''} data-tkey="${esc(key)}"><summary>Allocations — money out <small>${outs.length}</small></summary>`;
     if (outs.length) {
-      html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>From account</span><span>Amount</span><span>Per</span><span title="Blank = already running">Starts</span><span title="Blank = keeps going">Ends</span><span>Label</span><span>Per month</span><span></span></div>`;
+      html += `<div class="tg" style="--cols:${cols}"><div class="tr th"><span>To</span><span>${n.type === 'person' ? 'From account' : 'How much'}</span><span>Amount</span><span>Per</span><span title="Blank = already running">Starts</span><span title="Blank = keeps going">Ends</span><span>Label</span><span>Per month</span><span></span></div>`;
       for (const o of outs) {
         const e = this.store.edges.get(o.edgeId); const d = e?.data || {};
         html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${this.store.node(o.toId)?.type === 'person' ? `<small class="muted">into ${esc(o.toAccountName || (() => { const t = this.store.node(o.toId); const m = mainAccount(t); return m ? `${t.data.balances[m]?.name} (main)` : 'main account'; })())}</small>` : ''}${chip(o.toId)}</span>
-          <select data-edge="${o.edgeId}" data-ek="account" class="${!o.account || o.accountMissing ? 'need' : ''}">${acctOpts(o.account)}</select>
-          <input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">
+          ${n.type === 'person' ? `<select data-edge="${o.edgeId}" data-ek="account" class="${!o.account || o.accountMissing ? 'need' : ''}">${acctOpts(o.account)}</select>` : `<select data-edge="${o.edgeId}" data-ek="mode"><option value="">A set amount</option><option value="rest" ${d.mode === 'rest' ? 'selected' : ''}>Whatever is left</option></select>`}
+          ${d.mode === 'rest' ? `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="share" value="${d.share ?? ''}" placeholder="share %" title="Share of what is left (blank = split equally)">` : `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">`}
           <select data-edge="${o.edgeId}" data-ek="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <input type="month" data-edge="${o.edgeId}" data-ek="start" value="${esc(d.start || '')}"><input type="month" data-edge="${o.edgeId}" data-ek="end" value="${esc(d.end || '')}">
           <input data-edge="${o.edgeId}" data-ek="label" value="${esc(d.label || '')}" placeholder="e.g. A32">
@@ -230,6 +230,14 @@ export class Inspector {
         <div class="plan-total">${row('Free cash', `${money(S.surplus)}/mo`, S.surplus < 0 ? 'neg' : 'pos')}</div></div>`;
     }
     if (kind === 'allocations') return this.allocHTML(n, r);
+    if (kind === 'custom') {
+      const S = r.summary || {}; const L = S.lines || [];
+      if (!L.length && !(S.flowsIn || []).length) return `<div class="card-mini"><div class="cm-h">How this works</div><div class="muted sm">Add lines below for money that comes <b>In</b> and goes <b>Out</b>. An amount can be a number or a formula starting with <code>=</code> that uses other lines by name — e.g. <code>=rent * 0.09</code>. Then send money from the orange <b>Send money</b> socket: a set amount, or <b>whatever is left</b> each month.</div></div>`;
+      const row = (l) => `<div class="pl sm"><span>${esc(l.name)}${l.expr?.startsWith('=') ? ` <code class="muted">${esc(l.expr)}</code>` : ''}${l.actual ? ' <span class="chip">actual</span>' : ''}${l.period === 'once' ? ` <small class="muted">${l.start ? `one time · ${esc(monthLabel(l.start))}` : 'one time · set Starts to schedule it'}</small>` : l.start || l.end ? ` <small class="muted">${esc([l.start, l.end].map((x) => x || '…').join('–'))}</small>` : ''}</span><b class="${l.dir === 'In' ? 'pos' : ''}">${l.dir === 'In' ? '+' : '−'} ${money(l.monthly)}</b></div>`;
+      return `<div class="card-mini"><div class="cm-h">${esc(monthLabel(this.app.month, true))}</div>${L.filter((l) => l.dir === 'In').map(row).join('')}${(S.flowsIn || []).map((f) => `<div class="pl sm"><span>From ${esc(f.from)}</span><b class="pos">+ ${money(f.monthly)}</b></div>`).join('')}${L.filter((l) => l.dir === 'Out').map(row).join('')}
+        <div class="pl sm tot"><span>Net</span><b>${money(S.net)}</b></div>${(S.flowsOut || []).map((f) => `<div class="pl sm"><span>→ ${esc(f.to)}${f.rest ? ' <small class="muted">(what’s left)</small>' : ''}</span><b>− ${money(f.monthly)}</b></div>`).join('')}${(S.flowsOut || []).length ? `<div class="pl sm tot"><span>Keeps</span><b>${money(S.kept)}</b></div>` : ''}
+        <div class="muted sm" style="margin-top:6px">Formulas can use line names (${L.slice(0, 3).map((l) => `<code>${esc(l.slug)}</code>`).join(', ')}${L.length > 3 ? '…' : ''}), connected values <code>a</code>, <code>b</code>…, <code>node("Name").field</code> and <code>month</code>. Actuals for a month replace the estimate.</div></div>`;
+    }
     if (kind === 'dashInputs') {
       const es = [...this.store.edges.values()].filter((e) => e.to.n === n.id);
       return `<div class="card-mini"><div class="cm-h">Rolls up</div>${es.length ? es.map((e) => `<div class="pl sm"><span>${esc(this.store.node(e.from.n)?.title)}</span></div>`).join('') : '<div class="muted sm">Nothing wired in — the dashboard uses the whole graph.</div>'}</div>`;
@@ -256,11 +264,11 @@ export class Inspector {
       const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
       const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
       const acctName = k === 'account' ? this.store.node(e.from.n)?.data?.balances?.[v]?.name : '';
-      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' || k === 'toAccount' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'toAccount' ? `goes into ${this.store.node(e.to.n)?.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
+      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' || k === 'toAccount' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'mode' ? (v === 'rest' ? 'sends whatever is left' : 'sends a set amount') : k === 'share' ? (v === '' ? 'equal share of what is left' : `${v}% of what is left`) : k === 'toAccount' ? `goes into ${this.store.node(e.to.n)?.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
     }
     if (t.dataset.alloc !== undefined && n) {
       const to = this.store.node(t.value); if (!to) return;
-      const edge = { id: uid(), from: { n: n.id, s: 'allocate' }, to: { n: to.id, s: 'funding' }, data: { amount: 0, period: 'month', label: '', account: defaultAccount(n) } };
+      const edge = { id: uid(), from: { n: n.id, s: 'allocate' }, to: { n: to.id, s: 'funding' }, data: { amount: 0, period: 'month', label: '', account: n.type === 'person' ? defaultAccount(n) : null, ...(n.type === 'custom' && !(this.app.result?.flowsOut?.get(n.id) || []).some((f) => f.rest) ? { mode: 'rest' } : {}) } };
       this.store.addEdge(edge, `allocated ${n.title} → ${to.title}`);
       setTimeout(() => { const f = this.el.querySelector(`[data-edge="${edge.id}"][data-ek="amount"]`); f?.focus(); f?.select?.(); }, 60); return;
     }

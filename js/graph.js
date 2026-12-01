@@ -10,6 +10,8 @@ const HEAD = 26, ROW = 22, TOP = 4;
 export const FRAME_TINTS = { blue: '#3b5a80', green: '#3d6b48', purple: '#5f4a80', orange: '#806040', red: '#7a3e3e', gray: '#555' };
 const NOTE_TINTS = { yellow: '#e9d98a', blue: '#9cc3e6', green: '#a9d6a0', pink: '#ecb0c8', gray: '#cfcfcf' };
 
+// 'custom:manager' = the Custom node with its Property manager template
+function typeInfo(t) { const [base, k] = t.split(':'); const T = NODE_TYPES[base]; if (!k) return T; const tp = T?.templates?.find((x) => x.key === k); return tp ? { ...T, label: `${tp.label}`, desc: `${tp.desc}. A Custom node you can change.` } : null; }
 export function makeNode(type, x, y, extra = {}) {
   const T = NODE_TYPES[type];
   const n = { id: uid(), type, title: T.label, x: Math.round(x), y: Math.round(y), w: T.w || 220, collapsed: false, data: T.defaults() };
@@ -361,6 +363,7 @@ export class GraphEditor {
     const dst = this.store.node(e.to.n); const into = dst?.type === 'person' ? (dst.data?.balances?.[d.toAccount]?.name || dst.data?.balances?.[mainAccount(dst)]?.name || '') : '';
     const from = src?.type === 'person' ? (acct ? ` · ${acct}${into ? ` → ${into}` : ''}` : ` · pick account${into ? ` → ${into}` : ''}`) : into ? ` · into ${into}` : '';
     const when = d.start && d.end ? ` · ${monthLabel(d.start)}–${monthLabel(d.end)}` : d.start ? ` · from ${monthLabel(d.start)}` : d.end ? ` · until ${monthLabel(d.end)}` : '';
+    if (d.mode === 'rest') { const f = this.app.result?.flowsOut?.get(e.from.n)?.find((x) => x.edgeId === e.id); return `what’s left${num(d.share) > 0 ? ` (${num(d.share)}%)` : ''} ≈ ${money(f?.monthly || 0)}/mo${from}${when}${d.label ? ` · ${d.label}` : ''}`; }
     return d.amount ? `${money(num(d.amount))}${periodShort(d.period)}${from}${when}${d.label ? ` · ${d.label}` : ''}` : `set amount${from}`;
   }
 
@@ -737,15 +740,17 @@ export class GraphEditor {
     const isFlow = socketDef(A, 'out', e.from.s)?.t === 'flow' || A.type === 'reroute' && A._inType === 'flow';
     const d = e.data || {};
     const el = h(`<div class="edge-pop"><div class="ep-h">${esc(A.title)} → ${esc(B.title)}</div>
+      ${isFlow && A.type === 'custom' ? `<label>How much<select data-k="mode"><option value="" ${d.mode !== 'rest' ? 'selected' : ''}>A set amount</option><option value="rest" ${d.mode === 'rest' ? 'selected' : ''}>Whatever is left each month</option></select></label>${d.mode === 'rest' ? `<label>Share %<input type="number" data-k="share" value="${esc(d.share ?? '')}" placeholder="all" title="Blank = split what's left equally between 'whatever is left' links"></label>` : ''}` : ''}
       ${isFlow && A.type === 'person' ? `<label>From<select data-k="account">${acctOptions(A, d.account)}</select></label>` : ''}
       ${isFlow && B.type === 'person' ? `<label>Into<select data-k="toAccount">${acctOptions(B, d.toAccount, `${B.data?.balances?.[mainAccount(B)]?.name || 'Main account'} (main)`)}</select></label>` : ''}
-      ${isFlow ? `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount || '')}" placeholder="0"></label>
-      <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${isFlow ? `${d.mode === 'rest' ? `<div class="muted sm">Now about ${money(this.app.result?.flowsOut?.get(A.id)?.find((f) => f.edgeId === id)?.monthly || 0)}/mo — changes month to month with ${esc(A.title)}’s lines.</div>` : `<label>Amount<input type="number" step="any" data-k="amount" value="${esc(d.amount || '')}" placeholder="0"></label>
+      <label>Per<select data-k="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`}
       <label>Label<input data-k="label" value="${esc(d.label || '')}" placeholder="e.g. Mexico, A32"></label>
       <label>Starts<input type="month" data-k="start" value="${esc(d.start || '')}" title="Blank = already running"></label>
       <label>Ends<input type="month" data-k="end" value="${esc(d.end || '')}" title="Blank = keeps going"></label>` : ''}
       <div class="ep-b"><button data-a="fold">${e.folded ? 'Unfold link' : 'Fold link'}</button><button data-a="mute">${e.muted ? 'Unmute' : 'Mute'}</button><button data-a="del" class="danger">Delete</button></div></div>`);
-    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : ev.target.value || (k === 'account' || k === 'toAccount' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : k === 'toAccount' ? `goes into ${B.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : v}`); });
+    el.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k) return; const v = k === 'amount' ? num(ev.target.value) : k === 'share' ? (ev.target.value === '' ? null : num(ev.target.value)) : ev.target.value || (k === 'account' || k === 'toAccount' ? null : ''); this.store.patchEdge(id, { [`data.${k}`]: v }, `set allocation ${A.title} → ${B.title}: ${k === 'mode' ? (v === 'rest' ? 'whatever is left' : 'a set amount') : k === 'share' ? (v == null ? 'equal share' : `${v}% of what is left`) : k === 'amount' ? money(v) : k === 'account' ? `paid from ${A.data?.balances?.[v]?.name || 'no account'}` : k === 'toAccount' ? `goes into ${B.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : v}`); });
+    el.addEventListener('change', (ev) => { if (ev.target.dataset.k === 'mode') { const r = el.getBoundingClientRect(); closePop(); setTimeout(() => this.editEdge(id, r.left, r.top), 30); } });
     el.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.target.dispatchEvent(new Event('change', { bubbles: true })); closePop(); } });
     el.addEventListener('click', (ev) => {
       const a = ev.target.dataset.a; if (!a) return;
@@ -789,7 +794,7 @@ export class GraphEditor {
 
   addMenu(x, y, { pending } = {}) {
     const at = this.toWorld(x, y);
-    const items = ADD_MENU.flatMap(([cat, types]) => types.map((t) => ({ cat, t, T: NODE_TYPES[t] })))
+    const items = ADD_MENU.flatMap(([cat, types]) => types.map((t) => ({ cat, t, T: typeInfo(t) })).filter((i) => i.T))
       .filter(({ t }) => { if (!pending) return true; const T = NODE_TYPES[t]; const list = pending.side === 'out' ? T.inputs : T.outputs; return (list || []).some((s) => (pending.side === 'out' ? canConnect(pending.t, s.t) : canConnect(s.t, pending.t))); });
     const el = h(`<div class="addmenu"><input placeholder="Search nodes…"><div class="am-list"></div></div>`);
     const list = el.querySelector('.am-list'); const inp = el.querySelector('input'); let idx = 0;
@@ -805,7 +810,8 @@ export class GraphEditor {
     draw(); showPop(x, y, el); inp.focus();
   }
   addNodeAt(type, at, pending) {
-    const al = this.toLayout(at); const n = makeNode(type, al.x, al.y - 14);
+    const al = this.toLayout(at); const [base, tk] = type.split(':'); const tpl = tk ? NODE_TYPES[base]?.templates?.find((x) => x.key === tk) : null;
+    const n = makeNode(base, al.x, al.y - 14, tpl ? { title: tpl.title, data: tpl.data() } : {}); type = base;
     if (type === 'frame') { n.w = 420; n.h = 280; }
     const ops = [{ t: 'set', col: 'nodes', id: n.id, doc: n }];
     if (pending) {

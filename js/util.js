@@ -77,6 +77,15 @@ export const PERIODS = [
 export const PERIOD_SHORT = { month: '/mo', year: '/yr', paycheck: '/paycheck', biweekly: '/2wk', semimonthly: '/½mo', week: '/wk', quarter: '/qtr', once: ' once' };
 let paycheckPerYear = 26;
 export const setPaychecksPerYear = (n) => { paycheckPerYear = n || 26; };
+// one allocation's money in a given month (respects its start/end window; 'rest' links ask their source)
+export function flowAt(f, m, first) {
+  if (f.start && m < f.start) return 0; if (f.end && m > f.end) return 0;
+  if (f.restAt) return f.restAt(m);
+  if (f.period === 'once') return m === (f.start || first) ? f.amount : 0;
+  return f.baseMonthly ?? f.monthly;
+}
+// a name usable inside formulas: "Management fee" -> management_fee
+export const slugOf = (s) => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, '_$1');
 export const toMonthly = (amount, period = 'month') => {
   const a = num(amount);
   switch (period) {
