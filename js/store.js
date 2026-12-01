@@ -5,11 +5,13 @@ import { clone, deepGet, deepSet, uid } from './util.js';
 
 export const DEL = { __delete: true };
 export const isDel = (v) => v === DEL || (v && typeof v === 'object' && v.__delete === true);
-export const COLS = ['nodes', 'edges', 'comments', 'activity'];
+export const COLS = ['nodes', 'edges', 'comments', 'activity', 'receipts'];
+// receipt scans are big, so they live in their own collection and are only fetched when a receipt is opened
+export const SCANS = 'receiptScans';
 
 class Store {
   constructor() {
-    this.s = { nodes: new Map(), edges: new Map(), comments: new Map(), activity: new Map() };
+    this.s = { nodes: new Map(), edges: new Map(), comments: new Map(), activity: new Map(), receipts: new Map() };
     this.presence = new Map();
     this.listeners = new Set();
     this.undoStack = []; this.redoStack = [];
@@ -17,7 +19,7 @@ class Store {
     this._lastAct = null; this._pending = null;
   }
   get nodes() { return this.s.nodes; } get edges() { return this.s.edges; }
-  get comments() { return this.s.comments; } get activity() { return this.s.activity; }
+  get comments() { return this.s.comments; } get activity() { return this.s.activity; } get receipts() { return this.s.receipts; }
   node(id) { return this.s.nodes.get(id); }
 
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -113,6 +115,12 @@ class Store {
   putComment(c) { this._commit([{ t: 'set', col: 'comments', id: c.id, doc: c }], { undoable: false }); }
   patchComment(id, fields) { this._commit([{ t: 'patch', col: 'comments', id, fields }], { undoable: false }); }
   delComment(id) { this._commit([{ t: 'del', col: 'comments', id }], { undoable: false }); }
+  // receipts are not part of undo history either (they can be edited or deleted from the Receipts view)
+  receipt(id) { return this.s.receipts.get(id); }
+  // receipt scans: stored separately, fetched on demand
+  putScan(id, doc) { return this.backend.putBlob(SCANS, id, doc); }
+  getScan(id) { return this.backend.getBlob(SCANS, id); }
+  delScans(ids) { return Promise.all(ids.map((id) => this.backend.delBlob(SCANS, id))); }
 
   undo() { const u = this.undoStack.pop(); if (!u) return; const redoInv = u.inv.map((o) => this._inverse(o)).reverse().filter(Boolean); u.inv.forEach((o) => this._apply(o)); this.backend?.write(u.inv); this.redoStack.push({ ops: u.ops }); this._logActivity(`undid: ${u.label || 'change'}`); this._schedule({ col: 'nodes' }); }
   redo() { const r = this.redoStack.pop(); if (!r) return; const inv = r.ops.map((o) => this._inverse(o)).reverse().filter(Boolean); r.ops.forEach((o) => this._apply(o)); this.backend?.write(r.ops); this.undoStack.push({ ops: r.ops, inv, label: 'redo' }); this._schedule({ col: 'nodes' }); }
@@ -127,10 +135,11 @@ class Store {
       for (const doc of snapshot[col] || []) ops.push({ t: 'set', col, id: doc.id, doc });
     }
     for (const c of snapshot.comments || []) ops.push({ t: 'set', col: 'comments', id: c.id, doc: c });
+    for (const r of snapshot.receipts || []) ops.push({ t: 'set', col: 'receipts', id: r.id, doc: r });
     this._commit(ops, { label, undoable: false });
     this.undoStack = []; this.redoStack = [];
   }
-  snapshot() { return { version: 1, exportedAt: new Date().toISOString(), nodes: [...this.s.nodes.values()], edges: [...this.s.edges.values()], comments: [...this.s.comments.values()] }; }
+  snapshot() { return { version: 1, exportedAt: new Date().toISOString(), nodes: [...this.s.nodes.values()], edges: [...this.s.edges.values()], comments: [...this.s.comments.values()], receipts: [...this.s.receipts.values()] }; }
 }
 
 export const store = new Store();
@@ -173,4 +182,10 @@ export class LocalBackend {
   _save() { clearTimeout(this._t); this._t = setTimeout(() => { try { localStorage.setItem(this.key, JSON.stringify(this.db)); } catch (e) { console.warn('save failed', e); } }, 150); }
   setPresence(p) { this.bc?.postMessage({ type: 'presence', id: this.tabId, p }); }
   status() { return 'local'; }
+  // photos are too big for localStorage, so local mode keeps them in IndexedDB
+  _idb() { return (this._db ||= new Promise((res, rej) => { const r = indexedDB.open(`${this.key}:blobs`, 1); r.onupgradeneeded = () => r.result.createObjectStore('b'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); })); }
+  async _tx(mode, fn) { const db = await this._idb(); return new Promise((res, rej) => { const t = db.transaction('b', mode); const q = fn(t.objectStore('b')); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); }
+  putBlob(col, id, doc) { return this._tx('readwrite', (s) => s.put(clone(doc), `${col}/${id}`)); }
+  async getBlob(col, id) { return (await this._tx('readonly', (s) => s.get(`${col}/${id}`))) || null; }
+  delBlob(col, id) { return this._tx('readwrite', (s) => s.delete(`${col}/${id}`)); }
 }

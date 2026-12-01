@@ -24,6 +24,7 @@
       <nav class="views">
         <button data-view="graph" title="Graph (1)">Graph</button>
         <button data-view="dash" title="Dashboard (2)">Dashboard<span id="flagBadge" class="badge red hidden"></span></button>
+        <button data-view="rcpt" title="Receipts (3)">Receipts<span id="rcptBadge" class="badge warn hidden" title="Items to return soon"></span></button>
       </nav>
       <div class="month">
         <button id="mPrev" class="icon-btn" title="Previous month">‹</button>
@@ -44,6 +45,7 @@
     <main>
       <div id="graph" class="graph"></div>
       <div id="dash" class="dash hidden"></div>
+      <div id="rcpt" class="rcpt hidden"></div>
       <aside id="side" class="side">
         <div id="sideGrip" class="side-grip" title="Drag to resize · double-click to reset"></div>
         <div class="tabs">

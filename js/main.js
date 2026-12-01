@@ -7,11 +7,13 @@ import { GraphEditor, makeNode } from './graph.js';
 import { Inspector } from './inspector.js';
 import { Dashboard } from './dashboard.js';
 import { Notes, Activity } from './notes.js';
+import { ReceiptsView } from './receiptsView.js';
+import { returnAlerts } from './receipts.js';
 import { initTips } from './charts.js';
 import { buildDemo } from './demo.js';
 import { buildFromWorkbook, fetchFeed, rowsFromFile } from './importer.js';
 import { $, $$, h, showMenu, closeMenu, closePop, modal, toast, confirmBox } from './ui.js';
-import { uid, esc, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce } from './util.js';
+import { uid, esc, todayISO, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce } from './util.js';
 
 const app = {
   store, settings: {}, selection: new Set(), selectedEdge: null, result: null, month: thisMonth(), view: 'graph', dashId: null,
@@ -92,6 +94,8 @@ async function start(user, backend) {
   if (user.hash) { const p = shared().people?.[user.hash]; if (!p || p.name !== user.name || p.color !== user.color) setShared({ [`people.${user.hash}`]: { name: user.name, color: user.color } }, true); }
   syncUsers();
   migrate();
+  receiptChores();
+  setInterval(receiptChores, 3 * 36e5); // the day can change while the app stays open
   renderSync();
   const empty = ![...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
   if (empty) onboarding();
@@ -103,6 +107,7 @@ function buildShell() {
   app.graph = new GraphEditor(app, $('#graph'));
   app.inspector = new Inspector(app, $('#p-insp'));
   app.dashboard = new Dashboard(app, $('#dash'));
+  app.receipts = new ReceiptsView(app, $('#rcpt'));
   app.notes = new Notes(app, $('#p-notes'));
   app.activity = new Activity(app, $('#p-hist'));
   $('#me').innerHTML = `<i class="av" style="--pc:${app.user.color}">${esc(app.user.name[0])}</i>`;
@@ -142,6 +147,15 @@ function migrate() {
   if (ops.length) store.batch(ops, null, null, { undoable: false, quiet: true });
 }
 
+// receipts: delete ones older than a year, and nudge about returns that are due soon (once a day per device)
+function receiptChores() {
+  const n = app.receipts.purgeOld(); if (n) toast(`Removed ${n} receipt${n > 1 ? 's' : ''} older than a year`);
+  const due = app.receipts.alertCount(); const key = `hearth:returnNudge:${todayISO()}`;
+  let seen = true; try { seen = !!localStorage.getItem(key); } catch { }
+  if (due && !seen) { try { localStorage.setItem(key, '1'); } catch { } toast(`↩ ${due} item${due > 1 ? 's' : ''} to return soon — see Receipts`, 'warn'); }
+  recompute();
+}
+
 // ------------------------------------------------------------------ evaluation + render loop
 const recompute = debounce(() => refresh(), 30);
 function onStore(info) {
@@ -152,10 +166,10 @@ function onStore(info) {
 function refresh() {
   const sp = shared();
   const nodes = new Map([...store.nodes].filter(([, n]) => NODE_TYPES[n.type]));
-  app.result = evaluate(nodes, store.edges, { month: app.month, start: sp.trackStart || addMonths(app.month, -11) });
+  app.result = evaluate(nodes, store.edges, { month: app.month, start: sp.trackStart || addMonths(app.month, -11), extraFlags: returnAlerts([...store.receipts.values()], todayISO()) });
   // drop selections of deleted nodes
   for (const id of app.selection) if (!store.node(id)) app.selection.delete(id);
-  if (app.view === 'graph') app.graph.render(); else app.dashboard.render();
+  if (app.view === 'graph') app.graph.render(); else if (app.view === 'rcpt') app.receipts.render(); else app.dashboard.render();
   if (app.settings.side) renderSide();
   renderBadges(); renderPeople();
 }
@@ -167,6 +181,7 @@ function renderBadges() {
   const n = app.notes.badge(); const b = $('#notesBadge'); b.textContent = n || ''; b.classList.toggle('hidden', !n);
   const D = app.result && (app.result.dashboards.get(app.dashboard.dash?.id) || app.result.fallback);
   const red = D ? D.flags.filter((f) => f.sev === 'red').length : 0; const fb = $('#flagBadge'); fb.textContent = red || ''; fb.classList.toggle('hidden', !red);
+  const due = app.receipts.alertCount(); const rb = $('#rcptBadge'); rb.textContent = due || ''; rb.classList.toggle('hidden', !due);
 }
 function renderPeople() {
   const ps = [...store.presence.values()].filter((p) => p.name && p.name !== app.user?.name);
@@ -196,6 +211,7 @@ app.focusNode = (id) => { if (!store.node(id)) return; setView('graph'); const n
 app.closeFloating = () => { closeMenu(); closePop(); };
 app.addNodeQuiet = (type, extra = {}) => { const n = makeNode(type, 0, 0, extra); store.addNode(n); return n; };
 app.showShortcuts = showShortcuts;
+app.openReceipt = (id) => { setView('rcpt'); app.receipts.open(id); };
 app.action = async (name, id) => {
   if (name === 'openDashboard') { app.dashId = id; setView('dash'); }
   if (name === 'syncFeed') await syncFeed(id, true);
@@ -205,7 +221,8 @@ app.key = (k) => doKey(k);
 function setView(v) {
   app.view = v; app.settings.view = v; app.saveSettings();
   $$('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  $('#graph').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash');
+  $('#app').classList.toggle('v-rcpt', v === 'rcpt'); // the inspector has nothing to show for receipts
+  $('#graph').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash'); $('#rcpt').classList.toggle('hidden', v !== 'rcpt');
   store.setPresence({ selected: [...app.selection], view: v });
   if (app.result) refresh();
 }
@@ -229,8 +246,9 @@ function doKey(k) {
   const sel = [...app.selection].map((id) => store.node(id)).filter(Boolean);
   const map = {
     'ctrl+z': () => store.undo(), 'ctrl+shift+z': () => store.redo(), 'ctrl+y': () => store.redo(),
-    '1': () => setView('graph'), 'shift+?': () => showShortcuts(), '?': () => showShortcuts(), '2': () => setView('dash'), n: () => toggleSide(), escape: () => { app.closeFloating(); app.select([]); },
+    '1': () => setView('graph'), 'shift+?': () => showShortcuts(), '?': () => showShortcuts(), '2': () => setView('dash'), '3': () => setView('rcpt'), n: () => toggleSide(), escape: () => { app.closeFloating(); app.select([]); },
   };
+  if (app.view === 'rcpt') Object.assign(map, { '/': () => document.querySelector('#rcpt [data-q]')?.focus(), a: () => app.receipts.edit(null) });
   if (app.view === 'graph') Object.assign(map, {
     'shift+a': () => { const m = app.graph.lastMouse || { x: innerWidth / 2, y: innerHeight / 2 }; app.graph.addMenu(m.x, m.y); },
     x: () => del(), delete: () => del(), backspace: () => del(),
@@ -383,7 +401,7 @@ function onboarding() {
   });
 }
 function showShortcuts() {
-  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2', 'Graph / Dashboard'], ['N', 'Toggle side panel']];
+  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2 / 3', 'Graph / Dashboard / Receipts'], ['N', 'Toggle side panel']];
   modal('Shortcuts', `<div class="keys">${rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('')}</div>`, { wide: true });
 }
 function setupGuide() {

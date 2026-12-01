@@ -32,6 +32,17 @@ sum(ledger.filter(r => r.month === month && r.category === 'Food'), 'amount')
 goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: g.status }))
 ```
 
+## Receipts
+
+The **Receipts** tab (press 3) is a manual way to log a purchase. It sits next to the Google Sheet pipeline and doesn't replace it.
+
+- **＋ Add receipt**: take or pick a photo. Long receipts can be several photos. The app reads the store, date, total and items **on your device** (Tesseract, hosted in `vendor/tesseract/`), so the photo is never sent to an outside service. Check what it read, then pick **whose budget** (an Expense Log node) and the **budget line item**. The total is added to that log as one row marked 🧾. If the same date and amount is already in that log or a Sheet feed, you get a warning so it isn't counted twice.
+- **Might return**: tick it on any item you're unsure about and set the store's return window. The window defaults to 30 days, or to whatever you used last time for that store. Five days before the window closes, the item shows under **Return reminders**, gets a flag on the dashboard and a badge on the tab, and a toast appears once a day when you open the app. Mark it **Returned** (its price comes off the expense row) or **Keep**.
+- **Search** finds any receipt where every word you type appears in the store, the items, the notes or the scanned text, e.g. `yogurt`, `target 54.20`.
+- **Kept for a year**: a receipt and its scan are deleted automatically once they're more than a year old. One dated Nov 30, 2026 is kept through Nov 30, 2027. The expense row it created stays in the log.
+
+Scans are stored in Firestore under `spaces/<space>/receiptScans`, compressed to under ~850 KB a page, and only fetched when you open a receipt. They're covered by the same rules as everything else, so the free Spark plan is enough and you don't need Firebase Storage. Backups include the receipt details but not the photos.
+
 ## Editor controls (Blender-ish)
 
 | | |
@@ -47,7 +58,7 @@ goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: 
 | ⇄ tool | Show only the links of the selected nodes |
 | ∿ tool | Curved / straight / stepped links |
 | Ctrl D / C / V, X, Ctrl Z | Duplicate / copy / paste, delete, undo |
-| 1 / 2 / N | Graph / Dashboard / side panel |
+| 1 / 2 / 3 / N | Graph / Dashboard / Receipts / side panel |
 
 The side panel has the **Inspector** (edit the selected node), **Notes** and **History**. Notes can be pinned, attached to a node, and assigned to the other person for review. History records every change with who made it.
 
@@ -95,11 +106,14 @@ js/inspector.js     side-panel editor (rows are patched one by one)
 js/dashboard.js     widgets, rules editor
 js/charts.js        small SVG charts with tooltips
 js/notes.js         notes / review requests / history
+js/receipts.js      receipt text parsing, return reminders, search, 1-year retention
+js/receiptsView.js  the Receipts tab: add / edit / search / return reminders
 js/store.js         optimistic store, undo, local backend
 js/firebase.js      Firebase auth + Firestore sync + presence
 js/importer.js      Overall_Outlook.xlsx → graph; CSV / Sheets feeds
 js/demo.js          fictional demo household
 vendor/xlsx.full.min.js   SheetJS (loaded only when importing)
+vendor/tesseract/   Tesseract.js OCR + English data (loaded only when reading a receipt)
 ```
 
 Backups: **Workspace → Export backup** downloads everything as JSON. **Restore backup** loads it back.
