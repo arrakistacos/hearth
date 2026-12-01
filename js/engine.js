@@ -146,8 +146,10 @@ export function evaluate(nodesMap, edgesMap, opts) {
   // ---- dashboards: scope, rules, household roll-up ----
   const dashboards = new Map();
   const targets = dashes.length ? dashes : [];
-  for (const d of targets) dashboards.set(d.id, rollup(d, results, valid, nodes, rules.filter((r) => r.dash === d.id), ctx0));
-  const fallback = rollup(null, results, valid, nodes, [], ctx0);
+  // flags that don't come from a node (e.g. receipt return reminders) show on every dashboard
+  const extra = opts.extraFlags || [];
+  for (const d of targets) dashboards.set(d.id, rollup(d, results, valid, nodes, rules.filter((r) => r.dash === d.id), ctx0, extra));
+  const fallback = rollup(null, results, valid, nodes, [], ctx0, extra);
   return { results, dashboards, fallback, invalid, valid, flowsOut, ctx: ctx0 };
 }
 
@@ -158,7 +160,7 @@ function upstream(id, valid) {
   return seen;
 }
 
-function rollup(dash, results, valid, nodes, rules, ctx) {
+function rollup(dash, results, valid, nodes, rules, ctx, extra = []) {
   let scopeIds;
   if (dash) { scopeIds = upstream(dash.id, valid); if (!scopeIds.size) scopeIds = new Set([...results.keys()]); } else scopeIds = new Set([...results.keys()]);
   const R = [...scopeIds].map((id) => results.get(id)).filter((r) => r && !r.node.muted && r.node.type !== 'dashboard');
@@ -224,7 +226,7 @@ function rollup(dash, results, valid, nodes, rules, ctx) {
       if (!pass) ruleFlags.push({ sev: rule.sev || 'red', msg: `${name} — ${msg}`, kind: 'rule', ruleId: rule.id, nodeId: sc.nodeId || null, nodeTitle: sc.label, key: `rule:${rule.id}:${sc.label}` });
     }
   }
-  const flags = [...ruleFlags, ...R.flatMap((r) => r.flags)];
+  const flags = [...ruleFlags, ...R.flatMap((r) => r.flags), ...extra];
   const order = { red: 0, amber: 1, info: 2 }; flags.sort((a, b) => order[a.sev] - order[b.sev]);
   return { h, household: h, flags, rules: ruleResults, nodes: R.map((r) => r.summary), ledger, scopeIds };
 }

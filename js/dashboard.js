@@ -95,7 +95,7 @@ export class Dashboard {
     const showInfo = this.app.settings.showInfo; const fl = flags.filter((f) => showInfo || f.sev !== 'info');
     const nInfo = flags.length - flags.filter((f) => f.sev !== 'info').length;
     if (!fl.length) return `<div class="wempty good">✓ Nothing over budget or off track.${nInfo ? ` <button class="linkbtn" data-act="info">Show ${nInfo} note${nInfo > 1 ? 's' : ''}</button>` : ''}</div>`;
-    return `<div class="flist">${fl.slice(0, 60).map((f) => `<button class="flag ${f.sev}" data-node="${f.nodeId || ''}" title="Show on canvas"><span class="sev">${f.sev === 'red' ? '●' : f.sev === 'amber' ? '▲' : 'i'}</span><span class="fm">${esc(f.msg)}</span><small>${esc(f.nodeTitle || '')}</small></button>`).join('')}</div>${nInfo ? `<button class="linkbtn" data-act="info">${showInfo ? 'Hide' : 'Show'} ${nInfo} note${nInfo > 1 ? 's' : ''}</button>` : ''}`;
+    return `<div class="flist">${fl.slice(0, 60).map((f) => `<button class="flag ${f.sev}" data-node="${f.nodeId || ''}" ${f.receiptId ? `data-receipt="${esc(f.receiptId)}"` : ''} title="${f.receiptId ? 'Open receipt' : 'Show on canvas'}"><span class="sev">${f.sev === 'red' ? '●' : f.sev === 'amber' ? '▲' : 'i'}</span><span class="fm">${esc(f.msg)}</span><small>${esc(f.nodeTitle || '')}</small></button>`).join('')}</div>${nInfo ? `<button class="linkbtn" data-act="info">${showInfo ? 'Hide' : 'Show'} ${nInfo} note${nInfo > 1 ? 's' : ''}</button>` : ''}`;
   }
   rulesHTML(rs) {
     if (!rs.length) return `<div class="wempty">No rules yet. Rules check every budget sheet — e.g. “cut eating out 10%”. <button class="linkbtn" data-act="rules">Add a rule</button></div>`;
@@ -120,6 +120,7 @@ export class Dashboard {
   }
   click(e) {
     const t = e.target.closest('button,[data-node]'); if (!t) return;
+    if (t.dataset.receipt) { this.app.openReceipt(t.dataset.receipt); return; }
     if (t.dataset.node !== undefined && t.dataset.node) { this.app.focusNode(t.dataset.node); return; }
     if (t.dataset.wedit) { this.editWidget(t.dataset.wedit); return; }
     const a = t.dataset.act;

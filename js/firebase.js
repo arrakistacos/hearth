@@ -102,4 +102,8 @@ export class FirebaseBackend {
     }
   }
   setPresence(p) { this._lastP = p; this._presence({ ...p, uid: this.user.uid }); }
+  // receipt scans: written like any other doc (queued offline), read on demand rather than live-synced
+  putBlob(col, id, doc) { this.write([{ t: 'set', col, id, doc }]); return Promise.resolve(); }
+  async getBlob(col, id) { const s = await F.fsMod.getDoc(this.ref(col, id)); return s.exists() ? s.data() : null; }
+  delBlob(col, id) { this.write([{ t: 'del', col, id }]); return Promise.resolve(); }
 }
