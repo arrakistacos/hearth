@@ -32,6 +32,20 @@ sum(ledger.filter(r => r.month === month && r.category === 'Food'), 'amount')
 goals.map(g => ({ label: g.title, value: g.progress, text: g.statusText, state: g.status }))
 ```
 
+## Paying a property's costs from a budget sheet
+
+A property's **Recurring costs** table lists what it costs beyond the mortgage fields: lawn care, utilities, pest control, a one-time roof inspection. Each row has Amount, Per, Starts/Ends and a Category. These costs count toward the property's carrying cost and cash flow, and drain it on the timeline.
+
+Below that, **Who pays what** lists every cost, including the mortgage, HOA, and taxes and insurance when they aren't escrowed:
+
+- **＋ Pay from a budget sheet…** on a cost creates an allocation from that sheet to the property, tied to the cost.
+- **Paid from:** choose the account the payment comes out of (Checking, a credit card…).
+- **How much:** **The full cost** follows the cost if you change it later, including one-time costs in their month. **A set amount** pays part of it.
+- **Status:** each cost shows *covered*, *short $X* (also flagged), or *not assigned*.
+- **Existing links:** allocations not yet tied to a cost show under *Not tied to a cost*, where you can choose what they pay for. You can also set **Pays for** in the link popover.
+
+On the budget sheet, the payment is an ordinary allocation (*pays for Lawn care*), so it comes out of free cash and out of the chosen account on the timeline. Remove any matching budget line there so it isn't counted twice.
+
 ## Custom node — build your own
 
 **Add → Custom** gives a blank money node you shape yourself. **Property manager**, **Side income** and **Reimbursements** are the same node with lines already filled in, and everything in them can be changed.

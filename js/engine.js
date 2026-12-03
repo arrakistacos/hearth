@@ -1,5 +1,5 @@
 // Graph evaluation: topological dataflow over nodes/edges, rules, household roll-up.
-import { NODE_TYPES, canConnect } from './model.js';
+import { NODE_TYPES, canConnect, propertyCosts } from './model.js';
 import { num, toMonthly, sum, norm, money, pct, moneyShort, monthLabel, addMonths, monthRange, rowsOf } from './util.js';
 
 const PASSIVE = new Set(['frame', 'note']);
@@ -80,11 +80,14 @@ export function evaluate(nodesMap, edgesMap, opts) {
     const acct = d.account ? src?.data?.balances?.[d.account] : null;
     const tacct = d.toAccount ? to?.data?.balances?.[d.toAccount] : null;
     // optional window: an allocation can start and/or stop on a month ('YYYY-MM'); outside it, it moves nothing
-    const start = d.start || '', end = d.end || ''; const active = (!start || ctx0.month >= start) && (!end || ctx0.month <= end);
+    // 'pays for' = this allocation covers one of a property's costs; with mode 'match' its amount follows that cost
+    const cost = d.for && to?.type === 'property' ? propertyCosts(to).find((c) => c.key === d.for) : null; const match = !!cost && d.mode === 'match';
+    const start = d.start || (match ? cost.start || '' : ''), end = d.end || (match ? cost.end || '' : ''); const active = (!start || ctx0.month >= start) && (!end || ctx0.month <= end);
     // 'rest' = send whatever the source has left each month; the source works that out when it computes
     const rest = d.mode === 'rest'; const pre = rest ? flowsOut.get(e.from.n)?.find((f) => f.edgeId === e.id) : null;
-    const base = rest ? pre?.restMonthly ?? 0 : toMonthly(d.amount, d.period || 'month');
-    return { edgeId: e.id, amount: rest ? base : num(d.amount), period: rest ? 'month' : d.period || 'month', monthly: active ? base : 0, baseMonthly: base, start, end, active, rest, share: d.share, restAt: pre?.restAt, label: d.label || '', from: src?.title, fromId: e.from.n, fromType: src?.type, to: to?.title, toId: e.to.n,
+    const base = rest ? pre?.restMonthly ?? 0 : match ? (cost.period === 'once' ? 0 : cost.monthly) : toMonthly(d.amount, d.period || 'month');
+    return { edgeId: e.id, amount: rest || match ? (match && cost.period === 'once' ? cost.amount : base) : num(d.amount), period: rest ? 'month' : match ? (cost.period === 'once' ? 'once' : 'month') : d.period || 'month',
+      for: d.for || null, forName: cost?.name || null, forMissing: !!(d.for && !cost), match, monthly: active ? base : 0, baseMonthly: base, start, end, active, rest, share: d.share, restAt: pre?.restAt, label: d.label || '', from: src?.title, fromId: e.from.n, fromType: src?.type, to: to?.title, toId: e.to.n,
       account: d.account || null, accountName: acct?.name || null, accountSide: acct?.side || null, accountMissing: !!(d.account && !acct),
       toAccount: d.toAccount || null, toAccountName: tacct?.name || null, toAccountMissing: !!(d.toAccount && !tacct) };
   };

@@ -576,3 +576,14 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 /* keep wide modals inside small screens (grid centring otherwise lets them overflow) */
 .modal { max-width: min(100%, calc(100vw - 16px)); }
 @media (max-width: 760px) { .modal.rf-modal { width: 100%; height: calc(100dvh - 12px); max-height: none; border-radius: 10px; } .modal-bg:has(.rf-modal) { padding: 6px; } }
+
+/* property: who pays what */
+.card-mini.pb { display: flex; flex-direction: column; gap: 8px; }
+.pb-c { border-top: 1px solid var(--line); padding-top: 7px; display: flex; flex-direction: column; gap: 4px; }
+.pb-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; } .pb-h b { font-weight: 600; } .pb-h .chip { margin-left: auto; }
+.pb-p { display: grid; grid-template-columns: minmax(70px, 1fr) minmax(110px, 1.3fr) minmax(104px, 1fr) minmax(80px, .8fr) 18px; gap: 4px; align-items: center; font-size: 12px; }
+.pb-p.loose { grid-template-columns: 1fr minmax(140px, 1fr); }
+.pb-add { align-self: flex-start; font-size: 12px; }
+.chip.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
+.chip.warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+@media (max-width: 760px) { .pb-p:not(.loose) { grid-template-columns: 1fr 1fr 18px; } }

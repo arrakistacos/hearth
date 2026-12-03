@@ -1,7 +1,7 @@
 // Timeline drawer: plays every node that has money coming in and costs going out forward, month by month,
 // as a "financial battery". Each month is a candle: opening charge → closing charge, the wick shows the
 // month's gross money in (up) and out (down). Hollow = charging, filled = draining; colour = health.
-import { NODE_TYPES } from './model.js';
+import { NODE_TYPES, propertyCosts, costAt } from './model.js';
 import { DEL } from './store.js';
 import { flowAt, num, esc, money, moneyShort, pct, monthLabel, monthRange, monthDiff, addMonths, monthOf, rowsOf, sum, uid, PERIODS } from './util.js';
 import { h, showPop, closePop, toast, modal } from './ui.js';
@@ -25,7 +25,7 @@ export { flowAt };
 export const whenText = (f) => (f.start && f.end ? `${monthLabel(f.start)}–${monthLabel(f.end)}` : f.start ? `from ${monthLabel(f.start)}` : f.end ? `until ${monthLabel(f.end)}` : '');
 const byMonth = (rows, abs = true) => { const m = new Map(); for (const r of rows || []) { const k = r.month || monthOf(r.date); if (k) m.set(k, (m.get(k) || 0) + (abs ? Math.abs(num(r.amount)) : num(r.amount))); } return m; };
 const recentAvg = (map, before) => { const ks = [...map.keys()].filter((k) => k < before).sort().slice(-3); return ks.length ? sum(ks, (k) => map.get(k)) / ks.length : null; };
-const flowsIn = (flows, x, only) => (flows || []).flat().filter(Boolean).filter((f) => !only || only(f)).map((f) => ({ label: `From ${f.from || 'transfer'}${f.accountName ? ` (${f.accountName})` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }));
+const flowsIn = (flows, x, only) => (flows || []).flat().filter(Boolean).filter((f) => !only || only(f)).map((f) => ({ label: `From ${f.from || 'transfer'}${f.accountName ? ` (${f.accountName})` : ''}${f.forName ? ` · for ${f.forName}` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }));
 
 // Each adapter says what a node holds at the start, what feeds it and what it costs, month by month.
 const ADAPT = {
@@ -38,7 +38,7 @@ const ADAPT = {
       kind: 'reservoir', open: sum(liquid, 'value'), openNote: liquid.length ? `${liquid.map((b) => b.name).join(' + ')} today` : 'No checking or savings accounts on this sheet',
       supply: [...(S.income || []).filter((i) => i.monthly).map((i) => ({ label: i.name || 'Income', at: () => i.monthly })), ...flowsIn(S.flowsIn, x)],
       demand: [{ label: 'Budgeted spending', labelAt: (m) => (actual(m) ? 'Spending (actual)' : 'Budgeted spending'), at: (m) => (actual(m) ? spent.get(m) : budget) },
-        ...(S.flowsOut || []).map((f) => ({ label: `To ${f.to}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }))],
+        ...(S.flowsOut || []).map((f) => ({ label: `To ${f.to}${f.forName ? ` · ${f.forName}` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first), edgeId: f.edgeId }))],
       help: 'Saving lines stay in your own accounts, so they are not counted as money leaving.',
     };
   },
@@ -57,6 +57,7 @@ const ADAPT = {
     if (num(d.payment)) demand.push({ label: d.escrow ? 'Mortgage (with tax & insurance)' : 'Mortgage', at: () => num(d.payment) });
     if (hoa) demand.push({ label: 'HOA', at: () => hoa });
     if (!d.escrow && (num(d.taxYear) || num(d.insYear))) demand.push({ label: 'Tax & insurance', at: () => (num(d.taxYear) + num(d.insYear)) / 12 });
+    for (const c of propertyCosts(n)) if (!c.fixed) demand.push({ label: c.name, at: (m) => costAt(c, m) });
     if (exp.size) demand.push({ label: 'Other expenses', labelAt: (m) => (act(exp, m) ? 'Expenses (actual)' : 'Expenses (recent average)'), at: (m) => (act(exp, m) ? exp.get(m) : m < x.today ? 0 : expAvg) });
     return { kind: 'reservoir', open: 0, openNote: 'Cash set aside for this property', supply, demand };
   },
@@ -114,7 +115,7 @@ function personAccount(n, r, x) {
     else if (isMain) demand.push({ label: `Saving · ${l.name} → ${d.balances[l.account]?.name || ''}`, at: () => l.monthly });
   }
   if (plan || spent.size) demand.push({ label: debt ? 'Charges' : 'Budgeted spending', labelAt: (m) => (actual(m) ? (debt ? 'Charges (actual)' : 'Spending (actual)') : debt ? 'Charges (budgeted)' : 'Budgeted spending'), at: (m) => (actual(m) ? spent.get(m) : plan) });
-  for (const f of S.flowsOut || []) if (where(f.account) === id) demand.push({ label: `To ${f.to}${f.toAccountName ? ` (${f.toAccountName})` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first) });
+  for (const f of S.flowsOut || []) if (where(f.account) === id) demand.push({ label: `To ${f.to}${f.toAccountName ? ` (${f.toAccountName})` : ''}${f.forName ? ` · ${f.forName}` : ''}${f.label ? ` · ${f.label}` : ''}`, at: (m) => flowAt(f, m, x.first) });
   if (debt) {
     if (num(b.payment)) supply.push({ label: 'Payment', at: (m, bal) => Math.min(num(b.payment), Math.max(0, -bal)) });
     if (rate) demand.push({ label: 'Interest', at: (m, bal) => (Math.max(0, -bal) * rate) / 12 });
