@@ -40,7 +40,8 @@ Below that, **Who pays what** lists every cost, including the mortgage, HOA, and
 
 - **＋ Pay from a budget sheet…** on a cost creates an allocation from that sheet to the property, tied to the cost.
 - **Paid from:** choose the account the payment comes out of (Checking, a credit card…).
-- **How much:** **The full cost** follows the cost if you change it later, including one-time costs in their month. **A set amount** pays part of it.
+- **How much:** **The full cost** follows the cost if you change it later, including one-time costs in their month. **A set amount** pays part of it. **The rest of the cost** pays whatever the other payers leave.
+- **Splitting a cost between accounts:** the picker lists every account (*Orlando · Checking*, *Orlando · Savings*…). Adding a second account to a cost asks how much it pays, and the first account switches to *the rest of the cost*, so the two always add up to the full cost.
 - **Status:** each cost shows *covered*, *short $X* (also flagged), or *not assigned*.
 - **Existing links:** allocations not yet tied to a cost show under *Not tied to a cost*, where you can choose what they pay for. You can also set **Pays for** in the link popover.
 

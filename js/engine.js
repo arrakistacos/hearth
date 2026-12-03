@@ -81,13 +81,22 @@ export function evaluate(nodesMap, edgesMap, opts) {
     const tacct = d.toAccount ? to?.data?.balances?.[d.toAccount] : null;
     // optional window: an allocation can start and/or stop on a month ('YYYY-MM'); outside it, it moves nothing
     // 'pays for' = this allocation covers one of a property's costs; with mode 'match' its amount follows that cost
-    const cost = d.for && to?.type === 'property' ? propertyCosts(to).find((c) => c.key === d.for) : null; const match = !!cost && d.mode === 'match';
+    const cost = d.for && to?.type === 'property' ? propertyCosts(to).find((c) => c.key === d.for) : null;
+    // 'match' = the full cost; 'remain' = what the other payers of that cost leave (split evenly between 'remain' payers)
+    const remain = !!cost && d.mode === 'remain'; const match = !!cost && (d.mode === 'match' || remain);
+    const once = cost?.period === 'once'; const costAmt = cost ? (once ? cost.amount : cost.monthly) : 0;
+    let share = costAmt;
+    if (remain) {
+      const peers = valid.filter((x) => x.to.n === e.to.n && x.data?.for === d.for);
+      const others = sum(peers.filter((x) => x.data?.mode !== 'remain'), (x) => (x.data?.mode === 'match' ? costAmt : once ? num(x.data?.amount) : toMonthly(x.data?.amount, x.data?.period || 'month')));
+      share = Math.max(0, costAmt - others) / Math.max(1, peers.filter((x) => x.data?.mode === 'remain').length);
+    }
     const start = d.start || (match ? cost.start || '' : ''), end = d.end || (match ? cost.end || '' : ''); const active = (!start || ctx0.month >= start) && (!end || ctx0.month <= end);
     // 'rest' = send whatever the source has left each month; the source works that out when it computes
     const rest = d.mode === 'rest'; const pre = rest ? flowsOut.get(e.from.n)?.find((f) => f.edgeId === e.id) : null;
-    const base = rest ? pre?.restMonthly ?? 0 : match ? (cost.period === 'once' ? 0 : cost.monthly) : toMonthly(d.amount, d.period || 'month');
-    return { edgeId: e.id, amount: rest || match ? (match && cost.period === 'once' ? cost.amount : base) : num(d.amount), period: rest ? 'month' : match ? (cost.period === 'once' ? 'once' : 'month') : d.period || 'month',
-      for: d.for || null, forName: cost?.name || null, forMissing: !!(d.for && !cost), match, monthly: active ? base : 0, baseMonthly: base, start, end, active, rest, share: d.share, restAt: pre?.restAt, label: d.label || '', from: src?.title, fromId: e.from.n, fromType: src?.type, to: to?.title, toId: e.to.n,
+    const base = rest ? pre?.restMonthly ?? 0 : match ? (once ? 0 : share) : toMonthly(d.amount, d.period || 'month');
+    return { edgeId: e.id, amount: rest || match ? (match && once ? share : base) : num(d.amount), period: rest ? 'month' : match ? (cost.period === 'once' ? 'once' : 'month') : d.period || 'month',
+      for: d.for || null, forName: cost?.name || null, forMissing: !!(d.for && !cost), match, remain, monthly: active ? base : 0, baseMonthly: base, start, end, active, rest, share: d.share, restAt: pre?.restAt, label: d.label || '', from: src?.title, fromId: e.from.n, fromType: src?.type, to: to?.title, toId: e.to.n,
       account: d.account || null, accountName: acct?.name || null, accountSide: acct?.side || null, accountMissing: !!(d.account && !acct),
       toAccount: d.toAccount || null, toAccountName: tacct?.name || null, toAccountMissing: !!(d.toAccount && !tacct) };
   };

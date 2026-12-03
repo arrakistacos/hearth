@@ -3,6 +3,7 @@ import { NODE_TYPES, TYPES, propertyCosts } from './model.js';
 import { DEL } from './store.js';
 import { esc, uid, num, sum, money, pct, rowsOf, nextOrder, deepGet, PERIODS, relTime, monthLabel } from './util.js';
 import { socketsOf } from './engine.js';
+import { toast } from './ui.js';
 
 const PAGE = 60;
 // account pickers for allocations: assets first, then debts
@@ -53,6 +54,7 @@ export class Inspector {
       const el = keep.ov ? this.el.querySelector(`[data-ov="${keep.ov}"][data-ok="${keep.ok}"]`) : keep.edge ? this.el.querySelector(`[data-edge="${keep.edge}"][data-ek="${keep.ek}"]`) : keep.path ? this.el.querySelector(`[data-path="${CSS.escape(keep.path)}"]`) : this.el.querySelector(`[data-search="${CSS.escape(keep.search)}"]`);
       if (el) { if (keep.path && el.value !== keep.val && el.type !== 'checkbox') el.value = keep.val; el.focus(); try { el.setSelectionRange(keep.s, keep.e ?? keep.s); } catch { } }
     }
+    if (this.focusEdgeAmount) { const el = this.el.querySelector(`[data-edge="${this.focusEdgeAmount}"][data-ek="amount"]`); if (el) { this.focusEdgeAmount = null; el.scrollIntoView({ block: 'nearest' }); el.focus(); el.select(); } }
   }
   multiHTML(sel) {
     const ns = sel.map((id) => this.store.node(id)).filter(Boolean);
@@ -182,7 +184,7 @@ export class Inspector {
         const e = this.store.edges.get(o.edgeId); const d = e?.data || {};
         html += `<div class="tr"><span class="alloc-to"><button class="linkbtn" data-goto="${o.toId}">${esc(o.to)}</button>${o.forName ? `<small class="muted">pays for ${esc(o.forName)}</small>` : o.forMissing ? '<small class="neg">pays for a deleted cost</small>' : ''}${this.store.node(o.toId)?.type === 'person' ? `<small class="muted">into ${esc(o.toAccountName || (() => { const t = this.store.node(o.toId); const m = mainAccount(t); return m ? `${t.data.balances[m]?.name} (main)` : 'main account'; })())}</small>` : ''}${chip(o.toId)}</span>
           ${n.type === 'person' ? `<select data-edge="${o.edgeId}" data-ek="account" class="${!o.account || o.accountMissing ? 'need' : ''}">${acctOpts(o.account)}</select>` : `<select data-edge="${o.edgeId}" data-ek="mode"><option value="">A set amount</option><option value="rest" ${d.mode === 'rest' ? 'selected' : ''}>Whatever is left</option></select>`}
-          ${d.mode === 'match' && o.match ? `<span class="muted sm" title="Follows the cost on ${esc(o.to)} — change it there">= the cost</span>` : d.mode === 'rest' ? `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="share" value="${d.share ?? ''}" placeholder="share %" title="Share of what is left (blank = split equally)">` : `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">`}
+          ${(d.mode === 'match' || d.mode === 'remain') && o.match ? `<span class="muted sm" title="Follows the cost on ${esc(o.to)} — change it there">${d.mode === 'remain' ? '= the rest of the cost' : '= the cost'}</span>` : d.mode === 'rest' ? `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="share" value="${d.share ?? ''}" placeholder="share %" title="Share of what is left (blank = split equally)">` : `<input type="number" step="any" class="num" data-edge="${o.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0">`}
           <select data-edge="${o.edgeId}" data-ek="period">${PERIODS.map(([k, l]) => `<option value="${k}" ${k === (d.period || 'month') ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <input type="month" data-edge="${o.edgeId}" data-ek="start" value="${esc(d.start || '')}"><input type="month" data-edge="${o.edgeId}" data-ek="end" value="${esc(d.end || '')}">
           <input data-edge="${o.edgeId}" data-ek="label" value="${esc(d.label || '')}" placeholder="e.g. A32">
@@ -237,15 +239,15 @@ export class Inspector {
       const payer = (f) => { const src = this.store.node(f.fromId); const e = this.store.edges.get(f.edgeId); const d = e?.data || {};
         return `<div class="pb-p"><button class="linkbtn" data-goto="${f.fromId}">${esc(f.from)}</button>
           ${src?.type === 'person' ? `<select data-edge="${f.edgeId}" data-ek="account" class="${!f.account || f.accountMissing ? 'need' : ''}" title="Paid from">${acctOptions(src, f.account)}</select>` : '<span></span>'}
-          <select data-edge="${f.edgeId}" data-ek="mode" title="How much"><option value="match" ${d.mode === 'match' ? 'selected' : ''}>The full cost</option><option value="" ${d.mode !== 'match' ? 'selected' : ''}>A set amount</option></select>
-          ${d.mode === 'match' ? `<span class="cmp">${money(f.period === 'once' ? f.amount : f.monthly)}${f.period === 'once' ? ' once' : '/mo'}</span>` : `<input type="number" step="any" class="num" data-edge="${f.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0" title="Per ${esc(d.period || 'month')}">`}
+          <select data-edge="${f.edgeId}" data-ek="mode" title="How much"><option value="match" ${d.mode === 'match' ? 'selected' : ''}>The full cost</option><option value="remain" ${d.mode === 'remain' ? 'selected' : ''}>The rest of the cost</option><option value="" ${d.mode !== 'match' && d.mode !== 'remain' ? 'selected' : ''}>A set amount</option></select>
+          ${d.mode === 'match' || d.mode === 'remain' ? `<span class="cmp">${money(f.period === 'once' ? f.amount : f.monthly)}${f.period === 'once' ? ' once' : '/mo'}</span>` : `<input type="number" step="any" class="num" data-edge="${f.edgeId}" data-ek="amount" value="${d.amount || ''}" placeholder="0" title="Per ${esc(d.period || 'month')}">`}
           <button class="rdel" data-deledge="${f.edgeId}" title="Stop this payment">×</button></div>`; };
       let html = `<div class="card-mini pb"><div class="cm-h">Who pays what · ${esc(monthLabel(this.app.month, true))}</div>`;
       for (const c of rows) {
         const st = !c.payers.length ? `<span class="chip">not assigned</span>` : c.gap > 0.5 ? `<span class="chip warn">short ${money(c.gap)}</span>` : `<span class="chip ok">covered</span>`;
         html += `<div class="pb-c"><div class="pb-h"><b>${esc(c.name)}</b><span class="muted sm">${c.period === 'once' ? `${money(c.amount)} once${c.start ? ` · ${esc(monthLabel(c.start))}` : ' · set Starts'}` : `${money(c.now)}/mo${!c.fixed && c.now !== c.monthly ? ` (${money(c.monthly)}/mo when running)` : ''}`}</span>${st}</div>
           ${c.payers.map(payer).join('')}
-          ${people.length ? `<select class="pb-add" data-payfor="${esc(c.key)}"><option value="">＋ Pay from a budget sheet…</option>${people.map((p) => `<option value="${p.id}">${esc(p.title)}${defaultAccount(p) ? ` · ${esc(p.data.balances[defaultAccount(p)]?.name || '')}` : ''}</option>`).join('')}</select>` : ''}</div>`;
+          ${people.length ? `<select class="pb-add" data-payfor="${esc(c.key)}"><option value="">＋ ${c.payers.length ? 'Add another account…' : 'Pay from a budget sheet…'}</option>${people.map((p) => { const accts = rowsOf(p.data?.balances).filter((b) => b.name); return accts.length ? `<optgroup label="${esc(p.title)}">${accts.map((b) => `<option value="${p.id}|${b.id}">${esc(p.title)} · ${esc(b.name)}${b.side === 'liability' ? ' (debt)' : ''}</option>`).join('')}</optgroup>` : `<option value="${p.id}|">${esc(p.title)}</option>`; }).join('')}</select>` : ''}</div>`;
       }
       if (loose.length) html += `<div class="pb-c"><div class="pb-h"><b>Not tied to a cost</b><span class="muted sm">${money(sum(loose, 'monthly'))}/mo</span></div>${loose.map((f) => `<div class="pb-p loose"><span>${esc(f.from)} · ${money(f.monthly)}/mo</span><select data-edge="${f.edgeId}" data-ek="for"><option value="">Pays for…</option>${rows.map((c) => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select></div>`).join('')}</div>`;
       return `${html}<div class="muted sm">Payments come out of the budget sheet as allocations, so don't also keep the same cost as a budget line there.</div></div>`;
@@ -284,12 +286,20 @@ export class Inspector {
       const e = this.store.edges.get(t.dataset.edge); if (!e) return; const k = t.dataset.ek;
       const v = k === 'amount' ? (t.value === '' ? 0 : num(t.value)) : t.value; const to = this.store.node(e.to.n)?.title;
       const acctName = k === 'account' ? this.store.node(e.from.n)?.data?.balances?.[v]?.name : '';
-      if (k === 'mode' && !v && e.data?.mode === 'match') { const c = propertyCosts(this.store.node(e.to.n)).find((x) => x.key === e.data.for); if (c) { this.store.patchEdge(e.id, { 'data.mode': '', 'data.amount': Math.round(c.amount * 100) / 100, 'data.period': c.period }, `${n?.title} → ${to}: pays a set amount`); return; } }
-      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' || k === 'toAccount' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'mode' ? (v === 'rest' ? 'sends whatever is left' : v === 'match' ? 'pays the full cost' : 'sends a set amount') : k === 'for' ? `pays for ${propertyCosts(this.store.node(e.to.n)).find((c) => c.key === v)?.name || 'nothing specific'}` : k === 'share' ? (v === '' ? 'equal share of what is left' : `${v}% of what is left`) : k === 'toAccount' ? `goes into ${this.store.node(e.to.n)?.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
+      if (k === 'mode' && !v && (e.data?.mode === 'match' || e.data?.mode === 'remain')) { const c = propertyCosts(this.store.node(e.to.n)).find((x) => x.key === e.data.for); const cur = (this.app.result?.flowsOut?.get(e.from.n) || []).find((f) => f.edgeId === e.id); if (c) { this.store.patchEdge(e.id, { 'data.mode': '', 'data.amount': Math.round((cur ? cur.amount : c.amount) * 100) / 100, 'data.period': c.period === 'once' ? 'once' : 'month', ...(c.period === 'once' ? { 'data.start': c.start || '' } : {}) }, `${n?.title} → ${to}: pays a set amount`); return; } }
+      this.store.patchEdge(e.id, { [`data.${k}`]: v || (k === 'account' || k === 'toAccount' ? null : v) }, `${n?.title} → ${to}: ${k === 'amount' ? money(v) : k === 'period' ? `per ${v}` : k === 'account' ? `paid from ${acctName || 'no account'}` : k === 'mode' ? (v === 'rest' ? 'sends whatever is left' : v === 'match' ? 'pays the full cost' : v === 'remain' ? 'pays the rest of the cost' : 'sends a set amount') : k === 'for' ? `pays for ${propertyCosts(this.store.node(e.to.n)).find((c) => c.key === v)?.name || 'nothing specific'}` : k === 'share' ? (v === '' ? 'equal share of what is left' : `${v}% of what is left`) : k === 'toAccount' ? `goes into ${this.store.node(e.to.n)?.data?.balances?.[v]?.name || 'main account'}` : k === 'start' ? (v ? `starts ${monthLabel(v)}` : 'starts now') : k === 'end' ? (v ? `ends ${monthLabel(v)}` : 'no end') : `label “${v}”`}`); return;
     }
     if (t.dataset.payfor !== undefined && n && t.value) {
-      const src = this.store.node(t.value); const c = propertyCosts(n).find((x) => x.key === t.dataset.payfor); if (!src || !c) return;
-      this.store.addEdge({ id: uid(), from: { n: src.id, s: 'allocate' }, to: { n: n.id, s: 'funding' }, data: { for: c.key, mode: 'match', amount: 0, period: 'month', label: '', account: defaultAccount(src) } }, `${src.title} pays ${n.title}'s ${c.name}`);
+      const [pid, acct] = t.value.split('|'); const src = this.store.node(pid); const c = propertyCosts(n).find((x) => x.key === t.dataset.payfor); if (!src || !c) return;
+      const account = acct || defaultAccount(src); const aName = src.data?.balances?.[account]?.name || '';
+      // first payer pays the full cost; another one pays a set amount (the current gap) and the existing full-cost payer becomes 'the rest'
+      const peers = [...this.store.edges.values()].filter((e) => e.to.n === n.id && e.data?.for === c.key);
+      const fl = (this.app.result?.results.get(n.id)?.summary?.costs || []).find((x) => x.key === c.key);
+      const ops = peers.filter((e) => e.data?.mode === 'match').map((e) => ({ t: 'patch', col: 'edges', id: e.id, fields: { 'data.mode': 'remain' } }));
+      const eid = uid(); const gap = Math.round((fl?.gap || 0) * 100) / 100;
+      const edge = { id: eid, from: { n: src.id, s: 'allocate' }, to: { n: n.id, s: 'funding' }, data: peers.length ? { for: c.key, mode: '', amount: gap, period: c.period === 'once' ? 'once' : 'month', start: c.period === 'once' ? c.start || '' : '', label: '', account } : { for: c.key, mode: 'match', amount: 0, period: 'month', label: '', account } };
+      this.store.batch([{ t: 'set', col: 'edges', id: eid, doc: edge }, ...ops], `${src.title}${aName ? ` (${aName})` : ''} pays ${peers.length ? 'part of ' : ''}${n.title}'s ${c.name}`);
+      if (peers.length) { this.focusEdgeAmount = eid; toast(`Type how much ${aName || src.title} pays — ${ops.length ? 'the other account covers the rest' : 'the cost shows what is still short'}`); }
       return;
     }
     if (t.dataset.alloc !== undefined && n) {
