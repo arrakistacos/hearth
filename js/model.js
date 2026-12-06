@@ -431,7 +431,7 @@ export const NODE_TYPES = {
     label: 'Property', cat: 'Assets', w: 250,
     desc: 'A home, rental or Airbnb: value, mortgage, carrying costs and rent. Flags when a rental runs negative or maintenance is overdue.',
     inputs: [{ k: 'income', label: 'Rent / payouts', t: 'ledger', multi: true }, { k: 'expenses', label: 'Expenses', t: 'ledger', multi: true }, { k: 'funding', label: 'Funding', t: 'flow', multi: true }],
-    outputs: [{ k: 'summary', label: 'Summary', t: 'summary' }, { k: 'balances', label: 'Balances', t: 'balances' }, { k: 'cashflow', label: 'Cash flow /mo', t: 'number' }, { k: 'equity', label: 'Equity', t: 'number' }],
+    outputs: [{ k: 'summary', label: 'Summary', t: 'summary' }, { k: 'balances', label: 'Balances', t: 'balances' }, { k: 'cashflow', label: 'Cash flow /mo', t: 'number' }, { k: 'equity', label: 'Equity', t: 'number' }, { k: 'rent', label: 'Rent /mo', t: 'number' }],
     defaults: () => ({ use: 'Primary', value: 0, mortgage: 0, rate: 0, payment: 0, taxYear: 0, insYear: 0, escrow: true, hoaYear: 0, rent: 0, vacancy: 0, costs: {}, details: {}, maintenance: {}, improvements: {}, notes: '' }),
     ui: [
       { f: 'use', label: 'Use', type: 'select', options: ['Primary', 'Long-term rental', 'Airbnb', 'Land', 'Other'] }, { f: 'value', label: 'Estimated value', type: 'money', history: true }, { f: 'mortgage', label: 'Mortgage balance', type: 'money', history: true },
@@ -440,7 +440,8 @@ export const NODE_TYPES = {
       { table: 'costs', label: 'Recurring costs', cols: [{ k: 'item', label: 'Cost', type: 'text', w: 1.8 }, { k: 'amount', label: 'Amount', type: 'money', w: 1 }, { k: 'period', label: 'Per', type: 'period', w: 1.1 },
         { k: 'start', label: 'Starts', type: 'month', w: 1.15, title: 'Blank = already running. One-time costs happen in this month' }, { k: 'end', label: 'Ends', type: 'month', w: 1.15, title: 'Blank = keeps going' }, { k: 'category', label: 'Category', type: 'text', w: 1.1 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.4 }] },
       { preview: 'paidby' },
-      { f: 'rent', label: 'Expected rent / mo', type: 'money', show: (d) => d.use !== 'Primary' }, { f: 'vacancy', label: 'Vacancy', type: 'percent', show: (d) => d.use !== 'Primary' },
+      { f: 'rent', label: 'Expected rent / mo', type: 'money', show: (d) => d.use !== 'Primary' },
+      { f: 'rentTo', label: 'Who collects the rent', title: 'Someone else (e.g. a property manager) keeps the rent out of this property’s cash flow — wire its Rent /mo output to them', type: 'select', options: ['This property', 'Someone else'], show: (d) => d.use !== 'Primary' && d.use !== 'Land' }, { f: 'vacancy', label: 'Vacancy', type: 'percent', show: (d) => d.use !== 'Primary' },
       { table: 'maintenance', label: 'Maintenance schedule', cols: [{ k: 'task', label: 'Task', type: 'text', w: 2 }, { k: 'every', label: 'How often', type: 'text', w: 1.3 }, { k: 'last', label: 'Last done', type: 'date', w: 1.2 }, { k: 'notes', label: 'Notes', type: 'text', w: 1.5 }] },
       { table: 'improvements', label: 'Capital improvements', collapsed: true, cols: [{ k: 'date', label: 'Date', type: 'date', w: 1.2 }, { k: 'item', label: 'Improvement', type: 'text', w: 2 }, { k: 'cost', label: 'Cost', type: 'money', w: 1 }, { k: 'notes', label: 'Notes', type: 'text', w: 2 }] },
       { table: 'details', label: 'Property details', collapsed: true, cols: [{ k: 'field', label: 'Field', type: 'text', w: 1.5 }, { k: 'value', label: 'Value', type: 'text', w: 1.5 }, { k: 'notes', label: 'Notes', type: 'text', w: 2 }] },
@@ -464,10 +465,14 @@ export const NODE_TYPES = {
       const costRows = costs.map((c) => { const now = c.fixed ? c.monthly : costAt(c, ctx.month); const payers = support.filter((f) => f.for === c.key); const paid = sum(payers, (f) => (f.period === 'once' ? (f.start === ctx.month ? f.amount : 0) : f.monthly)); return { ...c, now, paid, payers, gap: Math.max(0, now - paid) }; });
       if (support.some((f) => f.for)) for (const c of costRows) if (c.payers.length && c.gap > 0.5) flags.push(flag('amber', `${node.title}: ${c.name} is short ${money(c.gap)} this month (${money(c.paid)} of ${money(c.now)} covered)`, { key: `cov:${c.key}` }));
       for (const f of support.filter((x) => x.forMissing)) flags.push(flag('amber', `${node.title}: ${f.from}'s allocation pays for a cost that no longer exists`, { key: `covx:${f.edgeId}` }));
-      const cashflow = income - carrying - actualExp;
+      // cash flow = everything paying into the property (rent if it collects it, payouts, budget payments) − everything it costs
+      const rentCounts = managed.length > 0 || d.rentTo !== 'Someone else'; const rentIn = rentCounts ? income : 0;
+      const paidByBudgets = sum(support, (f) => (f.period === 'once' ? (f.start === ctx.month ? f.amount : 0) : f.monthly));
+      const costsTotal = carrying + actualExp; const moneyIn = rentIn + paidByBudgets;
+      const cashflow = moneyIn - costsTotal; const covered = cashflow >= -0.5;
       const noIncomeInfo = isRental && !num(d.rent) && actualIncome == null && !managed.length;
       if (noIncomeInfo) flags.push(flag('info', `${node.title}: add expected rent or wire in payouts to check cash flow`, { key: 'norent' }));
-      else if (isRental && cashflow < -0.5) flags.push(flag('red', `${node.title}: under water ${money(cashflow)}/mo`, { key: 'cashflow' }));
+      else if ((isRental || support.length) && !covered) flags.push(flag(rentIn ? 'red' : 'amber', rentIn ? `${node.title}: under water ${money(cashflow)}/mo` : `${node.title}: ${money(-cashflow)}/mo of its costs has no one paying`, { key: 'cashflow' }));
       if (value > 0 && equity < 0) flags.push(flag('red', `${node.title}: negative equity ${money(equity)}`, { key: 'equity' }));
       else if (ltv != null && ltv > 0.9) flags.push(flag('amber', `${node.title}: loan-to-value ${pct(ltv)}`, { key: 'ltv' }));
       if (!value && mortgage) flags.push(flag('info', `${node.title}: add an estimated value`, { key: 'novalue' }));
@@ -477,9 +482,13 @@ export const NODE_TYPES = {
       if (mortgage) balances.push({ name: `${node.title} mortgage`, type: 'Mortgage', side: 'liability', value: mortgage, owner: 'Joint', nodeId: node.id, rate: d.rate, payment: num(d.payment), history: d.history?.mortgage || {} });
       const st = statusOf(flags);
       return {
-        out: { summary: null, balances, cashflow, equity }, flags,
-        preview: [{ chip: d.use }, { l: 'Value', v: moneyShort(value) }, { l: 'Equity', v: moneyShort(equity), c: equity < 0 ? 'neg' : '' }, { l: isRental ? 'Cash flow' : 'Cost', v: `${moneyShort(isRental ? cashflow : -cashflow)}/mo`, c: isRental && cashflow < 0 ? 'neg' : '' }, ...(support.length ? [{ l: 'Paid by budgets', v: `${moneyShort(sum(support, 'monthly'))}/mo` }] : [])],
-        summary: { kind: `Property · ${d.use}`, status: noIncomeInfo && st === 'ok' ? 'idle' : st, statusText: noIncomeInfo ? 'Add expected rent to check cash flow' : isRental ? (cashflow >= 0 ? `+${money(cashflow)}/mo` : `Under water ${money(cashflow)}/mo`) : `Costs ${money(carrying + actualExp)}/mo`, progress: value ? Math.max(0, equity / value) : null, equity, value, mortgage, cashflow, costs: costRows, supported: sum(support, 'monthly'), carrying, balances, metrics: [{ label: 'Value', value, fmt: 'money' }, { label: 'Mortgage', value: mortgage, fmt: 'money' }, { label: 'Equity', value: equity, fmt: 'money' }, { label: isRental ? 'Cash flow/mo' : 'Cost/mo', value: isRental ? cashflow : carrying + actualExp, fmt: 'money' }] },
+        out: { summary: null, balances, cashflow, equity, rent: income }, flags,
+        preview: [{ chip: d.use }, { l: 'Value', v: moneyShort(value) }, { l: 'Equity', v: moneyShort(equity), c: equity < 0 ? 'neg' : '' },
+          ...(income ? [{ l: rentCounts ? (managed.length ? 'Payout' : 'Rent') : 'Rent (collected elsewhere)', v: `${moneyShort(income)}/mo`, c: rentCounts ? 'pos' : '' }] : []),
+          ...(support.length ? [{ l: 'Paid by budgets', v: `${moneyShort(paidByBudgets)}/mo`, c: 'pos' }] : []),
+          { l: 'Costs', v: `${moneyShort(costsTotal)}/mo` },
+          ...(rentIn || support.length ? [{ l: 'Cash flow', v: `${moneyShort(cashflow)}/mo${covered ? (Math.abs(cashflow) <= 0.5 ? ' ✓' : '') : ''}`, c: covered ? '' : 'neg' }] : [])],
+        summary: { kind: `Property · ${d.use}`, status: noIncomeInfo && st === 'ok' ? 'idle' : st, statusText: noIncomeInfo ? 'Add expected rent to check cash flow' : rentIn || support.length ? (Math.abs(cashflow) <= 0.5 ? 'All costs covered' : cashflow > 0 ? `+${money(cashflow)}/mo` : rentIn ? `Under water ${money(cashflow)}/mo` : `${money(-cashflow)}/mo not covered`) : `Costs ${money(costsTotal)}/mo`, progress: value ? Math.max(0, equity / value) : null, equity, value, mortgage, cashflow, costs: costRows, supported: paidByBudgets, carrying, rentIn, rentCounts, income, moneyIn, costsTotal, otherExpenses: actualExp, covered, balances, metrics: [{ label: 'Value', value, fmt: 'money' }, { label: 'Mortgage', value: mortgage, fmt: 'money' }, { label: 'Equity', value: equity, fmt: 'money' }, { label: isRental || support.length ? 'Cash flow/mo' : 'Cost/mo', value: isRental || support.length ? cashflow : costsTotal, fmt: 'money' }] },
       };
     },
   },

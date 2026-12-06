@@ -45,6 +45,8 @@ Below that, **Who pays what** lists every cost, including the mortgage, HOA, and
 - **Status:** each cost shows *covered*, *short $X* (also flagged), or *not assigned*.
 - **Existing links:** allocations not yet tied to a cost show under *Not tied to a cost*, where you can choose what they pay for. You can also set **Pays for** in the link popover.
 
+**Cash flow** adds up everything paying into the property (rent or payouts, plus budget payments) minus everything it costs. The bottom of *Who pays what* shows that sum and whether all costs are covered. If a property manager collects the rent, set **Who collects the rent → Someone else**. The rent then stays out of the cash flow, which reads $0 ✓ when budgets pay every cost. Wire the property's **Rent /mo** output to the manager node instead of Cash flow.
+
 On the budget sheet, the payment is an ordinary allocation (*pays for Lawn care*), so it comes out of free cash and out of the chosen account on the timeline. Remove any matching budget line there so it isn't counted twice.
 
 ## Custom node — build your own

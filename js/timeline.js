@@ -49,7 +49,7 @@ const ADAPT = {
     const hoa = d.hoaYear !== undefined ? num(d.hoaYear) / 12 : num(d.hoa);
     const act = (map, m) => m <= x.today && map.has(m);
     const supply = [];
-    if (rent || inc.size) supply.push({ label: 'Rent (after vacancy)', labelAt: (m) => (act(inc, m) ? 'Rent / payouts (actual)' : 'Rent (after vacancy)'), at: (m) => (act(inc, m) ? inc.get(m) : m < x.today ? 0 : rent) });
+    if ((rent || inc.size) && d.rentTo !== 'Someone else') supply.push({ label: 'Rent (after vacancy)', labelAt: (m) => (act(inc, m) ? 'Rent / payouts (actual)' : 'Rent (after vacancy)'), at: (m) => (act(inc, m) ? inc.get(m) : m < x.today ? 0 : rent) });
     const managed = (r.inputs?.funding || []).flat().some((f) => f?.fromType === 'custom');
     if (managed) supply.length = 0; // its rent arrives through the Custom node (e.g. a property manager's payout)
     supply.push(...flowsIn(r.inputs?.funding, x));

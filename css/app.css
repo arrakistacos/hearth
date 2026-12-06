@@ -589,3 +589,5 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 @media (max-width: 760px) { .pb-p:not(.loose) { grid-template-columns: 1fr 1fr 18px; } }
 
 .alloc-to select.into { display: block; margin-top: 2px; font-size: 11px; padding: 1px 3px; max-width: 100%; color: var(--text2); }
+
+.pb-tot .pl { display: flex; justify-content: space-between; gap: 8px; } .pb-tot .pl.tot { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 2px; } .pb-tot .chip { margin-left: 6px; }

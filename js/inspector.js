@@ -250,6 +250,10 @@ export class Inspector {
           ${people.length ? `<select class="pb-add" data-payfor="${esc(c.key)}"><option value="">＋ ${c.payers.length ? 'Add another account…' : 'Pay from a budget sheet…'}</option>${people.map((p) => { const accts = rowsOf(p.data?.balances).filter((b) => b.name); return accts.length ? `<optgroup label="${esc(p.title)}">${accts.map((b) => `<option value="${p.id}|${b.id}">${esc(p.title)} · ${esc(b.name)}${b.side === 'liability' ? ' (debt)' : ''}</option>`).join('')}</optgroup>` : `<option value="${p.id}|">${esc(p.title)}</option>`; }).join('')}</select>` : ''}</div>`;
       }
       if (loose.length) html += `<div class="pb-c"><div class="pb-h"><b>Not tied to a cost</b><span class="muted sm">${money(sum(loose, 'monthly'))}/mo</span></div>${loose.map((f) => `<div class="pb-p loose"><span>${esc(f.from)} · ${money(f.monthly)}/mo</span><select data-edge="${f.edgeId}" data-ek="for"><option value="">Pays for…</option>${rows.map((c) => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select></div>`).join('')}</div>`;
+      const sum$ = (l, v, c = '') => `<div class="pl sm${c}"><span>${l}</span><b>${v}</b></div>`;
+      html += `<div class="pb-c pb-tot">${S.income ? sum$(S.rentCounts ? 'Rent / payouts' : '<span class="muted">Rent — collected by someone else, not counted</span>', S.rentCounts ? `+ ${money(S.income)}` : `<span class="muted">${money(S.income)}</span>`) : ''}
+        ${sum$('Paid by budgets', `+ ${money(S.supported || 0)}`)}${sum$('Costs', `− ${money(S.carrying || 0)}`)}${S.otherExpenses ? sum$('Other expenses (recent average)', `− ${money(S.otherExpenses)}`) : ''}
+        ${sum$(`<b>Cash flow</b> ${Math.abs(S.cashflow) <= 0.5 ? '<span class="chip ok">all costs covered</span>' : S.cashflow > 0 ? '<span class="chip ok">covered, money left over</span>' : `<span class="chip warn">${money(-S.cashflow)}/mo not covered</span>`}`, `${money(S.cashflow)}/mo`, ' tot')}</div>`;
       return `${html}<div class="muted sm">Payments come out of the budget sheet as allocations, so don't also keep the same cost as a budget line there.</div></div>`;
     }
     if (kind === 'custom') {
