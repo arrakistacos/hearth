@@ -209,16 +209,19 @@ export class GraphEditor {
     const i = this.rows(n).findIndex((r) => r.side === side && r.k === k);
     return { x: side === 'out' ? p.x + n.w : p.x, y: p.y + HEAD + TOP + Math.max(0, i) * ROW + ROW / 2 };
   }
-  path(a, b) {
+  // off: parallel links between the same two sockets bow apart so each keeps its own label
+  path(a, b, off = 0) {
     const st = this.s.linkStyle || 'curve';
+    if (off && st === 'curve') { const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5); const o = off * 1.6; return `M${a.x},${a.y} C${a.x + dx},${a.y + o} ${b.x - dx},${b.y + o} ${b.x},${b.y}`; }
     if (st === 'straight') return `M${a.x},${a.y} L${b.x},${b.y}`;
     if (st === 'step') { const mx = a.x + Math.max(20, (b.x - a.x) / 2); return `M${a.x},${a.y} H${mx} V${b.y} H${b.x}`; }
     const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
     return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
   }
-  mid(a, b) {
+  mid(a, b, off = 0) {
     const st = this.s.linkStyle || 'curve';
-    if (st !== 'curve') return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (st !== 'curve') return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + off };
+    if (off) { const m = this.mid(a, b); return { x: m.x, y: m.y + off * 1.2 }; }
     const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5); const t = 0.5, u = 0.5;
     const p1 = { x: a.x + dx, y: a.y }, p2 = { x: b.x - dx, y: b.y };
     return { x: u ** 3 * a.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * b.x, y: u ** 3 * a.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * b.y };
@@ -324,6 +327,8 @@ export class GraphEditor {
     const nodes = this.store.nodes; const res = this.app.result; const sel = this.app.selection;
     const mode = this.s.linkMode || 'all';
     let out = ''; const bundled = new Map(); const labels = []; const foldIn = new Map();
+    const par = new Map(); for (const e of this.store.edges.values()) { const k = `${e.from.n}.${e.from.s}>${e.to.n}.${e.to.s}`; (par.get(k) || par.set(k, []).get(k)).push(e.id); }
+    const offOf = (e) => { const g = par.get(`${e.from.n}.${e.from.s}>${e.to.n}.${e.to.s}`); return g.length < 2 ? 0 : (g.indexOf(e.id) - (g.length - 1) / 2) * 26; };
     for (const e of this.store.edges.values()) {
       const a = nodes.get(e.from.n), b = nodes.get(e.to.n); if (!a || !b) continue;
       const fa = this.frameOf(a), fb = this.frameOf(b);
@@ -343,9 +348,9 @@ export class GraphEditor {
         const gk = `${Math.round(p2.x)},${Math.round(p2.y)}`; const g = foldIn.get(gk) || { p2, color, es: [] }; g.es.push({ e, a, t }); foldIn.set(gk, g);
         continue;
       }
-      const d = this.path(p1, p2);
+      const off = offOf(e); const d = this.path(p1, p2, off);
       out += `<g class="${cls}" data-edge="${e.id}"><path class="hit" d="${d}"/><path d="${d}" stroke="${invalid ? '#e04848' : color}"/></g>`;
-      if (t === 'flow') { const m = this.mid(p1, p2); labels.push(`<div class="flabel${isSel ? ' sel' : ''}" data-edge="${e.id}" style="transform:translate(${m.x}px,${m.y}px)">${esc(this.flowText(e))}</div>`); }
+      if (t === 'flow') { const m = this.mid(p1, p2, off); labels.push(`<div class="flabel${isSel ? ' sel' : ''}" data-edge="${e.id}" style="transform:translate(${m.x}px,${m.y}px)">${esc(this.flowText(e))}</div>`); }
     }
     for (const { p2, color, es } of foldIn.values()) {
       const L = 34; const pos = `transform:translate(${p2.x - L - 2}px,${p2.y}px);--sc:${color}`;
@@ -685,8 +690,10 @@ export class GraphEditor {
     if (!canConnect(ft, ts.t)) { toast(`Can't connect ${TYPES[ft]?.label} → ${TYPES[ts.t]?.label}`, 'err'); this.renderWires(); return; }
     const ops = [];
     if (!ts.multi) for (const x of this.store.edges.values()) if (x.to.n === to.n && x.to.s === to.s) ops.push({ t: 'del', col: 'edges', id: x.id });
-    if ([...this.store.edges.values()].some((x) => x.from.n === from.n && x.from.s === from.s && x.to.n === to.n && x.to.s === to.s)) { this.renderWires(); return; }
+    const twin = [...this.store.edges.values()].filter((x) => x.from.n === from.n && x.from.s === from.s && x.to.n === to.n && x.to.s === to.s && x.id !== d.old?.id);
+    if (twin.length && ft !== 'flow') { this.renderWires(); return; }
     const edge = { id: uid(), from, to, data: ft === 'flow' ? { ...(d.old?.data || { amount: 0, period: 'month', account: A.type === 'person' ? defaultAccount(A) : null }) } : undefined };
+    if (twin.length && !d.old) toast(`Another link ${A.title} → ${B.title} — give it its own amount${B.type === 'person' ? ' and Into account' : ''}`);
     if (!edge.data) delete edge.data;
     ops.push({ t: 'set', col: 'edges', id: edge.id, doc: edge });
     this.store.batch(ops, `linked ${A.title} → ${B.title}`, B.id);
