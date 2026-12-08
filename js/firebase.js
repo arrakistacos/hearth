@@ -57,14 +57,14 @@ export class FirebaseBackend {
 
   async start({ onDoc, onPresence, onReady }) {
     const { onSnapshot, query, orderBy, limit } = F.fsMod;
-    let ready = 0; const need = COLS.length;
+    let ready = 0; const need = COLS.length; let done; const loaded = new Promise((r) => { done = r; });
     this.unsubs = COLS.map((c) => {
       const q = c === 'activity' ? query(this.col(c), orderBy('ts', 'desc'), limit(300)) : this.col(c);
       let first = true;
       return onSnapshot(q, { includeMetadataChanges: false }, (snap) => {
         for (const ch of snap.docChanges()) onDoc(c, ch.doc.id, ch.type === 'removed' ? null : { ...ch.doc.data(), id: ch.doc.id });
-        if (first) { first = false; if (++ready === need) { this.empty = snap.size === 0 && c === 'nodes'; onReady(); } }
-      }, (e) => { console.error('snapshot', c, e); this.err = e; this._status(); });
+        if (first) { first = false; if (++ready === need) { this.empty = snap.size === 0 && c === 'nodes'; onReady(); done(); } }
+      }, (e) => { console.error('snapshot', c, e); this.err = e; this._status(); done(); });
     });
     this.unsubs.push(onSnapshot(this.col('presence'), (snap) => {
       for (const ch of snap.docChanges()) {
@@ -77,6 +77,7 @@ export class FirebaseBackend {
     window.addEventListener('beforeunload', () => { try { F.fsMod.deleteDoc(this.ref('presence', this.user.uid)); } catch { } });
     this._presence = throttle((p) => F.fsMod.setDoc(this.ref('presence', this.user.uid), p).catch(() => { }), 2000);
     setInterval(() => this._lastP && this._presence({ ...this._lastP, ts: Date.now() }), 60e3);
+    await Promise.race([loaded, new Promise((r) => setTimeout(r, 12000))]); // offline with an empty cache: carry on after a while
   }
   async isEmpty() { const s = await F.fsMod.getDocs(F.fsMod.query(this.col('nodes'), F.fsMod.limit(1))); return s.empty; }
 
@@ -107,3 +108,28 @@ export class FirebaseBackend {
   async getBlob(col, id) { const s = await F.fsMod.getDoc(this.ref(col, id)); return s.exists() ? s.data() : null; }
   delBlob(col, id) { this.write([{ t: 'del', col, id }]); return Promise.resolve(); }
 }
+
+// ------------------------------------------------------------------ sessions
+// Each session is its own space (/spaces/{id}/…). The list of sessions lives in /spaces/_index/meta/sessions.
+const IDX = () => F.fsMod.doc(F.fs, 'spaces', '_index', 'meta', 'sessions');
+export async function listSessions() { const s = await F.fsMod.getDoc(IDX()); return s.exists() ? s.data().list || {} : null; }
+export async function putSession(id, meta) { await F.fsMod.setDoc(IDX(), { list: { [id]: meta } }, { merge: true }); }
+export async function patchSession(id, fields) { await F.fsMod.setDoc(IDX(), { list: { [id]: fields } }, { merge: true }); }
+export async function dropSession(id) { await F.fsMod.updateDoc(IDX(), { [`list.${id}`]: F.fsMod.deleteField() }); }
+// copy every document of a space into another, in batches small enough for Firestore (≤400 writes, ≤8 MB)
+async function eachBatch(space, cols, fn, onProgress) {
+  const { getDocs, collection, writeBatch } = F.fsMod; let n = 0;
+  for (const c of cols) {
+    const snap = await getDocs(collection(F.fs, 'spaces', space, c));
+    let b = writeBatch(F.fs), ops = 0, bytes = 0;
+    for (const d of snap.docs) {
+      const sz = JSON.stringify(d.data()).length;
+      if (ops && (ops >= 400 || bytes + sz > 8e6)) { await b.commit(); b = writeBatch(F.fs); ops = 0; bytes = 0; }
+      fn(b, c, d); ops++; bytes += sz; n++; onProgress?.(n, c);
+    }
+    if (ops) await b.commit();
+  }
+  return n;
+}
+export const copySpace = (from, to, cols, onProgress) => eachBatch(from, cols, (b, c, d) => b.set(F.fsMod.doc(F.fs, 'spaces', to, c, d.id), d.data()), onProgress);
+export const wipeSpace = (id, cols, onProgress) => eachBatch(id, cols, (b, c, d) => b.delete(d.ref), onProgress);

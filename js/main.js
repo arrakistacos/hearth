@@ -3,6 +3,8 @@ import { CONFIG } from '../config.js';
 import { store, LocalBackend, DEL } from './store.js';
 import { evaluate } from './engine.js';
 import { Timeline } from './timeline.js';
+import { registry, sessionManager, localKey } from './sessions.js';
+const DEFAULT_SPACE = CONFIG.spaceId || 'household';
 import { NODE_TYPES } from './model.js';
 import { GraphEditor, makeNode } from './graph.js';
 import { Inspector } from './inspector.js';
@@ -14,7 +16,7 @@ import { initTips } from './charts.js';
 import { buildDemo } from './demo.js';
 import { buildFromWorkbook, fetchFeed, rowsFromFile } from './importer.js';
 import { $, $$, h, showMenu, closeMenu, closePop, modal, toast, confirmBox } from './ui.js';
-import { uid, esc, todayISO, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce } from './util.js';
+import { uid, esc, todayISO, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce, throttle } from './util.js';
 
 const app = {
   store, settings: {}, selection: new Set(), selectedEdge: null, result: null, month: thisMonth(), view: 'graph', dashId: null,
@@ -60,9 +62,7 @@ async function boot() {
       const name = String(u.displayName || email).split(/[\s@]/)[0] || cu.name;
       cu.name = name;
       const user = { uid: u.uid, name, color: cu.color, email, hash };
-      const backend = new fb.FirebaseBackend(CONFIG.spaceId, user);
-      backend.onStatus(renderSync);
-      await start(user, backend);
+      await pickSession(user, (id) => { const b = new fb.FirebaseBackend(id, user); b.onStatus(renderSync); return b; });
     });
   } else showLogin();
 }
@@ -80,14 +80,35 @@ function showLogin(keepErr) {
   } else {
     body.innerHTML = `<p class="muted sm">Local mode — data stays in this browser. Open a second tab as the other person to see live sync. Add a Firebase config in <code>config.js</code> to share across devices.</p>
       ${app.users.map((u, i) => `<button class="btn block who" data-i="${i}"><i class="av" style="--pc:${u.color}">${esc(u.name[0])}</i>Continue as ${esc(u.name)}</button>`).join('')}`;
-    $$('.who', body).forEach((b) => { b.onclick = () => { const u = app.users[+b.dataset.i]; sessionStorage.setItem('hearth:localUser', b.dataset.i); start({ uid: `local-${u.name}`, name: u.name, color: u.color, email: u.email }, new LocalBackend()); }; });
+    $$('.who', body).forEach((b) => { b.onclick = () => { const u = app.users[+b.dataset.i]; sessionStorage.setItem('hearth:localUser', b.dataset.i); pickSession({ uid: `local-${u.name}`, name: u.name, color: u.color, email: u.email }, (id) => new LocalBackend(localKey(id, DEFAULT_SPACE))); }; });
     const last = sessionStorage.getItem('hearth:localUser'); if (last != null && app.users[+last]) $$('.who', body)[+last].click();
   }
 }
 
+// ------------------------------------------------------------------ sessions
+// After signing in: open the session asked for by a switch, or the last one if this device skips the list; otherwise show the list.
+async function pickSession(user, makeBackend) {
+  $('#login').classList.add('hidden');
+  app.reg = registry({ fb: app.fb, defaultId: DEFAULT_SPACE });
+  const forced = sessionStorage.getItem('hearth:openSession'); sessionStorage.removeItem('hearth:openSession');
+  const last = localStorage.getItem('hearth:session');
+  let list = null; try { list = await app.reg.list(); } catch (e) { console.warn('sessions', e); }
+  const open = (id, l) => { $('#sessions').classList.add('hidden'); app.space = id; app.sessionName = l?.[id]?.name || 'Our household'; localStorage.setItem('hearth:session', id); start(user, makeBackend(id)); };
+  if (!list) { toast("Couldn't load the session list — opening your main session"); return open(DEFAULT_SPACE, null); }
+  if (forced && list[forced]) return open(forced, list);
+  if (localStorage.getItem('hearth:skipSessions') && last && list[last]) return open(last, list);
+  sessionManager({ el: $('#sessions'), reg: app.reg, user, onOpen: (id, l) => open(id, l) });
+}
+function openSessions() {
+  sessionManager({ el: $('#sessions'), reg: app.reg, user: app.user, current: app.space, inApp: true,
+    onOpen: (id) => { if (id === app.space) { $('#sessions').classList.add('hidden'); return; } sessionStorage.setItem('hearth:openSession', id); location.reload(); } });
+}
+// keep the list's node count and "last opened" fresh
+const noteSession = throttle(() => { if (!app.reg || !app.space) return; const n = [...store.nodes.values()].filter((x) => NODE_TYPES[x.type]).length; if (n !== app._sessN) { app._sessN = n; app.reg.patch(app.space, { nodes: n }).catch(() => { }); } }, 30e3);
+
 // ------------------------------------------------------------------ start
 async function start(user, backend) {
-  app.user = user; app.backend = backend;
+  app.user = user; app.backend = backend; app.space ||= DEFAULT_SPACE; app.defaultSpace = DEFAULT_SPACE;
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   buildShell();
   store.on(onStore);
@@ -99,8 +120,11 @@ async function start(user, backend) {
   setInterval(receiptChores, 3 * 36e5); // the day can change while the app stays open
   renderSync();
   const empty = ![...store.nodes.values()].some((n) => NODE_TYPES[n.type]);
+  app._sessN = [...store.nodes.values()].filter((x) => NODE_TYPES[x.type]).length;
+  app.reg?.patch(app.space, { opened: Date.now(), openedBy: user.name, nodes: app._sessN }).catch(() => { });
+  store.on(() => noteSession());
   if (empty) onboarding();
-  else { app.graph.render(); requestAnimationFrame(() => { if (!localStorage.getItem('hearth:view')) app.graph.fit(); }); autoFeeds(); }
+  else { app.graph.render(); requestAnimationFrame(() => { if (!localStorage.getItem(app.graph.viewKey)) app.graph.fit(); }); autoFeeds(); }
   setView(app.settings.view || (innerWidth < 760 ? 'dash' : 'graph'));
 }
 
@@ -122,6 +146,7 @@ function buildShell() {
   $('#undo').onclick = () => store.undo(); $('#redo').onclick = () => store.redo();
   $('#theme').onclick = () => { app.settings.theme = app.settings.theme === 'dark' ? 'light' : 'dark'; app.saveSettings(); applyTheme(); refresh(); };
   $('#menuBtn').onclick = (e) => workspaceMenu(e);
+  $('#sessBtn').textContent = app.sessionName || 'Our household'; $('#sessBtn').title = 'Sessions: switch, copy, rename or delete'; $('#sessBtn').onclick = () => openSessions();
   $('#me').onclick = (e) => userMenu(e);
   $('#sideToggle').onclick = () => toggleSide();
   // drag the panel's left edge to resize; width is remembered per device
@@ -327,6 +352,7 @@ function workspaceMenu(e) {
   const r = e.currentTarget.getBoundingClientRect(); const sel = [...app.selection].map((id) => store.node(id)).filter(Boolean);
   const log = sel.find((n) => n.type === 'ledger');
   showMenu(r.left, r.bottom + 4, [
+    { label: 'Sessions — switch, copy, rename, delete…', action: openSessions }, { sep: true },
     { header: 'Bring data in' },
     { label: 'Import Excel workbook (Overall Outlook)…', action: importWorkbook },
     { label: log ? `Import CSV / XLSX rows into “${log.title}”…` : 'Import CSV / XLSX rows (select an Expense Log first)', disabled: !log, action: () => importRows(log) },
@@ -403,7 +429,7 @@ function settingsModal() {
 }
 function onboarding() {
   app.graph.render();
-  modal(`Welcome to ${CONFIG.appName}`, `<p>Your household finances as a node graph: budget sheets, expense logs, goals, trips, properties and businesses wired together, with a dashboard that flags anything over budget or off track.</p><p>How do you want to start?</p>`, {
+  modal(`“${app.sessionName || 'New session'}” is empty`, `<p>Your household finances as a node graph: budget sheets, expense logs, goals, trips, properties and businesses wired together, with a dashboard that flags anything over budget or off track.</p><p>How do you want to start this session? (To start from an existing one instead, use <b>Sessions → Copy</b>.)</p>`, {
     actions: [{ label: 'Blank graph' }, { label: 'Load demo household', action: () => loadDemo() }, { label: 'Import my Excel workbook…', primary: true, action: () => importWorkbook() }],
   });
 }

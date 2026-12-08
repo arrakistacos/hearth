@@ -22,7 +22,8 @@ export function makeNode(type, x, y, extra = {}) {
 export class GraphEditor {
   constructor(app, root) {
     this.app = app; this.root = root; this.store = app.store;
-    this.view = JSON.parse(localStorage.getItem('hearth:view') || 'null') || { x: 80, y: 60, z: 0.85 };
+    this.viewKey = app.space && app.space !== (app.defaultSpace || 'household') ? `hearth:view:${app.space}` : 'hearth:view'; // pan/zoom remembered per session
+    this.view = JSON.parse(localStorage.getItem(this.viewKey) || 'null') || { x: 80, y: 60, z: 0.85 };
     this.els = new Map(); this.frameEls = new Map(); this.sig = new Map();
     root.innerHTML = `
       <div class="world"><div class="frames"></div><svg class="wires" width="1" height="1"></svg><div class="nodes"></div></div>
@@ -52,7 +53,7 @@ export class GraphEditor {
     this.world.style.transform = `translate(${x}px,${y}px) scale(${z})`;
     this.root.style.setProperty('--gx', `${x}px`); this.root.style.setProperty('--gy', `${y}px`); this.root.style.setProperty('--gs', `${24 * z}px`);
     this.root.classList.toggle('far', z < 0.28);
-    clearTimeout(this._vt); this._vt = setTimeout(() => localStorage.setItem('hearth:view', JSON.stringify(this.view)), 300);
+    clearTimeout(this._vt); this._vt = setTimeout(() => localStorage.setItem(this.viewKey, JSON.stringify(this.view)), 300);
     this.drawMini();
   }
   toWorld(cx, cy) { const r = this.root.getBoundingClientRect(); return { x: (cx - r.left - this.view.x) / this.view.z, y: (cy - r.top - this.view.y) / this.view.z }; }

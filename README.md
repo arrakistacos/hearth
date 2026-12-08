@@ -49,6 +49,18 @@ Below that, **Who pays what** lists every cost, including the mortgage, HOA, and
 
 On the budget sheet, the payment is an ordinary allocation (*pays for Lawn care*), so it comes out of free cash and out of the chosen account on the timeline. Remove any matching budget line there so it isn't counted twice.
 
+## Sessions
+
+After you sign in, **Sessions** lists your graphs. Each one has its own nodes, links, dashboard, notes, history and receipt photos, and you both see the same list.
+
+- **Open** a session, or **Copy** one to experiment without touching the original. The copy includes everything, receipt photos too.
+- **Rename** or **Delete** a session. Delete removes it for both of you and can't be undone. You can't delete the session you're in or your only session.
+- **＋ New session** starts an empty one and then offers *Blank graph*, *Load demo household* or *Import my Excel workbook*.
+- **Switching:** the session name in the top bar (also *Workspace → Sessions…*) opens the list from inside the app.
+- **Skipping the list:** tick *Open my last session straight away on this device* to skip the list at sign-in.
+
+Your existing data is the first session, *Our household*. Sessions are stored as separate spaces (`/spaces/{id}`) under the same Firestore rule, with the list in `/spaces/_index`, so the rules don't need changing. Pan and zoom are remembered per session on each device.
+
 ## Custom node — build your own
 
 **Add → Custom** gives a blank money node you shape yourself. **Property manager**, **Side income** and **Reimbursements** are the same node with lines already filled in, and everything in them can be changed.
