@@ -8,7 +8,7 @@ export function h(html) { const t = document.createElement('template'); t.innerH
 let menuEl = null;
 export function closeMenu() { menuEl?.remove(); menuEl = null; document.removeEventListener('pointerdown', outside, true); }
 function outside(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
-// items: [{label, hint, action, danger, disabled}] | {sep:true} | {header}
+// items: [{label, hint, action, danger, disabled}] | {sep:true} | {header} | {el} (any element, e.g. a live panel)
 export function showMenu(x, y, items) {
   closeMenu();
   menuEl = h('<div class="menu"></div>');
@@ -16,13 +16,14 @@ export function showMenu(x, y, items) {
     if (!it) continue;
     if (it.sep) { menuEl.append(h('<div class="menu-sep"></div>')); continue; }
     if (it.header) { menuEl.append(h(`<div class="menu-h">${esc(it.header)}</div>`)); continue; }
+    if (it.el) { menuEl.append(it.el); continue; }
     const b = h(`<button class="menu-i${it.danger ? ' danger' : ''}" ${it.disabled ? 'disabled' : ''}><span>${esc(it.label)}</span>${it.hint ? `<kbd>${esc(it.hint)}</kbd>` : ''}</button>`);
     b.onclick = () => { closeMenu(); it.action?.(); };
     menuEl.append(b);
   }
   document.body.append(menuEl);
   const r = menuEl.getBoundingClientRect();
-  menuEl.style.left = `${Math.min(x, innerWidth - r.width - 6)}px`; menuEl.style.top = `${Math.min(y, innerHeight - r.height - 6)}px`;
+  menuEl.style.left = `${Math.max(6, Math.min(x, innerWidth - r.width - 6))}px`; menuEl.style.top = `${Math.max(6, Math.min(y, innerHeight - r.height - 6))}px`;
   setTimeout(() => document.addEventListener('pointerdown', outside, true));
   return menuEl;
 }

@@ -12,6 +12,7 @@ import { Dashboard } from './dashboard.js';
 import { Notes, Activity } from './notes.js';
 import { ReceiptsView } from './receiptsView.js';
 import { AssistantView } from './assistant.js';
+import { fmtBytes } from './artifacts.js';
 import { returnAlerts } from './receipts.js';
 import { initTips } from './charts.js';
 import { buildDemo } from './demo.js';
@@ -47,6 +48,8 @@ applyTheme();
 // ------------------------------------------------------------------ login
 async function boot() {
   initTips();
+  // keep a copy of the app on this device, so Hearth still opens when the internet is down
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register(new URL('../sw.js', import.meta.url)).catch((e) => console.warn('offline copy', e));
   document.title = CONFIG.appName;
   $$('.brand-name').forEach((x) => { x.textContent = CONFIG.appName; });
   if (CONFIG.firebase) {
@@ -127,6 +130,11 @@ async function start(user, backend) {
   if (empty) onboarding();
   else { app.graph.render(); requestAnimationFrame(() => { if (!localStorage.getItem(app.graph.viewKey)) app.graph.fit(); }); autoFeeds(); }
   setView(app.settings.view || (innerWidth < 760 ? 'dash' : 'graph'));
+  // the home PC: the avatar's dot, and the warning about artifacts that will be deleted within a week
+  if (app.fb && app.ai.url) {
+    pcCheck(); setInterval(pcCheck, 60_000);
+    setTimeout(() => app.ai.art.warnExpiring(), 3000);
+  }
 }
 
 function buildShell() {
@@ -374,10 +382,54 @@ function workspaceMenu(e) {
     { label: 'Setup guide (logins & sync)', action: setupGuide },
   ]);
 }
+// ------------------------------------------------------------------ the home PC, from the avatar
+// Memory, graphics memory and disk of the AI PC, plus where artifacts are kept. A dot on the avatar turns
+// amber or red when one of them runs high, so it shows without opening anything.
+const GB = (b) => (b / 1073741824).toFixed(b >= 107374182400 ? 0 : 1);
+function pcBar(label, used, total, text) {
+  const p = total ? Math.min(100, (used / total) * 100) : 0; const cls = p >= 90 ? 'bad' : p >= 75 ? 'warn' : '';
+  return `<div class="pc-r"><div class="pc-l"><span>${label}</span><span class="muted">${text}</span></div><div class="pc-bar ${cls}" role="meter" aria-label="${label}" aria-valuenow="${Math.round(p)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${p.toFixed(1)}%"></i></div></div>`;
+}
+function pcHTML(s) {
+  const a = s.artifacts || {}; const d = a.drive || {}; const q = d.quota || null;
+  const qUsed = q && +(q.usage ?? q.used ?? q.Usage ?? q.storageQuota?.usage), qLim = q && +(q.limit ?? q.Limit ?? q.storageQuota?.limit);
+  const drive = { ok: 'copying to Google Drive', signin: 'Drive not signed in on the PC', error: 'Drive unreachable; kept on the PC', off: 'kept on the PC only' }[d.state] || 'checking Drive';
+  return [
+    s.ram && pcBar('Memory (RAM)', s.ram.usedBytes, s.ram.totalBytes, `${GB(s.ram.usedBytes)} of ${GB(s.ram.totalBytes)} GB`),
+    s.vram ? pcBar('Graphics memory (VRAM)', s.vram.usedMB, s.vram.totalMB, `${(s.vram.usedMB / 1024).toFixed(1)} of ${(s.vram.totalMB / 1024).toFixed(0)} GB`) : '<div class="pc-r muted sm">Graphics memory: reading…</div>',
+    s.disk && pcBar(`Storage (${esc(s.disk.path.replace(/\\$/, ''))})`, s.disk.totalBytes - s.disk.freeBytes, s.disk.totalBytes, `${GB(s.disk.freeBytes)} GB free of ${GB(s.disk.totalBytes)} GB`),
+    qLim > 0 ? pcBar('Google Drive', qUsed, qLim, `${GB(qLim - qUsed)} GB free of ${GB(qLim)} GB`) : '',
+    `<div class="pc-a muted sm">Artifacts: ${a.count ?? 0} yours (${a.kept ?? 0} kept) · ${fmtBytes(a.localBytes || 0)} on the PC · ${drive}${a.unsynced ? ` · ${a.unsynced} waiting` : ''}</div>`,
+  ].filter(Boolean).join('');
+}
+function paintPcDot(s) {
+  const r = [s.ram && s.ram.usedBytes / s.ram.totalBytes, s.vram && s.vram.usedMB / s.vram.totalMB, s.disk && 1 - s.disk.freeBytes / s.disk.totalBytes].filter((x) => x != null);
+  const worst = Math.max(0, ...r);
+  $('#me').dataset.pc = worst >= 0.9 ? 'bad' : worst >= 0.75 ? 'warn' : 'ok';
+  $('#me').title = `${app.user.name}${app.user.email ? ` · ${app.user.email}` : ''} · home PC: memory ${Math.round((r[0] || 0) * 100)}%, graphics ${Math.round((r[1] || 0) * 100)}%, storage ${Math.round((r[2] || 0) * 100)}%`;
+}
+async function pcCheck() {
+  if (!app.ai?.url || !app.fb || document.hidden) return null;
+  try { const s = await app.ai.api('/api/system'); paintPcDot(s); return s; } catch { delete $('#me').dataset.pc; return null; }
+}
+function pcPanel() {
+  const el = h('<div class="pc"><div class="pc-h"><b>Home PC</b><button class="linkbtn" data-pc-open>AI ›</button></div><div class="pc-b"><p class="muted sm">Checking…</p></div></div>');
+  el.querySelector('[data-pc-open]').onclick = () => { closeMenu(); setView('ai'); };
+  if (!app.ai?.url) { el.querySelector('.pc-b').innerHTML = '<p class="muted sm">Connect the AI server (AI ▸ ⚙) to see the home PC here.</p>'; return el; }
+  let seen = false;
+  const fill = async () => {
+    if (seen && !el.isConnected) return clearInterval(t);
+    try { const s = await app.ai.api('/api/system'); seen = true; paintPcDot(s); el.querySelector('.pc-b').innerHTML = pcHTML(s); } catch (er) { seen = true; el.querySelector('.pc-b').innerHTML = `<p class="muted sm">${esc(er.message)}</p>`; }
+  };
+  const t = setInterval(fill, 4000); fill();
+  return el;
+}
+
 function userMenu(e) {
   const r = e.currentTarget.getBoundingClientRect();
-  showMenu(r.right - 220, r.bottom + 4, [
+  showMenu(r.right - 280, r.bottom + 4, [
     { header: `${app.user.name}${app.user.email ? ` · ${app.user.email}` : ''}` },
+    ...(app.fb ? [{ el: pcPanel() }, { sep: true }] : []),
     ...(app.fb ? [{ label: app.fb.googleToken() ? 'Google Sheets connected ✓' : 'Connect Google Sheets (read-only)', action: () => app.fb.reconnectGoogle().then(() => { toast('Google Sheets connected', 'ok'); autoFeeds(); }).catch((er) => toast(er.message, 'err')) }] : []),
     { label: app.settings.theme === 'dark' ? 'Light theme' : 'Dark theme', action: () => $('#theme').click() },
     { label: 'Sign out', action: () => { if (app.fb) app.fb.signOut().then(() => location.reload()); else { sessionStorage.removeItem('hearth:localUser'); location.reload(); } } },

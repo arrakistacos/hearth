@@ -1,12 +1,15 @@
 // AI view: chat with Claude and the models on the home PC; make pictures, short videos and speech.
 // Everything goes through the Hearth AI gateway on that PC (reached privately over Tailscale), which
-// checks the same Google sign-in Hearth uses. Chats are kept in this browser only, never in Firestore.
+// checks the same Google sign-in Hearth uses. Chats are kept in this browser only, never in Firestore;
+// what they make (and anything saved from them) is kept as artifacts on the home PC and in Google Drive.
 import { esc, uid } from './util.js';
-import { modal, h, toast, confirmBox } from './ui.js';
+import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
+import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 
-const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal' };
-const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
+const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal', key: 'hearth:aiKey' };
+const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
+const SOURCE_OF = { image: 'pictures', video: 'video', speech: 'voice' };
 const MAX_CHATS = 60;
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
@@ -63,7 +66,7 @@ export function md(src) {
   return String(src || '').split('```').map((part, i) => {
     if (i % 2 === 0) return blocks(part);
     const nl = part.indexOf('\n'); const lang = nl > 0 ? part.slice(0, nl).trim() : ''; const code = nl >= 0 ? part.slice(nl + 1) : part;
-    return `<pre class="md-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${esc(code.replace(/\n$/, ''))}</code></pre>`;
+    return `<pre class="md-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><span class="md-cb"><button class="linkbtn" data-act="code-copy">Copy</button><button class="linkbtn" data-act="code-save" title="Keep this code as an artifact">Save</button></span><code>${esc(code.replace(/\n$/, ''))}</code></pre>`;
   }).join('');
 }
 
@@ -79,12 +82,21 @@ export class AssistantView {
     this.mission = new MissionControl(this);
     this.gallery = []; this.jobs = new Map();
     this.imgSrc = null; this.vidSrc = null; this.voiceClip = null;
+    this.chatPane = 'conv';
+    this.art = new ArtifactStore(this);
+    this.art.on(() => this.paintArtifacts());
     el.addEventListener('click', (e) => this.click(e));
+    // pasting (Ctrl+V) while an artifacts list is open saves what was copied
+    document.addEventListener('paste', (e) => {
+      if (!this.visible || e.target.closest?.('input, textarea, [contenteditable]')) return;
+      const meta = this.pasteTarget(); if (meta) this.art.onPaste(e, meta);
+    });
     el.addEventListener('keydown', (e) => this.key(e));
     el.addEventListener('input', (e) => { if (e.target.matches('.ai-comp textarea')) this.grow(e.target); });
     el.addEventListener('change', (e) => {
       if (e.target.matches('[data-model]')) { put(K.model, e.target.value); this.paintModelNote(); }
       if (e.target.matches('[data-term]')) put(K.term, e.target.checked ? '1' : '0');
+      if (e.target.matches('[data-files-project]')) { this.art.filter.project = e.target.value; this.paintFiles(); }
     });
     // remember which command cards are open, so redraws while a reply streams don't fold them
     this.openTools = new Set();
@@ -94,12 +106,28 @@ export class AssistantView {
 
   // ------------------------------------------------------------ gateway
   get url() { return (get(K.url) || this.app.getShared?.().aiGateway || '').trim().replace(/\/+$/, ''); }
-  async api(path, { method = 'GET', body, signal, raw = false } = {}) {
+  // A fresh Google token when there is internet; otherwise this device's key from the home PC (valid 30
+  // days, renewed whenever a Google token works), so AI keeps working on the home Wi-Fi without internet.
+  async auth() {
+    if (!this.app.fb) throw new Error('AI needs a Google sign-in (local mode has none).');
+    let token = null;
+    try { token = await Promise.race([this.app.fb.idToken(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]); } catch { /* offline */ }
+    let key = null; try { key = JSON.parse(get(K.key) || 'null'); } catch { /* none */ }
+    if (token) {
+      if ((!key || key.exp - Date.now() < 20 * 86_400_000) && !this._keying && this.url) {
+        this._keying = fetch(`${this.url}/api/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+          .then((r) => (r.ok ? r.json() : null)).then((j) => { if (j?.key) put(K.key, JSON.stringify(j)); }).catch(() => {}).finally(() => { this._keying = null; });
+      }
+      return token;
+    }
+    if (key?.key && key.exp > Date.now()) return key.key;
+    throw new Error('AI needs a Google sign-in, and this device has no saved key yet. Connect to the internet once.');
+  }
+  async api(path, { method = 'GET', body, signal, raw = false, headers: extra = {} } = {}) {
     if (!this.url) throw new Error('Set the AI server address first (⚙).');
-    const token = await this.app.fb?.idToken?.();
-    if (!token) throw new Error('AI needs a Google sign-in (local mode has none).');
-    const headers = { Authorization: `Bearer ${token}` };
-    if (body !== undefined && !(body instanceof FormData)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
+    const token = await this.auth();
+    const headers = { Authorization: `Bearer ${token}`, ...extra };
+    if (body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
     let r;
     try { r = await fetch(this.url + path, { method, headers, body, signal }); } catch (e) {
       if (e.name === 'AbortError') throw e;
@@ -133,7 +161,10 @@ export class AssistantView {
     }
     if (!this.url) { this.renderTab(); return; }
     if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
-    this.loadModels().then(() => { if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels(); });
+    this.loadModels().then(() => {
+      if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
+      if (this.conn === 'ok') this.art.warnExpiring();
+    });
   }
   hide() { this.visible = false; this.mission.stop(); }
   setTab(t) { if (this.tab === 'mission' && t !== 'mission') this.mission.stop(); this.tab = t; put(K.tab, t); this.renderTab(); if (t === 'models') this.loadModels().then(() => this.paintModels()); }
@@ -157,6 +188,7 @@ export class AssistantView {
     this.el.querySelector('.ai-wrap')?.classList.toggle('ai-full', this.tab === 'mission');
     if (this.tab === 'mission') this.mission.render(body);
     else if (this.tab === 'chat') this.renderChat();
+    else if (this.tab === 'files') this.renderFiles();
     else if (this.tab === 'image') this.renderImage();
     else if (this.tab === 'video') this.renderVideo();
     else if (this.tab === 'speech') this.renderSpeech();
@@ -183,7 +215,19 @@ export class AssistantView {
     const t = e.target.closest('[data-ai-tab],[data-act]'); if (!t || !this.el.contains(t)) return;
     if (t.dataset.aiTab) return this.setTab(t.dataset.aiTab);
     const a = t.dataset.act, id = t.dataset.id;
+    if (a.startsWith('art-')) { e.stopPropagation(); return this.art.act(a, id, t); }
     const acts = {
+      'chat-more': () => { e.stopPropagation(); this.chatMenu(id, t); },
+      'chat-pane': () => { this.chatPane = id; this.paintPane(); },
+      'files-scope': () => { this.art.filter.scope = id; this.paintArtifacts(); },
+      'files-status': () => { this.art.filter.status = id; this.paintArtifacts(); },
+      'files-paste': () => this.art.pasteFromClipboard(this.pasteTarget() || {}),
+      'files-upload': () => this.art.uploadPicked(this.pasteTarget() || {}),
+      'files-project': () => this.art.addProject(),
+      'files-reload': () => { this.art.load().catch((er) => toast(er.message, 'err')); this.api('/api/artifacts/sync', { method: 'POST' }).catch(() => {}); },
+      'save-reply': () => this.saveReply(+t.dataset.i),
+      'code-copy': () => { const c = t.closest('pre')?.querySelector('code')?.textContent || ''; copyText(c).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
+      'code-save': () => this.saveCode(t.closest('pre')),
       setup: () => this.setup(),
       new: () => { this.chatId = null; this.renderChat(); this.el.querySelector('.ai-comp textarea')?.focus(); },
       open: () => { this.chatId = id; this.renderChat(); },
@@ -192,7 +236,7 @@ export class AssistantView {
       stop: () => this.busy?.ctl.abort(),
       attach: () => this.addAttachment(),
       'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
-      copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) navigator.clipboard.writeText(m.content).then(() => toast('Copied', 'ok')); },
+      copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) copyText(m.content).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
       retry: () => this.retry(),
       'gen-image': () => this.genImage(),
       'pick-img': async () => { const f = await pickFile('image/*'); if (f) { this.imgSrc = f; this.renderImage(true); } },
@@ -231,17 +275,110 @@ export class AssistantView {
     const keepDraft = body.querySelector('.ai-comp textarea')?.value || '';
     body.innerHTML = `<div class="ai-chat">
       <aside class="ai-list"><button class="btn primary block" data-act="new">＋ New chat</button><div class="ai-chats"></div>
-        <p class="muted sm">Chats are saved on this device only.</p></aside>
+        <p class="muted sm">Chats are saved on this device only; what they make is kept as artifacts on the home PC and in Google Drive.</p></aside>
       <section class="ai-conv">
-        <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button><select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><span class="ai-mnote muted sm"></span></div>
+        <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button>
+          <div class="seg ai-cseg"><button data-act="chat-pane" data-id="conv">Chat</button><button data-act="chat-pane" data-id="files">Artifacts<span class="ai-acount"></span></button></div>
+          <select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><span class="ai-mnote muted sm"></span></div>
         <div class="ai-msgs"></div>
+        <div class="ai-cfiles"></div>
         <div class="ai-comp"><div class="ai-att"></div>
-          <div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (models that can see)">＋</button>
+          <div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (models that can see)" aria-label="Add a picture">＋</button>
           <textarea rows="1" placeholder="Ask anything…"></textarea>
           <button class="btn primary" data-act="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
       </section></div>`;
     const ta = body.querySelector('textarea'); ta.value = keepDraft; this.grow(ta);
-    this.fillModelSelect(); this.paintList(); this.paintMsgs(); this.paintAttach(); this.paintBusy();
+    this.fillModelSelect(); this.paintList(); this.paintMsgs(); this.paintAttach(); this.paintBusy(); this.paintPane();
+    if (!this.art.loaded) this.art.load().catch(() => {});
+  }
+  // the open chat shows either its conversation or its artifacts
+  paintPane() {
+    const conv = this.el.querySelector('.ai-conv'); if (!conv) return;
+    const files = this.chatPane === 'files' && !!this.chat();
+    conv.classList.toggle('show-files', files);
+    conv.querySelectorAll('[data-act=chat-pane]').forEach((b) => b.classList.toggle('on', b.dataset.id === (files ? 'files' : 'conv')));
+    const c = this.chat(); const n = c ? this.art.forChat(c.id).length : 0;
+    const cnt = conv.querySelector('.ai-acount'); if (cnt) cnt.textContent = n ? ` ${n}` : '';
+    conv.querySelector('.ai-cseg')?.classList.toggle('hidden', !c);
+    if (files) {
+      conv.querySelector('.ai-cfiles').innerHTML = `<div class="art-tools"><button class="btn sm" data-act="files-paste">Paste</button><button class="btn sm" data-act="files-upload">Upload…</button>
+        <span class="muted sm">Project: <button class="linkbtn" data-act="chat-more" data-id="${c.id}">${esc(this.art.projectName(c.projectId))}</button></span></div>
+        ${this.art.grid(this.art.forChat(c.id), { empty: 'Nothing saved from this chat yet. Pictures it makes land here; you can also save replies and code, paste, or upload files.' })}${this.art.rules()}`;
+    }
+  }
+  // where Paste / Upload / Ctrl+V put things: the open chat, or the Artifacts tab's project filter
+  pasteTarget() {
+    if (this.tab === 'chat' && this.chatPane === 'files' && this.chat()) { const c = this.chat(); return { chatId: c.id, chatTitle: c.title, projectId: c.projectId || '' }; }
+    if (this.tab === 'files') { const p = this.art.filter.project; return { projectId: p !== '*' ? p : '' }; }
+    return null;
+  }
+  chatMenu(id, el) {
+    const c = this.chats.find((x) => x.id === id); if (!c) return;
+    const r = el.getBoundingClientRect();
+    const move = (p) => {
+      c.projectId = p; this.save(); this.paintList(); this.paintPane();
+      const ids = this.art.forChat(c.id).map((a) => a.id);
+      this.art.change(ids, { projectId: p }).catch((e) => toast(e.message, 'err'));
+      toast(`Moved to ${this.art.projectName(p)}`, 'ok');
+    };
+    showMenu(r.right - 220, r.bottom + 4, [
+      { header: c.title || 'New chat' },
+      { label: 'Move to project…', action: () => this.art.pickProject(r.right - 220, r.bottom + 4, c.projectId || '', move) },
+      { label: 'Artifacts', action: () => { this.chatId = id; this.chatPane = 'files'; this.renderChat(); } },
+      { sep: true },
+      { label: 'Delete chat', danger: true, action: async () => { if (await confirmBox('Delete this chat from this device? Its artifacts stay in Artifacts until they expire.', 'Delete', true)) { this.chats = this.chats.filter((x) => x.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } } },
+    ]);
+  }
+  // keep every artifacts list on screen current
+  paintArtifacts() {
+    if (!this.visible) return;
+    if (this.tab === 'chat') { this.paintPane(); this.paintList(); if (this.chat()) this.paintMsgs(true); }
+    if (this.tab === 'files') this.paintFiles();
+    if (['image', 'video', 'speech'].includes(this.tab)) this.paintGallery();
+  }
+  saveReply(i) {
+    const c = this.chat(); const m = c?.messages[i]; if (!m?.content) return;
+    this.art.saveText(`${slug(c.title) || 'reply'}-reply.md`, m.content, { chatId: c.id, chatTitle: c.title, projectId: c.projectId || '', source: 'reply', note: this.model(m.model)?.name || m.model })
+      .then(() => toast('Saved to this chat\'s artifacts', 'ok'), (e) => toast(e.message, 'err'));
+  }
+  saveCode(pre) {
+    const code = pre?.querySelector('code')?.textContent || ''; if (!code) return;
+    const c = this.tab === 'chat' ? this.chat() : null;
+    const name = `${slug(c?.title, 30) || 'snippet'}-${Date.now().toString(36).slice(-4)}.${extFor(pre.dataset.lang)}`;
+    this.art.saveText(name, code, { chatId: c?.id || '', chatTitle: c?.title || '', projectId: c?.projectId || '', source: 'code' })
+      .then(() => toast('Code saved as an artifact', 'ok'), (e) => toast(e.message, 'err'));
+  }
+
+  // ------------------------------------------------------------ artifacts tab
+  renderFiles() {
+    const body = this.el.querySelector('.ai-body');
+    body.innerHTML = `<div class="ai-files"><div class="art-bar">
+        <div class="seg"><button data-act="files-scope" data-id="mine">Mine</button><button data-act="files-scope" data-id="household">Household</button></div>
+        <select data-files-project aria-label="Project"></select>
+        <div class="seg art-st"><button data-act="files-status" data-id="all">All</button><button data-act="files-status" data-id="soon">Expiring</button><button data-act="files-status" data-id="kept">Kept</button><button data-act="files-status" data-id="marked">Deleting</button></div>
+        <span class="art-sp"></span>
+        <button class="btn sm" data-act="files-paste">Paste</button><button class="btn sm" data-act="files-upload">Upload…</button><button class="btn sm" data-act="files-project">New project…</button><button class="icon-btn" data-act="files-reload" title="Refresh" aria-label="Refresh">↻</button>
+      </div><div class="art-list"><p class="muted sm">Loading…</p></div></div>`;
+    this.paintFiles();
+    this.art.load().catch((e) => { const l = this.el.querySelector('.art-list'); if (l) l.innerHTML = `<div class="err">${esc(e.message)}</div>`; });
+  }
+  paintFiles() {
+    const box = this.el.querySelector('.art-list'); if (!box) return;
+    const f = this.art.filter;
+    this.el.querySelectorAll('[data-act=files-scope]').forEach((b) => b.classList.toggle('on', b.dataset.id === f.scope));
+    this.el.querySelectorAll('[data-act=files-status]').forEach((b) => b.classList.toggle('on', b.dataset.id === f.status));
+    const sel = this.el.querySelector('[data-files-project]');
+    if (sel) {
+      sel.innerHTML = `<option value="*">All projects</option><option value="">Unsorted</option>${[...this.art.projects].sort((a, b) => a.name.localeCompare(b.name)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}`;
+      sel.value = [...sel.options].some((o) => o.value === f.project) ? f.project : '*';
+    }
+    if (!this.art.loaded) return;
+    let xs = this.art.items.filter((a) => f.scope === 'household' || a.mine);
+    if (f.project !== '*') xs = xs.filter((a) => (a.projectId || '') === f.project);
+    if (f.status === 'soon') xs = xs.filter((a) => !a.keep && !a.deleteMarked && a.expiresAt && a.expiresAt - Date.now() <= 7 * 86_400_000);
+    else if (f.status === 'kept') xs = xs.filter((a) => a.keep);
+    else if (f.status === 'marked') xs = xs.filter((a) => a.deleteMarked);
+    box.innerHTML = this.art.rules() + this.art.grid(xs, { group: f.project === '*', empty: f.status === 'all' ? 'No artifacts yet. Pictures, videos and voice clips you make, replies and code you save, and anything you paste or upload land here.' : 'Nothing matches.' });
   }
   fillModelSelect() {
     const sel = this.el.querySelector('[data-model]'); if (!sel) return;
@@ -267,8 +404,16 @@ export class AssistantView {
   }
   paintList() {
     const box = this.el.querySelector('.ai-chats'); if (!box) return;
-    box.innerHTML = this.chats.map((c) => `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
-      <span>${esc(c.title || 'New chat')}</span><button class="icon-btn" data-act="del-chat" data-id="${c.id}" title="Delete">✕</button></div>`).join('') || '<p class="muted sm">No chats yet.</p>';
+    const row = (c) => `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
+      <span>${esc(c.title || 'New chat')}</span><button class="icon-btn" data-act="chat-more" data-id="${c.id}" title="Project, artifacts, delete" aria-label="Chat options">⋯</button></div>`;
+    if (!this.chats.length) { box.innerHTML = '<p class="muted sm">No chats yet.</p>'; return; }
+    // chats in a project are grouped under it; the rest follow
+    const known = new Set(this.art.projects.map((p) => p.id));
+    const groups = new Map();
+    for (const c of this.chats) { const k = c.projectId && (known.has(c.projectId) || !this.art.loaded) ? c.projectId : ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
+    const keys = [...groups.keys()].filter(Boolean).sort((a, b) => this.art.projectName(a).localeCompare(this.art.projectName(b)));
+    box.innerHTML = keys.map((k) => `<div class="ai-pg"><div class="ai-pgh">▸ ${esc(this.art.projectName(k))}</div>${groups.get(k).map(row).join('')}</div>`).join('')
+      + (groups.has('') ? `${keys.length ? '<div class="ai-pgh">No project</div>' : ''}${groups.get('').map(row).join('')}` : '');
   }
   msgHTML(m, i) {
     if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
@@ -280,7 +425,7 @@ export class AssistantView {
       ${m.parts?.length ? m.parts.map((p) => (p.t === 'tool' ? this.toolHTML(p, live) : `<div class="ai-md">${md(p.text)}</div>`)).join('') + (live && (m.status || m.parts[m.parts.length - 1].t === 'text' && !m.parts[m.parts.length - 1].text) ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : '')
         : `<div class="ai-md">${md(m.content)}${live && !m.content ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : ''}${live && m.content && m.status ? `<span class="ai-status">${esc(m.status)}<i class="ai-dots"></i></span>` : ''}</div>`}
       ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}${m.stopped ? '<div class="muted sm">Stopped.</div>' : ''}
-      ${live ? '' : `<div class="ai-acts"><button class="linkbtn" data-act="copy" data-i="${i}">Copy</button>${i === this.chat().messages.length - 1 ? '<button class="linkbtn" data-act="retry">Retry</button>' : ''}</div>`}</div>`;
+      ${live ? '' : `<div class="ai-acts"><button class="linkbtn" data-act="copy" data-i="${i}">Copy</button>${m.content && !m.error ? `<button class="linkbtn" data-act="save-reply" data-i="${i}" title="Keep this answer as an artifact of the chat">Save</button>` : ''}${i === this.chat().messages.length - 1 ? '<button class="linkbtn" data-act="retry">Retry</button>' : ''}</div>`}</div>`;
   }
   toolHTML(p, live) {
     const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘' }[p.state] || '•';
@@ -293,7 +438,11 @@ export class AssistantView {
       <div class="ai-row">${p.answering ? '<span class="muted sm">Sending…</span>' : `<button class="btn primary sm" data-act="allow" data-id="${esc(p.id)}">Allow</button><button class="btn sm" data-act="deny" data-id="${esc(p.id)}">Don't allow</button>`}</div></div>` : '';
     const open = p.state === 'running' || this.openTools.has(p.id);
     const body = [p.input && String(p.input).includes('\n') ? p.input : '', p.state !== 'waiting' && p.detail ? p.detail : '', p.output || ''].filter(Boolean).join('\n\n');
-    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm">${esc(st)}</span></div>${ask}${p.image ? `<img class="ai-tool-img" src="${esc(p.image)}" alt="">` : ''}${p.path && !p.image ? `<div class="muted sm ai-tool-path">Saved to ${esc(p.path)}</div>` : ''}
+    // a picture the chat made: kept as an artifact, so it still shows after the page reloads
+    const art = p.artifactId ? this.art.get(p.artifactId) : null;
+    const img = p.image || (art?.kind === 'image' ? this.art.full(art) : '');
+    const pic = img ? (art ? `<button class="ai-tool-imgb" data-act="art-open" data-id="${art.id}" aria-label="Open the picture"><img class="ai-tool-img" src="${esc(img)}" alt=""></button>` : `<img class="ai-tool-img" src="${esc(img)}" alt="">`) : '';
+    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm">${esc(st)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
       ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
   }
   async answerTool(id, allow) {
@@ -301,11 +450,12 @@ export class AssistantView {
     p.answering = true; this.paintLast();
     try { await this.api('/api/approve', { method: 'POST', body: { id, allow } }); } catch (e) { toast(e.message, 'err'); p.answering = false; this.paintLast(); }
   }
-  paintMsgs() {
+  paintMsgs(keepScroll) {
     const box = this.el.querySelector('.ai-msgs'); if (!box) return;
-    const c = this.chat();
+    if (keepScroll && (this.busy || !box.querySelector('.ai-tool'))) return; // only redrawn for pictures kept as artifacts
+    const c = this.chat(); const top = box.scrollTop;
     box.innerHTML = c ? c.messages.map((m, i) => this.msgHTML(m, i)).join('') : `<div class="ai-hello"><div class="big">✦</div><p>Ask Claude or the private models on the home PC. Pick one above; you can switch any time.</p></div>`;
-    box.scrollTop = box.scrollHeight;
+    box.scrollTop = keepScroll ? top : box.scrollHeight;
   }
   // Redraw the streaming reply at most ~15 times a second. A timer, not requestAnimationFrame:
   // rAF stops in background tabs and hidden panes, which left the reply stuck on "Working".
@@ -366,7 +516,8 @@ export class AssistantView {
       content: m.images?.length ? [...m.images.map((u) => ({ type: 'image_url', image_url: { url: u } })), { type: 'text', text: m.content }] : m.parts?.length ? this.withSteps(m) : m.content,
     }));
     try {
-      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...(extra?.body?.delegate ? { delegate: true } : {}) }, signal: ctl.signal, raw: true });
+      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...(extra?.body?.delegate ? { delegate: true } : {}),
+        chat: { id: chat.id, title: chat.title, projectId: chat.projectId || '' } }, signal: ctl.signal, raw: true });
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
       for (;;) {
@@ -397,6 +548,10 @@ export class AssistantView {
       if (ev.type === 'tool_output') p.output = (p.output + ev.text).slice(-40000);
       else { const { type, ...rest } = ev; Object.assign(p, rest); if (ev.state !== 'waiting') p.answering = false; }
     }
+    else if (ev.type === 'artifact') {
+      this.art.upsert(ev.artifact);
+      const p = reply.parts?.find((x) => x.t === 'tool' && x.id === ev.toolId); if (p) p.artifactId = ev.artifact.id;
+    }
     else if (ev.type === 'reasoning') reply.reasoning += ev.text;
     else if (ev.type === 'status') reply.status = ev.text;
     else if (ev.type === 'error') reply.error = ev.message;
@@ -409,8 +564,9 @@ export class AssistantView {
   mediaShell(kind, form) {
     const body = this.el.querySelector('.ai-body');
     body.innerHTML = `<div class="ai-media"><div class="ai-form" data-kind="${kind}">${form}</div>
-      <div class="ai-gal-h"><b>Made this visit</b><span class="muted sm">Save what you want to keep. These clear when the page reloads.</span></div><div class="ai-gallery"></div></div>`;
+      <div class="ai-gal-h"><b>Your recent ${kind === 'image' ? 'pictures' : kind === 'video' ? 'videos' : 'voice clips'}</b><span class="muted sm">Saved as artifacts on the home PC and in Google Drive. Tap Keep on the ones you want; the rest are deleted after 14 days.</span></div><div class="ai-gallery"></div></div>`;
     this.paintGallery();
+    if (!this.art.loaded) this.art.load().catch(() => {});
   }
   keepForm(fn) { // re-render a form without losing what was typed
     const vals = {}; this.el.querySelectorAll('.ai-form [data-f]').forEach((x) => { vals[x.dataset.f] = x.value; });
@@ -452,12 +608,13 @@ export class AssistantView {
   paintGallery() {
     const box = this.el.querySelector('.ai-gallery'); if (!box) return;
     const kind = this.el.querySelector('.ai-form')?.dataset.kind;
-    const items = this.gallery.filter((g) => g.kind === kind);
+    const items = this.gallery.filter((g) => g.kind === kind); // only results the PC couldn't keep as artifacts
     const pending = [...this.jobs.values()].filter((j) => j.kind === kind);
-    box.innerHTML = [...pending.map((j) => `<div class="ai-card pending"><div class="ai-ph"><span class="ai-status">${esc(j.status)}<i class="ai-dots"></i></span><span class="muted sm" data-elapsed="${j.t0}"></span></div><p>${esc(j.prompt)}</p></div>`),
+    const kept = this.art.items.filter((a) => a.mine && a.source === SOURCE_OF[kind]).slice(0, 30);
+    const html = [...pending.map((j) => `<div class="ai-card pending"><div class="ai-ph"><span class="ai-status">${esc(j.status)}<i class="ai-dots"></i></span><span class="muted sm" data-elapsed="${j.t0}"></span></div><p>${esc(j.prompt)}</p></div>`),
       ...items.map((g) => `<div class="ai-card">${g.kind === 'image' ? `<a href="${g.url}" target="_blank" rel="noopener"><img src="${g.url}" alt="${esc(g.prompt)}"></a>` : g.kind === 'video' ? `<video src="${g.url}" controls playsinline loop></video>` : `<audio src="${g.url}" controls></audio>`}
-        <p>${esc(g.prompt)}</p><div class="ai-acts"><a class="linkbtn" href="${g.url}" download="${esc(g.name)}">Save</a><button class="linkbtn" data-act="drop-media" data-id="${g.id}">Remove</button><span class="muted sm">${esc(g.note || '')}</span></div></div>`)].join('')
-      || '<p class="muted sm">Nothing yet.</p>';
+        <p>${esc(g.prompt)}</p><div class="ai-acts"><a class="linkbtn" href="${g.url}" download="${esc(g.name)}">Save</a><button class="linkbtn" data-act="drop-media" data-id="${g.id}">Remove</button><span class="muted sm">Not kept on the PC · ${esc(g.note || '')}</span></div></div>`)].join('');
+    box.innerHTML = (html ? `<div class="ai-gallery-p">${html}</div>` : '') + (kept.length ? this.art.grid(kept) : html ? '' : '<p class="muted sm">Nothing yet.</p>');
   }
   tick() {
     if (this._tick) return;
@@ -472,7 +629,8 @@ export class AssistantView {
     try {
       const out = await work(setStatus);
       const secs = Math.round((Date.now() - j.t0) / 1000);
-      this.gallery.unshift({ id, kind, prompt, ...out, note: fmtSecs(secs) });
+      if (out.artifacts?.length) { this.art.upsert(...out.artifacts); toast(`Done in ${fmtSecs(secs)}; saved as an artifact`, 'ok'); }
+      else this.gallery.unshift({ id, kind, prompt, ...out, note: fmtSecs(secs) });
     } catch (e) { toast(e.message, 'err'); }
     this.jobs.delete(id); this.paintGallery();
   }
@@ -488,6 +646,7 @@ export class AssistantView {
         j = await this.api('/api/images/edit', { method: 'POST', body: fd });
       } else j = await this.api('/api/images', { method: 'POST', body: { model: v.model, prompt: v.prompt, size: v.size } });
       if (!j.images?.[0]) throw new Error('The model returned no picture');
+      if (j.artifacts?.length) return { artifacts: j.artifacts };
       return { url: URL.createObjectURL(b64ToBlob(j.images[0], 'image/png')), name: `hearth-${this.stamp()}.png` };
     });
   }
@@ -506,6 +665,7 @@ export class AssistantView {
         const label = { queued: 'Queued', pending: 'Queued', loading: 'Loading the model', generating: 'Filming', running: 'Filming' }[st.status] || st.status;
         setStatus(`${label}${step && steps ? ` ${step}/${steps}` : ''}`);
         if (st.status === 'completed') {
+          if (st.artifact) return { artifacts: [st.artifact] };
           const fmt = st.result?.output_format || 'mp4';
           return { url: URL.createObjectURL(b64ToBlob(st.result.b64_json, fmt === 'webm' ? 'video/webm' : fmt === 'avi' ? 'video/x-msvideo' : 'video/mp4')), name: `hearth-${this.stamp()}.${fmt}` };
         }
@@ -520,6 +680,8 @@ export class AssistantView {
       const body = { input: v.text, model: clip ? 'local-tts-clone' : 'local-tts' };
       if (clip) { body.speaker_ref_b64 = (await fileToDataURL(clip)).split(',')[1]; if (v.clipText) body.speaker_ref_text = v.clipText; }
       const r = await this.api('/api/speech', { method: 'POST', body, raw: true });
+      let a = null; try { a = JSON.parse(decodeURIComponent(r.headers.get('X-Hearth-Artifact') || '')); } catch { /* not kept */ }
+      if (a?.id) return { artifacts: [a] };
       return { url: URL.createObjectURL(await r.blob()), name: `hearth-${this.stamp()}.wav` };
     });
   }
