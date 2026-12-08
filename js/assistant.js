@@ -1,0 +1,571 @@
+// AI view: chat with Claude and the models on the home PC; make pictures, short videos and speech.
+// Everything goes through the Hearth AI gateway on that PC (reached privately over Tailscale), which
+// checks the same Google sign-in Hearth uses. Chats are kept in this browser only, never in Firestore.
+import { esc, uid } from './util.js';
+import { modal, h, toast, confirmBox } from './ui.js';
+import { MissionControl } from './mission.js';
+
+const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal' };
+const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
+const MAX_CHATS = 60;
+const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
+const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
+function pickFile(accept) { return new Promise((res) => { const i = h(`<input type="file" accept="${accept}" style="position:fixed;left:-999px">`); document.body.append(i); i.onchange = () => { res(i.files[0] || null); i.remove(); }; i.click(); }); }
+
+// ------------------------------------------------------------------ markdown (escaped first, so model output can't inject HTML)
+function inline(s) {
+  const codes = [];
+  let t = esc(s).replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, l, u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`)
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, p, u) => `${p}<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>')
+    .replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+function blocks(text) {
+  const lines = text.split('\n'); const out = []; let i = 0;
+  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { const n = Math.min(6, m[1].length + 2); out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const head = cells(l); i += 2; const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(cells(lines[i++]));
+      out.push(`<div class="md-tbl"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    if (/^\s*>/.test(l)) { const q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${blocks(q.join('\n'))}</blockquote>`); continue; }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+      const ordered = /^\s*\d/.test(l); const items = [];
+      while (i < lines.length && (/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+        const li = lines[i++];
+        if (/^\s*([-*+]|\d+[.)])\s+/.test(li) && !/^\s{4,}/.test(li)) items.push(li.replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+        else items[items.length - 1] += `\n${li.trim()}`;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      out.push(`<${tag}>${items.map((x) => `<li>${inline(x).replace(/\n/g, '<br>')}</li>`).join('')}</${tag}>`);
+      continue;
+    }
+    const p = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*>|\s*([-*+]|\d+[.)])\s+|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    if (!p.length) p.push(lines[i++]);
+    out.push(`<p>${p.map(inline).join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+export function md(src) {
+  return String(src || '').split('```').map((part, i) => {
+    if (i % 2 === 0) return blocks(part);
+    const nl = part.indexOf('\n'); const lang = nl > 0 ? part.slice(0, nl).trim() : ''; const code = nl >= 0 ? part.slice(nl + 1) : part;
+    return `<pre class="md-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${esc(code.replace(/\n$/, ''))}</code></pre>`;
+  }).join('');
+}
+
+// ------------------------------------------------------------------ view
+export class AssistantView {
+  constructor(app, el) {
+    this.app = app; this.el = el;
+    this.tab = get(K.tab) || 'chat';
+    this.models = []; this.serverUp = null; this.skills = null;
+    this.chats = (() => { try { return JSON.parse(get(K.chats) || '[]'); } catch { return []; } })();
+    this.chatId = null; this.busy = null; this.attach = [];
+    this.listeners = []; // (reply, event, chat) for every streamed chat event; Mission Control listens
+    this.mission = new MissionControl(this);
+    this.gallery = []; this.jobs = new Map();
+    this.imgSrc = null; this.vidSrc = null; this.voiceClip = null;
+    el.addEventListener('click', (e) => this.click(e));
+    el.addEventListener('keydown', (e) => this.key(e));
+    el.addEventListener('input', (e) => { if (e.target.matches('.ai-comp textarea')) this.grow(e.target); });
+    el.addEventListener('change', (e) => {
+      if (e.target.matches('[data-model]')) { put(K.model, e.target.value); this.paintModelNote(); }
+      if (e.target.matches('[data-term]')) put(K.term, e.target.checked ? '1' : '0');
+    });
+    // remember which command cards are open, so redraws while a reply streams don't fold them
+    this.openTools = new Set();
+    el.addEventListener('toggle', (e) => { const id = e.target.dataset?.tool; if (id) e.target.open ? this.openTools.add(id) : this.openTools.delete(id); }, true);
+    setInterval(() => { if (this.visible && this.tab === 'models') this.loadModels().then(() => this.paintModels()); }, 5000);
+  }
+
+  // ------------------------------------------------------------ gateway
+  get url() { return (get(K.url) || this.app.getShared?.().aiGateway || '').trim().replace(/\/+$/, ''); }
+  async api(path, { method = 'GET', body, signal, raw = false } = {}) {
+    if (!this.url) throw new Error('Set the AI server address first (⚙).');
+    const token = await this.app.fb?.idToken?.();
+    if (!token) throw new Error('AI needs a Google sign-in (local mode has none).');
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body !== undefined && !(body instanceof FormData)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
+    let r;
+    try { r = await fetch(this.url + path, { method, headers, body, signal }); } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new Error(`Can't reach the AI server. Check that the home PC is on and Tailscale is connected on this device.`);
+    }
+    if (raw && r.ok) return r;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `AI server answered ${r.status}`);
+    return j;
+  }
+  async loadModels() {
+    try { const j = await this.api('/api/models'); this.models = j.models || []; this.serverUp = j.serverUp; this.conn = 'ok'; } catch (e) { this.conn = e.message; }
+    if (this.conn === 'ok' && !this.me) { try { this.me = await this.api('/api/me'); } catch { /* older gateway */ } this.paintModelNote(); }
+    this.paintConn();
+  }
+  chatModels() { return this.models.filter((m) => m.kind === 'chat'); }
+  model(id) { return this.models.find((m) => m.id === id); }
+  // models that may use the home PC's terminal for this person (set on the gateway)
+  canTerm(id) { return !!this.me?.terminal?.includes(id); }
+  termOn(id) { return this.canTerm(id) && get(K.term) !== '0'; }
+
+  // ------------------------------------------------------------ shell
+  show() {
+    this.visible = true;
+    if (!this.el.querySelector('.ai-wrap')) {
+      this.el.innerHTML = `<div class="ai-wrap"><div class="ai-h"><h1>AI</h1>
+        <nav class="ai-tabs">${TABS.map(([k, l]) => `<button data-ai-tab="${k}">${l}</button>`).join('')}</nav>
+        <span class="ai-conn" title=""></span><button class="icon-btn" data-act="setup" title="AI server settings">⚙</button></div>
+        <div class="ai-body"></div></div>`;
+      this.renderTab();
+    }
+    if (!this.url) { this.renderTab(); return; }
+    if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
+    this.loadModels().then(() => { if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels(); });
+  }
+  hide() { this.visible = false; this.mission.stop(); }
+  setTab(t) { if (this.tab === 'mission' && t !== 'mission') this.mission.stop(); this.tab = t; put(K.tab, t); this.renderTab(); if (t === 'models') this.loadModels().then(() => this.paintModels()); }
+  paintConn() {
+    const c = this.el.querySelector('.ai-conn'); if (!c) return;
+    const ok = this.conn === 'ok';
+    c.className = `ai-conn ${ok ? (this.serverUp ? 'ok' : 'warn') : 'bad'}`;
+    c.textContent = ok ? (this.serverUp ? 'Connected' : 'Connected · local models off') : 'Not connected';
+    c.title = ok ? (this.serverUp ? '' : 'The home PC is reachable but its model server is off. Claude still works.') : this.conn || '';
+  }
+  renderTab() {
+    this.el.querySelectorAll('[data-ai-tab]').forEach((b) => b.classList.toggle('on', b.dataset.aiTab === this.tab));
+    const body = this.el.querySelector('.ai-body');
+    if (!this.app.fb) { body.innerHTML = `<div class="ai-empty"><div class="big">✦</div><p>AI needs Hearth's Google sign-in, so it isn't available in local mode.</p></div>`; return; }
+    if (!this.url) {
+      body.innerHTML = `<div class="ai-empty"><div class="big">✦</div><h2>Connect to the AI server</h2>
+        <p>AI runs on the home PC. This device reaches it privately through Tailscale, so install Tailscale here and sign in to the same tailnet first.</p>
+        <button class="btn primary" data-act="setup">Set the server address…</button></div>`;
+      return;
+    }
+    this.el.querySelector('.ai-wrap')?.classList.toggle('ai-full', this.tab === 'mission');
+    if (this.tab === 'mission') this.mission.render(body);
+    else if (this.tab === 'chat') this.renderChat();
+    else if (this.tab === 'image') this.renderImage();
+    else if (this.tab === 'video') this.renderVideo();
+    else if (this.tab === 'speech') this.renderSpeech();
+    else this.renderModels();
+  }
+  setup() {
+    const body = h(`<div class="form ai-setup"><label>AI server address<input name="url" placeholder="https://your-pc.your-tailnet.ts.net" value="${esc(this.url)}"></label>
+      <p class="muted sm">The address <code>tailscale serve</code> gives the home PC. Saved for both of you in this session's settings, and on this device.</p>
+      <div class="ai-test muted sm"></div></div>`);
+    const test = async () => {
+      const out = body.querySelector('.ai-test'); const u = body.querySelector('[name=url]').value.trim().replace(/\/+$/, '');
+      out.textContent = 'Checking…';
+      try { const r = await fetch(`${u}/api/health`); const j = await r.json(); out.textContent = j.ok ? `✓ Reached the AI server${j.modelServer ? '' : ' (its model server is off right now)'}.` : 'That address answered, but not like the AI server.'; } catch { out.textContent = '✕ Could not reach it from this device. Is Tailscale on here?'; }
+    };
+    modal('AI server', body, { actions: [{ label: 'Test', action: () => { test(); return false; } }, { label: 'Cancel' }, { label: 'Save', primary: true, action: () => {
+      const u = body.querySelector('[name=url]').value.trim().replace(/\/+$/, '');
+      if (u && !/^https?:\/\//.test(u)) { toast('The address starts with https://', 'err'); return false; }
+      put(K.url, u); this.app.setShared?.({ aiGateway: u }, true);
+      this.el.innerHTML = ''; this.show();
+    } }] });
+  }
+
+  click(e) {
+    const t = e.target.closest('[data-ai-tab],[data-act]'); if (!t || !this.el.contains(t)) return;
+    if (t.dataset.aiTab) return this.setTab(t.dataset.aiTab);
+    const a = t.dataset.act, id = t.dataset.id;
+    const acts = {
+      setup: () => this.setup(),
+      new: () => { this.chatId = null; this.renderChat(); this.el.querySelector('.ai-comp textarea')?.focus(); },
+      open: () => { this.chatId = id; this.renderChat(); },
+      'del-chat': async () => { e.stopPropagation(); if (await confirmBox('Delete this chat from this device?', 'Delete', true)) { this.chats = this.chats.filter((c) => c.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } },
+      send: () => this.send(),
+      stop: () => this.busy?.ctl.abort(),
+      attach: () => this.addAttachment(),
+      'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
+      copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) navigator.clipboard.writeText(m.content).then(() => toast('Copied', 'ok')); },
+      retry: () => this.retry(),
+      'gen-image': () => this.genImage(),
+      'pick-img': async () => { const f = await pickFile('image/*'); if (f) { this.imgSrc = f; this.renderImage(true); } },
+      'clear-img': () => { this.imgSrc = null; this.renderImage(true); },
+      'gen-video': () => this.genVideo(),
+      'pick-vid': async () => { const f = await pickFile('image/*'); if (f) { this.vidSrc = f; this.renderVideo(true); } },
+      'clear-vid': () => { this.vidSrc = null; this.renderVideo(true); },
+      'gen-speech': () => this.genSpeech(),
+      'pick-voice': async () => { const f = await pickFile('audio/*'); if (f) { this.voiceClip = f; this.renderSpeech(true); } },
+      'clear-voice': () => { this.voiceClip = null; this.renderSpeech(true); },
+      'drop-media': () => { const g = this.gallery.find((x) => x.id === id); if (g) URL.revokeObjectURL(g.url); this.gallery = this.gallery.filter((x) => x.id !== id); this.paintGallery(); },
+      load: () => this.modelAction(id, 'load'),
+      unload: () => this.modelAction(id, 'unload'),
+      skills: () => this.loadSkills(),
+      allow: () => this.answerTool(id, true),
+      deny: () => this.answerTool(id, false),
+    };
+    acts[a]?.();
+  }
+  key(e) {
+    if (e.target.matches('.ai-comp textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); this.send(); }
+  }
+  grow(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; }
+
+  // ------------------------------------------------------------ chat
+  chat() { return this.chats.find((c) => c.id === this.chatId) || null; }
+  save() {
+    this.chats.sort((a, b) => b.updated - a.updated); this.chats = this.chats.slice(0, MAX_CHATS);
+    if (put(K.chats, JSON.stringify(this.chats))) return;
+    // over the browser's storage quota: keep the text, drop attached pictures from older chats
+    for (const c of this.chats.slice(1)) for (const m of c.messages) delete m.images;
+    if (!put(K.chats, JSON.stringify(this.chats))) toast("This device's storage is full; delete some old chats", 'err');
+  }
+  renderChat() {
+    const body = this.el.querySelector('.ai-body'); if (this.tab !== 'chat' || !body) return;
+    const keepDraft = body.querySelector('.ai-comp textarea')?.value || '';
+    body.innerHTML = `<div class="ai-chat">
+      <aside class="ai-list"><button class="btn primary block" data-act="new">＋ New chat</button><div class="ai-chats"></div>
+        <p class="muted sm">Chats are saved on this device only.</p></aside>
+      <section class="ai-conv">
+        <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button><select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><span class="ai-mnote muted sm"></span></div>
+        <div class="ai-msgs"></div>
+        <div class="ai-comp"><div class="ai-att"></div>
+          <div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (models that can see)">＋</button>
+          <textarea rows="1" placeholder="Ask anything…"></textarea>
+          <button class="btn primary" data-act="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
+      </section></div>`;
+    const ta = body.querySelector('textarea'); ta.value = keepDraft; this.grow(ta);
+    this.fillModelSelect(); this.paintList(); this.paintMsgs(); this.paintAttach(); this.paintBusy();
+  }
+  fillModelSelect() {
+    const sel = this.el.querySelector('[data-model]'); if (!sel) return;
+    const chat = this.chat(); const want = chat?.model || get(K.model) || 'claude-opus';
+    const ms = this.chatModels();
+    const tag = (m) => (m.aliases?.includes('local-best') ? ' · best' : m.aliases?.includes('local-uncensored') ? ' · uncensored' : '');
+    const cloud = ms.filter((m) => m.provider !== 'local' && !m.station), local = ms.filter((m) => m.provider === 'local');
+    const opt = (m) => `<option value="${esc(m.id)}"${m.state === 'offline' ? ' disabled' : ''}>${esc(m.name)}${m.state === 'offline' ? ' (offline)' : ''}</option>`;
+    const group = (label, list) => (list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '');
+    if (!ms.length) sel.innerHTML = `<option value="${esc(want)}">${esc(want)}</option>`;
+    else sel.innerHTML = `${group('Cloud', cloud)}${group('Claude consoles', ms.filter((m) => m.station && m.provider === 'claude'))}${group('Gemini consoles', ms.filter((m) => m.station && m.provider === 'gemini'))}
+      <optgroup label="On the home PC (private)">${local.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}${tag(m)}</option>`).join('')}</optgroup>`;
+    sel.value = ms.some((m) => m.id === want) ? want : (ms[0]?.id || want);
+    this.paintModelNote();
+  }
+  paintModelNote() {
+    const n = this.el.querySelector('.ai-mnote'); const sel = this.el.querySelector('[data-model]'); if (!n || !sel) return;
+    const m = this.model(sel.value); if (!m) { n.textContent = ''; return; }
+    const state = m.provider !== 'local' ? '' : m.state === 'ready' ? ' Loaded.' : m.state === 'starting' ? ' Loading…' : ' Not loaded: the first answer waits about a minute while it loads.';
+    n.textContent = `${m.description || ''}${state}`;
+    const tl = this.el.querySelector('.ai-term');
+    if (tl) { tl.classList.toggle('hidden', !this.canTerm(m.id)); tl.querySelector('input').checked = get(K.term) !== '0'; }
+  }
+  paintList() {
+    const box = this.el.querySelector('.ai-chats'); if (!box) return;
+    box.innerHTML = this.chats.map((c) => `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
+      <span>${esc(c.title || 'New chat')}</span><button class="icon-btn" data-act="del-chat" data-id="${c.id}" title="Delete">✕</button></div>`).join('') || '<p class="muted sm">No chats yet.</p>';
+  }
+  msgHTML(m, i) {
+    if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
+    const mod = this.model(m.model); const name = mod?.name || m.model || '';
+    const think = m.reasoning ? `<details class="ai-think"${m.content ? '' : ' open'}><summary>Thinking</summary><div>${esc(m.reasoning).replace(/\n/g, '<br>')}</div></details>` : '';
+    const st = m.stats ? [m.stats.tokensPerSecond && `${m.stats.tokensPerSecond} tok/s`, m.stats.seconds && fmtSecs(m.stats.seconds)].filter(Boolean).join(' · ') : '';
+    const live = this.busy && this.busy.reply === m;
+    return `<div class="ai-msg bot" data-i="${i}"><div class="ai-who">${esc(name)}${st ? ` <span class="muted">· ${esc(st)}</span>` : ''}</div>${think}
+      ${m.parts?.length ? m.parts.map((p) => (p.t === 'tool' ? this.toolHTML(p, live) : `<div class="ai-md">${md(p.text)}</div>`)).join('') + (live && (m.status || m.parts[m.parts.length - 1].t === 'text' && !m.parts[m.parts.length - 1].text) ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : '')
+        : `<div class="ai-md">${md(m.content)}${live && !m.content ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : ''}${live && m.content && m.status ? `<span class="ai-status">${esc(m.status)}<i class="ai-dots"></i></span>` : ''}</div>`}
+      ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}${m.stopped ? '<div class="muted sm">Stopped.</div>' : ''}
+      ${live ? '' : `<div class="ai-acts"><button class="linkbtn" data-act="copy" data-i="${i}">Copy</button>${i === this.chat().messages.length - 1 ? '<button class="linkbtn" data-act="retry">Retry</button>' : ''}</div>`}</div>`;
+  }
+  toolHTML(p, live) {
+    const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘' }[p.state] || '•';
+    const st = p.state === 'waiting' ? (live ? 'needs your OK' : 'was waiting') : p.state === 'running' ? (live ? 'running…' : 'stopped')
+      : p.state === 'done' ? `done${p.seconds != null ? ` · ${fmtSecs(p.seconds)}` : ''}` : p.state === 'failed' ? `failed${p.exitCode != null ? ` · exit ${p.exitCode}` : ''}` : `not run${p.note && p.note !== 'declined' ? ` · ${p.note}` : ''}`;
+    const via = p.to === 'spacex' ? `→ ${p.target || 'Claude'}: ` : p.to === 'imaging' ? '→ Imaging: ' : '';
+    const first = via + String(p.input || '').split('\n')[0];
+    const ask = p.state === 'waiting' && live ? `<div class="ai-tool-ask"><div><b>Needs your OK:</b> ${esc((p.reasons || []).join('; '))}</div>
+      <pre>${esc(p.input || '')}</pre>${p.detail ? `<pre class="ai-tool-detail">${esc(p.detail)}</pre>` : ''}${p.cwd ? `<div class="muted sm">in ${esc(p.cwd)}</div>` : ''}
+      <div class="ai-row">${p.answering ? '<span class="muted sm">Sending…</span>' : `<button class="btn primary sm" data-act="allow" data-id="${esc(p.id)}">Allow</button><button class="btn sm" data-act="deny" data-id="${esc(p.id)}">Don't allow</button>`}</div></div>` : '';
+    const open = p.state === 'running' || this.openTools.has(p.id);
+    const body = [p.input && String(p.input).includes('\n') ? p.input : '', p.state !== 'waiting' && p.detail ? p.detail : '', p.output || ''].filter(Boolean).join('\n\n');
+    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm">${esc(st)}</span></div>${ask}${p.image ? `<img class="ai-tool-img" src="${esc(p.image)}" alt="">` : ''}${p.path && !p.image ? `<div class="muted sm ai-tool-path">Saved to ${esc(p.path)}</div>` : ''}
+      ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
+  }
+  async answerTool(id, allow) {
+    const p = this.busy?.reply.parts?.find((x) => x.id === id); if (!p || p.answering) return;
+    p.answering = true; this.paintLast();
+    try { await this.api('/api/approve', { method: 'POST', body: { id, allow } }); } catch (e) { toast(e.message, 'err'); p.answering = false; this.paintLast(); }
+  }
+  paintMsgs() {
+    const box = this.el.querySelector('.ai-msgs'); if (!box) return;
+    const c = this.chat();
+    box.innerHTML = c ? c.messages.map((m, i) => this.msgHTML(m, i)).join('') : `<div class="ai-hello"><div class="big">✦</div><p>Ask Claude or the private models on the home PC. Pick one above; you can switch any time.</p></div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+  // Redraw the streaming reply at most ~15 times a second. A timer, not requestAnimationFrame:
+  // rAF stops in background tabs and hidden panes, which left the reply stuck on "Working".
+  paintLast() {
+    if (this._paint) return;
+    this._paint = setTimeout(() => {
+      this._paint = null;
+      const c = this.chat(); const box = this.el.querySelector('.ai-msgs'); if (!c || !box || this.busy?.chatId !== c.id) return;
+      const i = c.messages.length - 1; const el = box.querySelector(`.ai-msg[data-i="${i}"]`); if (!el) return this.paintMsgs();
+      const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      el.outerHTML = this.msgHTML(c.messages[i], i);
+      if (near) box.scrollTop = box.scrollHeight;
+    }, 66);
+  }
+  paintAttach() {
+    const box = this.el.querySelector('.ai-att'); if (!box) return;
+    box.innerHTML = this.attach.map((u, i) => `<span class="ai-attc"><img src="${esc(u)}" alt=""><button class="icon-btn" data-act="drop-att" data-i="${i}" title="Remove">✕</button></span>`).join('');
+  }
+  paintBusy() {
+    const busy = !!this.busy && this.busy.chatId === this.chatId;
+    this.el.querySelector('[data-act=send]')?.classList.toggle('hidden', busy);
+    this.el.querySelector('[data-act=stop]')?.classList.toggle('hidden', !busy);
+  }
+  async addAttachment() {
+    const sel = this.el.querySelector('[data-model]'); const m = this.model(sel?.value);
+    if (m && !m.vision) { toast(`${m.name} can't see pictures; pick a model that can (Qwen4 on the home PC)`, 'warn'); return; }
+    const f = await pickFile('image/*'); if (!f) return;
+    this.attach.push(await shrinkImage(f, 1536)); this.paintAttach();
+  }
+  async send() {
+    if (this.busy) return toast('Wait for the current answer, or press Stop');
+    const ta = this.el.querySelector('.ai-comp textarea'); const sel = this.el.querySelector('[data-model]');
+    const text = ta.value.trim(); if (!text && !this.attach.length) return;
+    let chat = this.chat();
+    if (!chat) { chat = { id: uid(), title: '', model: sel.value, messages: [], updated: Date.now() }; this.chats.unshift(chat); this.chatId = chat.id; }
+    chat.model = sel.value; put(K.model, sel.value);
+    chat.messages.push({ role: 'user', content: text, ...(this.attach.length ? { images: this.attach } : {}), at: Date.now() });
+    if (!chat.title) chat.title = (text || 'Picture').replace(/\s+/g, ' ').slice(0, 60);
+    ta.value = ''; this.grow(ta); this.attach = []; this.paintAttach();
+    await this.run(chat);
+  }
+  retry() {
+    const chat = this.chat(); if (!chat || this.busy) return;
+    while (chat.messages.length && chat.messages[chat.messages.length - 1].role === 'assistant') chat.messages.pop();
+    if (!chat.messages.length) return;
+    chat.model = this.el.querySelector('[data-model]')?.value || chat.model;
+    this.run(chat);
+  }
+  async run(chat) {
+    const extra = chat.mission ? this.mission.extraFor(chat) : null;
+    const terminal = extra?.body && 'terminal' in extra.body ? extra.body.terminal : this.termOn(chat.model);
+    const reply = { role: 'assistant', content: '', reasoning: '', model: chat.model, at: Date.now(), status: '', ...(terminal || this.model(chat.model)?.station || /^(claude|gemini):/.test(chat.model) ? { parts: [] } : {}) };
+    chat.messages.push(reply); chat.updated = Date.now();
+    const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id };
+    this.save(); this.paintList(); this.paintMsgs(); this.paintBusy();
+    const wire = chat.messages.slice(0, -1).filter((m) => m.role === 'user' || (m.content && !m.error)).map((m) => ({
+      role: m.role,
+      content: m.images?.length ? [...m.images.map((u) => ({ type: 'image_url', image_url: { url: u } })), { type: 'text', text: m.content }] : m.parts?.length ? this.withSteps(m) : m.content,
+    }));
+    try {
+      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...(extra?.body?.delegate ? { delegate: true } : {}) }, signal: ctl.signal, raw: true });
+      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += value; let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const evt = buf.slice(0, i); buf = buf.slice(i + 2);
+          for (const line of evt.split('\n')) if (line.startsWith('data: ')) { try { this.onEvent(reply, JSON.parse(line.slice(6))); } catch { } }
+        }
+      }
+    } catch (e) { if (e.name === 'AbortError') reply.stopped = true; else reply.error = e.message; }
+    for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
+    reply.status = ''; this.busy = null; chat.updated = Date.now();
+    this.save(); if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
+  }
+  // earlier replies go back to the model with a short record of the commands they ran
+  withSteps(m) {
+    return m.parts.map((p) => (p.t === 'tool' ? `\n[${p.name || 'tool'}: ${String(p.input || '').slice(0, 300)} → ${p.state}${p.exitCode != null ? ` (exit ${p.exitCode})` : ''}]\n` : p.text)).join('').trim();
+  }
+  onEvent(reply, ev) {
+    if (ev.type === 'text') {
+      reply.content += ev.text;
+      if (reply.parts) { const l = reply.parts[reply.parts.length - 1]; if (l?.t === 'text') l.text += ev.text; else reply.parts.push({ t: 'text', text: ev.text }); }
+    } else if (ev.type === 'tool' || ev.type === 'tool_output') {
+      const parts = (reply.parts ||= []);
+      let p = parts.find((x) => x.t === 'tool' && x.id === ev.id);
+      if (!p) { p = { t: 'tool', id: ev.id, output: '' }; parts.push(p); }
+      if (ev.type === 'tool_output') p.output = (p.output + ev.text).slice(-40000);
+      else { const { type, ...rest } = ev; Object.assign(p, rest); if (ev.state !== 'waiting') p.answering = false; }
+    }
+    else if (ev.type === 'reasoning') reply.reasoning += ev.text;
+    else if (ev.type === 'status') reply.status = ev.text;
+    else if (ev.type === 'error') reply.error = ev.message;
+    else if (ev.type === 'done') reply.stats = { tokensPerSecond: ev.tokensPerSecond, seconds: ev.seconds };
+    for (const fn of this.listeners) { try { fn(reply, ev, this.chats.find((c) => c.id === this.busy?.chatId)); } catch (e) { console.warn(e); } }
+    this.paintLast();
+  }
+
+  // ------------------------------------------------------------ media (pictures, video, voice)
+  mediaShell(kind, form) {
+    const body = this.el.querySelector('.ai-body');
+    body.innerHTML = `<div class="ai-media"><div class="ai-form" data-kind="${kind}">${form}</div>
+      <div class="ai-gal-h"><b>Made this visit</b><span class="muted sm">Save what you want to keep. These clear when the page reloads.</span></div><div class="ai-gallery"></div></div>`;
+    this.paintGallery();
+  }
+  keepForm(fn) { // re-render a form without losing what was typed
+    const vals = {}; this.el.querySelectorAll('.ai-form [data-f]').forEach((x) => { vals[x.dataset.f] = x.value; });
+    fn(); this.el.querySelectorAll('.ai-form [data-f]').forEach((x) => { if (vals[x.dataset.f] != null) x.value = vals[x.dataset.f]; });
+  }
+  renderImage(keep) {
+    const draw = () => this.mediaShell('image', `
+      <textarea data-f="prompt" rows="3" placeholder="Describe the picture: subject, setting, style, light…"></textarea>
+      <div class="ai-row">
+        <label>Model<select data-f="model"${this.imgSrc ? ' disabled' : ''}><option value="local-image">Best quality (Qwen-Image)</option><option value="local-image-fast">Fast (Z-Image Turbo)</option></select></label>
+        <label>Shape<select data-f="size"${this.imgSrc ? ' disabled' : ''}><option value="1024x1024">Square</option><option value="1344x768">Wide</option><option value="768x1344">Tall</option><option value="1216x832">Landscape</option><option value="832x1216">Portrait</option></select></label>
+      </div>
+      <div class="ai-row">${this.imgSrc ? `<span class="chip">Editing ${esc(this.imgSrc.name)}</span><button class="linkbtn" data-act="clear-img">remove</button>` : '<button class="btn" data-act="pick-img">Edit a picture instead…</button>'}</div>
+      <p class="muted sm">${this.imgSrc ? 'Describe the change, e.g. "make it night time" or "add a red scarf". Edits use the best-quality model.' : 'Best quality takes a minute or two; Fast takes about 20 seconds. Add a minute if the model has to load first.'}</p>
+      <div class="ai-row"><button class="btn primary" data-act="gen-image">${this.imgSrc ? 'Edit picture' : 'Create picture'}</button><span class="ai-timer muted sm"></span></div>`);
+    keep ? this.keepForm(draw) : draw();
+  }
+  renderVideo(keep) {
+    const draw = () => this.mediaShell('video', `
+      <textarea data-f="prompt" rows="3" placeholder="Describe the shot: what happens, camera movement, sound…"></textarea>
+      <div class="ai-row">
+        <label>Size<select data-f="size"><optgroup label="Standard (faster)"><option value="768x512">Landscape 768×512</option><option value="512x768">Portrait 512×768</option><option value="640x640">Square 640×640</option></optgroup><optgroup label="HD (about 1.5× slower)"><option value="1280x704">Landscape HD 1280×704</option><option value="704x1280">Portrait HD 704×1280</option><option value="960x960">Square HD 960×960</option></optgroup></select></label>
+        <label>Length<select data-f="frames"><option value="49">2 seconds</option><option value="97">4 seconds</option><option value="121">5 seconds</option></select></label>
+      </div>
+      <div class="ai-row">${this.vidSrc ? `<span class="chip">Starts from ${esc(this.vidSrc.name)}</span><button class="linkbtn" data-act="clear-vid">remove</button>` : '<button class="btn" data-act="pick-vid">Start from a picture…</button>'}</div>
+      <p class="muted sm">Video with sound, made on the home PC (LTX-2.5). A 2-second standard clip takes about 2 minutes and HD about 3, plus a minute or two if the model has to load. It pauses the other local models while it runs.</p>
+      <div class="ai-row"><button class="btn primary" data-act="gen-video">Create video</button><span class="ai-timer muted sm"></span></div>`);
+    keep ? this.keepForm(draw) : draw();
+  }
+  renderSpeech(keep) {
+    const draw = () => this.mediaShell('speech', `
+      <textarea data-f="text" rows="4" placeholder="Type what to say…"></textarea>
+      <div class="ai-row">${this.voiceClip ? `<span class="chip">Copying the voice in ${esc(this.voiceClip.name)}</span><button class="linkbtn" data-act="clear-voice">remove</button>` : '<button class="btn" data-act="pick-voice">Copy a voice from a recording…</button>'}</div>
+      ${this.voiceClip ? '<label class="ai-full">What the recording says (helps it copy the voice)<input data-f="clipText" placeholder="Optional transcript of the clip"></label>' : ''}
+      <p class="muted sm">${this.voiceClip ? 'Use a clean 5–30 second recording of one person. Only copy voices you have permission to use.' : 'A natural English voice (Chatterbox). Add a recording to copy someone’s voice instead.'}</p>
+      <div class="ai-row"><button class="btn primary" data-act="gen-speech">Speak</button><span class="ai-timer muted sm"></span></div>`);
+    keep ? this.keepForm(draw) : draw();
+  }
+  paintGallery() {
+    const box = this.el.querySelector('.ai-gallery'); if (!box) return;
+    const kind = this.el.querySelector('.ai-form')?.dataset.kind;
+    const items = this.gallery.filter((g) => g.kind === kind);
+    const pending = [...this.jobs.values()].filter((j) => j.kind === kind);
+    box.innerHTML = [...pending.map((j) => `<div class="ai-card pending"><div class="ai-ph"><span class="ai-status">${esc(j.status)}<i class="ai-dots"></i></span><span class="muted sm" data-elapsed="${j.t0}"></span></div><p>${esc(j.prompt)}</p></div>`),
+      ...items.map((g) => `<div class="ai-card">${g.kind === 'image' ? `<a href="${g.url}" target="_blank" rel="noopener"><img src="${g.url}" alt="${esc(g.prompt)}"></a>` : g.kind === 'video' ? `<video src="${g.url}" controls playsinline loop></video>` : `<audio src="${g.url}" controls></audio>`}
+        <p>${esc(g.prompt)}</p><div class="ai-acts"><a class="linkbtn" href="${g.url}" download="${esc(g.name)}">Save</a><button class="linkbtn" data-act="drop-media" data-id="${g.id}">Remove</button><span class="muted sm">${esc(g.note || '')}</span></div></div>`)].join('')
+      || '<p class="muted sm">Nothing yet.</p>';
+  }
+  tick() {
+    if (this._tick) return;
+    this._tick = setInterval(() => {
+      if (!this.jobs.size) { clearInterval(this._tick); this._tick = null; }
+      this.el.querySelectorAll('[data-elapsed]').forEach((x) => { x.textContent = fmtSecs(Math.round((Date.now() - +x.dataset.elapsed) / 1000)); });
+    }, 1000);
+  }
+  async job(kind, prompt, status, work) {
+    const id = uid(); const j = { id, kind, prompt, status, t0: Date.now() }; this.jobs.set(id, j); this.paintGallery(); this.tick();
+    const setStatus = (s) => { j.status = s; this.paintGallery(); };
+    try {
+      const out = await work(setStatus);
+      const secs = Math.round((Date.now() - j.t0) / 1000);
+      this.gallery.unshift({ id, kind, prompt, ...out, note: fmtSecs(secs) });
+    } catch (e) { toast(e.message, 'err'); }
+    this.jobs.delete(id); this.paintGallery();
+  }
+  formVals() { const v = {}; this.el.querySelectorAll('.ai-form [data-f]').forEach((x) => { v[x.dataset.f] = x.value.trim(); }); return v; }
+  stamp() { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`; }
+  genImage() {
+    const v = this.formVals(); if (!v.prompt) return toast('Describe the picture first');
+    const src = this.imgSrc;
+    this.job('image', v.prompt, src ? 'Editing' : 'Painting', async () => {
+      let j;
+      if (src) {
+        const fd = new FormData(); fd.append('model', 'local-image'); fd.append('prompt', v.prompt); fd.append('output_format', 'png'); fd.append('image[]', src, src.name);
+        j = await this.api('/api/images/edit', { method: 'POST', body: fd });
+      } else j = await this.api('/api/images', { method: 'POST', body: { model: v.model, prompt: v.prompt, size: v.size } });
+      if (!j.images?.[0]) throw new Error('The model returned no picture');
+      return { url: URL.createObjectURL(b64ToBlob(j.images[0], 'image/png')), name: `hearth-${this.stamp()}.png` };
+    });
+  }
+  genVideo() {
+    const v = this.formVals(); if (!v.prompt) return toast('Describe the video first');
+    const [w, hh] = (v.size || '768x512').split('x').map(Number); const src = this.vidSrc;
+    this.job('video', v.prompt, 'Starting', async (setStatus) => {
+      const body = { prompt: v.prompt, width: w, height: hh, video_frames: +v.frames || 49, fps: 24, output_format: 'mp4' };
+      if (src) body.init_image = await shrinkImage(src, Math.max(w, hh));
+      const job = await this.api('/api/video', { method: 'POST', body });
+      if (!job.id) throw new Error(job.error?.message || job.error || 'The video server did not start a job');
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 4000));
+        let st; try { st = await this.api(`/api/video/${encodeURIComponent(job.id)}`); } catch (e) { setStatus('Waiting for the server'); continue; }
+        const p = st.progress; const step = p && (p.step ?? p.current_step), steps = p && (p.steps ?? p.total_steps);
+        const label = { queued: 'Queued', pending: 'Queued', loading: 'Loading the model', generating: 'Filming', running: 'Filming' }[st.status] || st.status;
+        setStatus(`${label}${step && steps ? ` ${step}/${steps}` : ''}`);
+        if (st.status === 'completed') {
+          const fmt = st.result?.output_format || 'mp4';
+          return { url: URL.createObjectURL(b64ToBlob(st.result.b64_json, fmt === 'webm' ? 'video/webm' : fmt === 'avi' ? 'video/x-msvideo' : 'video/mp4')), name: `hearth-${this.stamp()}.${fmt}` };
+        }
+        if (['failed', 'cancelled', 'canceled', 'error'].includes(st.status)) throw new Error(`Video ${st.status}: ${st.error?.message || st.error || ''}`);
+      }
+    });
+  }
+  genSpeech() {
+    const v = this.formVals(); if (!v.text) return toast('Type something to say first');
+    const clip = this.voiceClip;
+    this.job('speech', v.text, 'Speaking', async () => {
+      const body = { input: v.text, model: clip ? 'local-tts-clone' : 'local-tts' };
+      if (clip) { body.speaker_ref_b64 = (await fileToDataURL(clip)).split(',')[1]; if (v.clipText) body.speaker_ref_text = v.clipText; }
+      const r = await this.api('/api/speech', { method: 'POST', body, raw: true });
+      return { url: URL.createObjectURL(await r.blob()), name: `hearth-${this.stamp()}.wav` };
+    });
+  }
+
+  // ------------------------------------------------------------ models + skills
+  renderModels() {
+    this.el.querySelector('.ai-body').innerHTML = `<div class="ai-models"><div class="ai-mlist"></div>
+      <div class="ai-skills"><div class="ai-gal-h"><b>Claude skills on the home PC</b><button class="linkbtn" data-act="skills">refresh</button></div><div class="ai-sk"><p class="muted sm">Loading…</p></div></div></div>`;
+    this.paintModels(); this.loadSkills();
+  }
+  paintModels() {
+    const box = this.el.querySelector('.ai-mlist'); if (!box) return;
+    if (this.conn && this.conn !== 'ok') { box.innerHTML = `<div class="err">${esc(this.conn)}</div>`; return; }
+    const KIND = { chat: 'Chat', image: 'Pictures', video: 'Video', speech: 'Voice' };
+    const STATE = { ready: ['Loaded', 'good'], starting: ['Loading', 'warn'], stopping: ['Unloading', 'warn'], stopped: ['Off', ''] };
+    const local = this.models.filter((m) => m.provider === 'local'), cloud = this.models.filter((m) => m.provider !== 'local');
+    const row = (m) => { const [lbl, cls] = STATE[m.state] || [m.state, '']; const pend = this.pending?.has(m.id);
+      return `<div class="ai-mrow"><div class="ai-mmain"><b>${esc(m.name)}</b> <span class="chip">${KIND[m.kind] || m.kind}</span>${m.aliases?.length ? ` <span class="muted sm">${esc(m.aliases.join(', '))}</span>` : ''}<div class="muted sm">${esc(m.description || '')}</div></div>
+        <span class="chip ${cls}">${pend ? 'Working…' : lbl}</span>
+        ${m.provider !== 'local' ? '' : m.state === 'ready' ? `<button class="btn sm" data-act="unload" data-id="${esc(m.id)}"${pend ? ' disabled' : ''}>Unload</button>` : `<button class="btn sm" data-act="load" data-id="${esc(m.id)}"${pend || m.state !== 'stopped' ? ' disabled' : ''}>Load</button>`}</div>`; };
+    box.innerHTML = `<div class="ai-gal-h"><b>On the home PC</b><span class="muted sm">${this.serverUp ? 'Models load when asked and unload to make room; loading one may unload another.' : 'The model server is off. Start it from the Hearth AI app on the PC.'}</span></div>
+      ${local.map(row).join('') || '<p class="muted sm">No local models listed.</p>'}
+      <div class="ai-gal-h"><b>Cloud</b><span class="muted sm">Runs on the household's Claude subscription, signed in on the PC.</span></div>${cloud.map(row).join('')}`;
+  }
+  async modelAction(id, what) {
+    (this.pending ||= new Set()).add(id); this.paintModels();
+    try { await this.api(`/api/models/${encodeURIComponent(id)}/${what}`, { method: 'POST' }); toast(what === 'load' ? 'Loading; this can take a minute' : 'Unloaded', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    this.pending.delete(id); await this.loadModels(); this.paintModels();
+  }
+  async loadSkills() {
+    const box = this.el.querySelector('.ai-sk'); if (!box) return;
+    try {
+      const { skills } = await this.api('/api/skills');
+      const groups = new Map(); for (const s of skills) { if (!groups.has(s.source)) groups.set(s.source, []); groups.get(s.source).push(s); }
+      box.innerHTML = [...groups].map(([src, ss]) => `<div class="ai-skg"><div class="muted sm">${esc(src === 'personal' ? 'Your own skills' : `Plugin: ${src}`)}</div>${ss.map((s) => `<div class="ai-skill"><b>${esc(s.name)}</b><span>${esc(s.description)}</span></div>`).join('')}</div>`).join('')
+        || '<p class="muted sm">No skills installed in Claude Code on the PC yet.</p>';
+    } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+}
+
+// Downscale a picture before sending it (phones take 12 MP photos); returns a data URL
+async function shrinkImage(file, max) {
+  const url = await fileToDataURL(file);
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  const s = Math.min(1, max / Math.max(img.width, img.height)); if (s === 1 && file.size < 2e6) return url;
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.9);
+}

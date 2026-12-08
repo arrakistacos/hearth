@@ -11,6 +11,7 @@ import { Inspector } from './inspector.js';
 import { Dashboard } from './dashboard.js';
 import { Notes, Activity } from './notes.js';
 import { ReceiptsView } from './receiptsView.js';
+import { AssistantView } from './assistant.js';
 import { returnAlerts } from './receipts.js';
 import { initTips } from './charts.js';
 import { buildDemo } from './demo.js';
@@ -134,6 +135,7 @@ function buildShell() {
   app.inspector = new Inspector(app, $('#p-insp'));
   app.dashboard = new Dashboard(app, $('#dash'));
   app.receipts = new ReceiptsView(app, $('#rcpt'));
+  app.ai = new AssistantView(app, $('#ai'));
   app.notes = new Notes(app, $('#p-notes'));
   app.activity = new Activity(app, $('#p-hist'));
   $('#me').innerHTML = `<i class="av" style="--pc:${app.user.color}">${esc(app.user.name[0])}</i>`;
@@ -197,7 +199,7 @@ function refresh() {
   // drop selections of deleted nodes
   for (const id of app.selection) if (!store.node(id)) app.selection.delete(id);
   app.timeline.compute();
-  if (app.view === 'graph') { app.graph.render(); app.timeline.render(); } else if (app.view === 'rcpt') app.receipts.render(); else app.dashboard.render();
+  if (app.view === 'graph') { app.graph.render(); app.timeline.render(); } else if (app.view === 'rcpt') app.receipts.render(); else if (app.view === 'dash') app.dashboard.render();
   if (app.settings.side) renderSide();
   renderBadges(); renderPeople();
 }
@@ -247,12 +249,16 @@ app.action = async (name, id) => {
   if (name === 'connectGoogle' && app.fb) { try { await app.fb.reconnectGoogle(); toast('Google Sheets connected', 'ok'); await syncFeed(id, true); refresh(); } catch (e) { toast(e.message, 'err'); } }
 };
 app.key = (k) => doKey(k);
+app.getShared = () => shared();
+app.setShared = (fields, quiet) => setShared(fields, quiet);
 
 function setView(v) {
   app.view = v; app.settings.view = v; app.saveSettings();
   $$('[data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  $('#app').classList.toggle('v-rcpt', v === 'rcpt'); // the inspector has nothing to show for receipts
-  $('#gcol').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash'); $('#rcpt').classList.toggle('hidden', v !== 'rcpt');
+  $('#app').classList.toggle('v-rcpt', v === 'rcpt' || v === 'ai'); // the inspector has nothing to show for receipts or AI
+  $('#app').classList.toggle('v-ai', v === 'ai');
+  $('#gcol').classList.toggle('hidden', v !== 'graph'); $('#dash').classList.toggle('hidden', v !== 'dash'); $('#rcpt').classList.toggle('hidden', v !== 'rcpt'); $('#ai').classList.toggle('hidden', v !== 'ai');
+  if (v === 'ai') app.ai.show(); else app.ai.hide();
   store.setPresence({ selected: [...app.selection], view: v });
   if (app.result) refresh();
 }
@@ -276,7 +282,7 @@ function doKey(k) {
   const sel = [...app.selection].map((id) => store.node(id)).filter(Boolean);
   const map = {
     'ctrl+z': () => store.undo(), 'ctrl+shift+z': () => store.redo(), 'ctrl+y': () => store.redo(),
-    '1': () => setView('graph'), 'shift+?': () => showShortcuts(), '?': () => showShortcuts(), '2': () => setView('dash'), '3': () => setView('rcpt'), n: () => toggleSide(), escape: () => { app.closeFloating(); app.select([]); },
+    '1': () => setView('graph'), 'shift+?': () => showShortcuts(), '?': () => showShortcuts(), '2': () => setView('dash'), '3': () => setView('rcpt'), '4': () => setView('ai'), n: () => toggleSide(), escape: () => { app.closeFloating(); app.select([]); },
   };
   if (app.view === 'rcpt') Object.assign(map, { '/': () => document.querySelector('#rcpt [data-q]')?.focus(), a: () => app.receipts.edit(null) });
   if (app.view === 'graph') Object.assign(map, {
@@ -434,7 +440,7 @@ function onboarding() {
   });
 }
 function showShortcuts() {
-  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['T', 'Timeline drawer — money over time'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2 / 3', 'Graph / Dashboard / Receipts'], ['N', 'Toggle side panel']];
+  const rows = [['Shift A / double-click', 'Add node (search)'], ['Drag socket → socket', 'Link (drag off an input to detach)'], ['Drop a link on empty space', 'Add a node already linked'], ['Ctrl + right-drag  /  K', 'Knife: cut links'], ['Double-click a link', 'Insert reroute dot'], ['Double-click $ label', 'Edit money flow'], ['Middle-drag / Space-drag / Alt-drag', 'Pan'], ['Wheel / pinch', 'Zoom (toggle 🖱 to pan with wheel)'], ['H', 'Collapse node or frame'], ['Ctrl H', 'Hide unused sockets'], ['M', 'Mute (leave out of totals)'], ['Ctrl J / Alt P', 'Frame selection / remove from frame'], ['Ctrl D, Ctrl C, Ctrl V', 'Duplicate, copy, paste'], ['X / Delete', 'Delete'], ['Home / F', 'Frame all / selected'], ['E', 'Explode / compact view (▾ for Spread or Flow)'], ['T', 'Timeline drawer — money over time'], ['Ctrl Z / Ctrl Shift Z', 'Undo / redo (your own changes)'], ['1 / 2 / 3 / 4', 'Graph / Dashboard / Receipts / AI'], ['N', 'Toggle side panel']];
   modal('Shortcuts', `<div class="keys">${rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('')}</div>`, { wide: true });
 }
 function setupGuide() {

@@ -46,6 +46,8 @@ export const sendVerification = (user) => F.authMod.sendEmailVerification(user);
 export const sendReset = (email) => F.authMod.sendPasswordResetEmail(F.auth, email);
 export const signOut = () => F.authMod.signOut(F.auth);
 export const onAuth = (fn) => F.authMod.onAuthStateChanged(F.auth, fn);
+// a fresh Firebase ID token for the signed-in person (the AI gateway checks it)
+export const idToken = () => (F?.auth?.currentUser ? F.auth.currentUser.getIdToken() : Promise.resolve(null));
 
 export class FirebaseBackend {
   constructor(spaceId, user) { this.space = spaceId; this.user = user; this.kind = 'firebase'; this.pending = 0; this.err = null; this.statusFns = new Set(); }

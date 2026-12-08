@@ -1,0 +1,1076 @@
+// Mission Control: the AI system drawn as a top-down pixel-art control room.
+// Local models sit at consoles in "Caladan" (the home PC); Claude and Gemini are partner bays
+// connected by uplinks. Live state comes from the gateway's /api/telemetry plus the chat this page
+// is streaming. Custom rooms, consoles and routing rules are kept on this device (localStorage);
+// scheduled tasks live on the home PC so they run with every browser closed.
+import { esc, uid } from './util.js';
+import { modal, h, toast, confirmBox } from './ui.js';
+import { ATLAS, ART_VERSION } from './mission-art.js';
+
+const KEY = 'hearth:mission';
+const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+const GB = (mb) => (mb / 1000).toFixed(mb >= 10000 ? 0 : 1);
+const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+const until = (t) => { const s = Math.round((t - Date.now()) / 1000); if (s <= 0) return 'now'; return s < 60 ? `in ${s}s` : s < 3600 ? `in ${Math.round(s / 60)} min` : s < 86400 ? `in ${(s / 3600).toFixed(1)} h` : `in ${Math.round(s / 86400)} d`; };
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
+
+// ------------------------------------------------------------------ the built-in crew
+// alias: which llama-swap model(s) back the console (matched by alias, so file names can change)
+const CREW = [
+  { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 280, y: 350, elevated: true },
+  { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKBOX)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 128, y: 172 },
+  { id: 'imaging', title: 'IMAGING', name: 'Imaging', role: 'Pictures: Qwen-Image (best, edits) and Z-Image Turbo (fast)', alias: ['local-image', 'local-image-fast'], tab: 'image', speed: '~4 min best · ~1 min fast', color: '#b98cff', hair: '#6b3b1f', room: 'caladan', x: 296, y: 172 },
+  { id: 'video', title: 'VIDEO', name: 'Motion', role: 'Video with sound: LTX-2.5', alias: ['local-video'], tab: 'video', speed: '2 s clip: ~2 min · HD ~3 min', color: '#ff9f43', hair: '#c9a26b', room: 'caladan', x: 464, y: 172 },
+  { id: 'blackbox', title: 'BLACKBOX', name: 'Blackbox', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 128, y: 282 },
+  { id: 'comms', title: 'COMMS', name: 'Comms', role: 'Speech: Chatterbox (23 languages) and Qwen3-TTS (voice cloning). No speech-to-text model is installed yet.', alias: ['local-tts', 'local-tts-clone'], tab: 'speech', speed: 'not timed yet', color: '#4fc3f7', hair: '#2a1a10', room: 'caladan', x: 464, y: 282 },
+];
+// The partner bays: one console per Claude/Gemini station the gateway reports (its tasks, plus every
+// MCP server, plugin and skill it finds), so a newly added connector shows up as a new desk.
+const PARTNER = {
+  claude: { room: 'spacex', pre: 'cx', label: 'Claude', color: '#e8edf2', alt: '#f0a868', hair: '#222', op: 6 },
+  gemini: { room: 'blueorigin', pre: 'gm', label: 'Gemini', color: '#4da3ff', alt: '#7ad7c8', hair: '#0b2a4a', op: 7 },
+};
+// what the bays show before the first telemetry arrives
+const BASE_STATIONS = {
+  claude: [['coding', 'CODING', 'Coding'], ['research', 'RESEARCH', 'Deep research'], ['prototype', 'PROTOTYPE', 'Prototyping'], ['oneshot', 'ONE-SHOT', 'Complex one-shot']],
+  gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images']],
+};
+const KIND_LABEL = { task: 'Task', connector: 'Connector (MCP server)', plugin: 'Plugin', skill: 'Skill' };
+// ids from before the bays were split per task (saved agents, assignments, schedules, chats)
+const OLD_IDS = { spacex: 'cx-research', blueorigin: 'gm-research', 'spacex:sonnet': 'cx-research', 'spacex:opus': 'cx-oneshot' };
+const CAPS = [
+  ['chat', 'Everyday chat and planning'], ['coding', 'Coding and the terminal'], ['research', 'Research that needs the web'],
+  ['reasoning', 'Very hard reasoning'], ['image', 'Making pictures'], ['edit', 'Editing pictures'], ['video', 'Video'], ['speech', 'Speech'], ['uncensored', 'Uncensored chat'],
+];
+const DEFAULT_ASSIGN = { chat: 'flight', coding: 'flight', research: 'cx-research', reasoning: 'cx-oneshot', image: 'imaging', edit: 'imaging', video: 'video', speech: 'comms', uncensored: 'blackbox' };
+const ESCALATE = [
+  ['web', 'It needs current information from the web'], ['research', 'It is deep research or a long report'],
+  ['hard', 'It is very hard reasoning, math or code review'], ['asked', 'The person asks for Claude'],
+];
+
+// ------------------------------------------------------------------ world geometry (world pixels; one tile = 16)
+const T = 16;
+const ROOMS = {
+  caladan: { x: 0, y: 0, w: 640, h: 480, name: 'CALADAN · MISSION CONTROL', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
+  spacex: { x: 752, y: 40, w: 276, h: 220, name: 'SPACEX BAY · CLAUDE', floor: ['#22262d', '#272c34'], wall: '#101215', trim: '#6b7380', theme: 's' },
+  blueorigin: { x: 752, y: 300, w: 276, h: 220, name: 'BLUE ORIGIN BAY · GEMINI', floor: ['#0f2340', '#12284a'], wall: '#07111f', trim: '#2f6fb8', theme: 'b' },
+};
+const BOARD = { x: 168, y: 26, w: 304, h: 96 };
+const CORE = { x: 26, y: 150, w: 56, h: 250 };
+const DESK = { w: 80, h: 34 };
+const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 560 };
+const TILE = 40; // floor and wall tiles, in world pixels
+const OPW = 34, OPH = 45; // a seated operator, in world pixels
+
+// ------------------------------------------------------------------ view
+export class MissionControl {
+  constructor(ai) {
+    this.ai = ai;
+    this.state = this.load();
+    this.tel = null; this.telErr = '';
+    this.cam = { x: 0, y: 0, z: 1, fitted: false };
+    this.board = { lines: [], title: '', image: null, progress: null };
+    this.history = [];
+    this.sim = null;
+    this.waitSince = new Map();
+    this.lastTps = {};
+    loadArt();
+    ai.listeners.push((reply, ev, chat) => this.onChatEvent(reply, ev, chat));
+  }
+  load() {
+    let s = {}; try { s = JSON.parse(get(KEY) || '{}'); } catch { /* fresh */ }
+    const assign = { ...DEFAULT_ASSIGN, ...(s.assign || {}) }; for (const k in assign) assign[k] = OLD_IDS[assign[k]] || assign[k];
+    return { rooms: s.rooms || [], consoles: s.consoles || [], assign, escalate: s.escalate || ['web', 'research', 'asked'],
+      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, rosterOpen: s.rosterOpen !== false, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
+  }
+  save() { put(KEY, JSON.stringify(this.state)); }
+
+  // ------------------------------------------------------------ consoles (built-in + custom)
+  consoles() {
+    const custom = this.state.consoles.map((c) => ({ ...c, custom: true, chat: true, color: c.color || '#9ad', hair: '#333' }));
+    return [...CREW, ...this.stationConsoles(), ...custom];
+  }
+  con(id) { id = OLD_IDS[id] || id; return this.consoles().find((c) => c.id === id); }
+  partnerState(p, tel = this.view()) { const x = tel?.partners?.[p]; return typeof x === 'string' ? x : x?.state || (tel ? 'offline' : 'unknown'); }
+  stationConsoles(tel = this.view()) {
+    if (tel && this._st?.tel === tel) return this._st.list;
+    const list = Object.entries(PARTNER).flatMap(([p, P]) => {
+      const state = this.partnerState(p, tel);
+      const sts = tel?.partners?.[p]?.stations || BASE_STATIONS[p].map(([id, title, name]) => ({ id, title, name, kind: 'task' }));
+      return sts.map((s, slot) => ({
+        id: `${P.pre}-${s.id}`, title: s.title || String(s.name || s.id).toUpperCase().slice(0, 14), name: `${P.label} · ${s.name || s.id}`, role: s.role || '',
+        station: s, provider: p, modelId: s.modelId || `${p}:${s.id}`, slot, room: P.room, hair: P.hair, op: P.op,
+        color: (s.kind || 'task') === 'task' ? P.color : P.alt,
+        // FLIGHT's ask_claude hand-offs land at the research desk
+        remote: [s.modelId || `${p}:${s.id}`, ...(p === 'claude' && s.id === 'research' ? ['claude-opus', 'claude-sonnet'] : [])], handoff: p === 'claude' && s.id === 'research',
+        chat: state === 'ready' || (!tel && p === 'claude'),
+      }));
+    });
+    if (tel) this._st = { tel, list };
+    return list;
+  }
+  bayRect(id) {
+    const rows = (p) => Math.ceil(Math.max(1, this.stationConsoles().filter((c) => c.provider === p).length) / 2);
+    const sx = { ...ROOMS.spacex, h: Math.max(220, 60 + rows('claude') * 104) };
+    return id === 'spacex' ? sx : { ...ROOMS.blueorigin, y: sx.y + sx.h + 40, h: Math.max(220, 60 + rows('gemini') * 104) };
+  }
+  customTop() { const b = this.bayRect('blueorigin'); return Math.max(CUSTOM_ROOM.top, b.y + b.h + 60); }
+  roomRect(id) {
+    if (id === 'spacex' || id === 'blueorigin') return this.bayRect(id);
+    if (ROOMS[id]) return ROOMS[id];
+    const i = this.state.rooms.findIndex((r) => r.id === id); if (i < 0) return null;
+    const r = this.state.rooms[i];
+    return { x: (i % 3) * (CUSTOM_ROOM.w + CUSTOM_ROOM.gap), y: this.customTop() + Math.floor(i / 3) * (CUSTOM_ROOM.h + CUSTOM_ROOM.gap), w: CUSTOM_ROOM.w, h: CUSTOM_ROOM.h,
+      name: r.name.toUpperCase(), floor: shade2(r.color || '#2a3a4a'), wall: '#0b0f17', trim: r.color || '#3a5a7a', custom: true, theme: themeFor(r.color) };
+  }
+  deskPos(c) {
+    if (c.station) { const r = this.roomRect(c.room); return { x: r.x + 14 + (c.slot % 2) * 96, y: r.y + 62 + Math.floor(c.slot / 2) * 104 }; }
+    if (!c.custom) return { x: c.x, y: c.y };
+    const r = this.roomRect(c.room); if (!r) return null;
+    const idx = this.state.consoles.filter((x) => x.room === c.room).indexOf(this.state.consoles.find((x) => x.id === c.id));
+    return { x: r.x + 14 + (idx % 3) * 96, y: r.y + 62 + Math.floor(idx / 3) * 104 };
+  }
+  // which models back a console, with their live state
+  modelsOf(c, tel = this.view()) {
+    if (!tel) return [];
+    if (c.alias) return tel.models.filter((m) => m.aliases?.some((a) => c.alias.includes(a)));
+    if (c.custom && c.model && !c.model.startsWith('claude')) return tel.models.filter((m) => m.id === c.model || m.aliases?.includes(c.model));
+    return [];
+  }
+  chatModel(c) { // the model id a chat with this console uses
+    if (c.station) return c.modelId;
+    if (c.custom) return c.model;
+    return this.modelsOf(c)[0]?.id || (c.alias || [])[0];
+  }
+  status(c, tel = this.view()) {
+    if (!tel) return { key: 'unknown', label: 'No signal' };
+    const acts = tel.activity || [];
+    const busyLocal = this.ai.busy && this.ai.chat()?.mission === c.id;
+    if (c.station) {
+      const ps = this.partnerState(c.provider, tel);
+      if (ps !== 'ready') return { key: 'offline', label: ps === 'signed-out' ? 'Sign in needed' : ps === 'error' ? 'Error' : 'Offline' };
+      const mine = acts.filter((a) => c.remote.includes(a.model) || (c.handoff && a.console === 'spacex'));
+      const w = mine.find((a) => a.waiting); if (w) return { key: 'waiting', label: 'Awaiting Allow', detail: w.detail };
+      const n = mine.length + (busyLocal ? 1 : 0);
+      return n ? { key: 'busy', label: `In flight · ${n}`, detail: mine[0]?.detail } : { key: 'cloud', label: 'Cloud ready' };
+    }
+    if (c.remote || (c.custom && String(c.model).startsWith('claude'))) {
+      const ids = c.remote || [c.model];
+      const n = acts.filter((a) => ids.includes(a.model)).length + (busyLocal ? 1 : 0);
+      return n ? { key: 'busy', label: `In flight · ${n}` } : { key: 'cloud', label: 'Cloud ready' };
+    }
+    if (c.terminal) {
+      const t = acts.find((a) => a.console === 'sysops');
+      if (t?.waiting) return { key: 'waiting', label: 'Awaiting Allow', detail: t.detail };
+      if (t) return { key: 'busy', label: 'Running', detail: t.detail };
+      return tel.terminal?.length ? { key: 'ready', label: 'Standing by' } : { key: 'offline', label: 'Locked' };
+    }
+    const ms = this.modelsOf(c, tel); const ids = new Set(ms.flatMap((m) => [m.id, ...(m.aliases || [])]));
+    const act = acts.find((a) => ids.has(a.model) || (a.console === c.id));
+    if (ms.some((m) => m.state === 'starting')) return { key: 'swapping', label: 'Loading', detail: act?.detail };
+    if (act || busyLocal) return { key: 'busy', label: act?.kind === 'video' && act.progress != null ? `Rendering ${Math.round(act.progress * (act.progress <= 1 ? 100 : 1))}%` : 'Working', detail: act?.detail };
+    if (ms.some((m) => m.state === 'ready')) return { key: 'ready', label: 'Loaded' };
+    // a chat model pushed out while a heavy model loads
+    if (c.chat && tel.models.some((m) => m.state === 'starting' && m.gpuMB >= 20000)) return { key: 'swapping', label: 'Unloaded (swapping)' };
+    return { key: 'sleep', label: ms.length ? 'Unloaded' : 'Not installed' };
+  }
+  view() { return this.sim?.tel ? this.sim.tel(this.tel) : this.tel; }
+
+  // ------------------------------------------------------------ chat hooks
+  // extra fields the chat request gets when it comes from Mission Control
+  extraFor(chat) {
+    const c = this.con(chat.mission); if (!c) return null;
+    const lines = [];
+    if (c.id === 'flight') {
+      lines.push('You are FLIGHT, the lead director of the household\'s AI mission control. You plan, answer, and hand work to other consoles when that is better.');
+      const owner = (k) => { const v = this.state.assign[k] || ''; const [id, sub] = v.split(':'); const cc = this.con(id); return cc ? `${cc.title}${sub ? ` (${sub})` : ''}` : v; };
+      lines.push(`Who owns what: ${CAPS.map(([k, l]) => `${l} → ${owner(k)}`).join('; ')}.`);
+      const esc_ = this.state.escalate.map((k) => ESCALATE.find((e) => e[0] === k)?.[1]).filter(Boolean);
+      lines.push(esc_.length ? `Hand work to SPACEX (ask_claude, model ${this.state.claudeDefault} unless the task is very hard) when: ${esc_.join('; ')}. Otherwise handle it yourself.` : 'Only hand work to SPACEX when the person asks.');
+      lines.push('Video and speech are made in the Video and Voice consoles; tell the person to use those tabs.');
+    }
+    if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
+    const local = !c.station && !String(chat.model).startsWith('claude');
+    const perms = c.custom ? c.perms || {} : { terminal: true, delegate: c.id === 'flight' };
+    return { system: lines.join('\n'), body: local ? { delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
+  }
+  onChatEvent(reply, ev, chat) {
+    if (!chat?.mission && this.ai.tab !== 'mission') return;
+    if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
+    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → SPACEX [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
+    if (ev.type === 'tool' && ev.image) this.pushHistory('IMAGING · picture ready', ev.path || '', ev.image);
+    if (ev.type === 'done' && ev.tokensPerSecond) this.lastTps[chat.model] = ev.tokensPerSecond;
+    if (ev.type === 'done' || ev.type === 'error') { this.pushHistory(`${this.con(chat.mission)?.title || 'CHAT'} · reply ${ev.type === 'error' ? 'failed' : 'done'}`, ev.type === 'error' ? ev.message : reply.content.slice(-4000)); this.paintSide(); }
+    if (ev.type === 'tool') this.paintApproval();
+  }
+  pushHistory(title, text, image) {
+    this.history.unshift({ at: Date.now(), title, text: String(text || ''), image: image || null });
+    this.history = this.history.slice(0, 60);
+  }
+
+  // ------------------------------------------------------------ layout
+  render(body) {
+    this.body = body;
+    body.innerHTML = `<div class="mc${this.state.sidebar ? '' : ' mc-collapsed'}">
+      <div class="mc-main">
+        <div class="mc-hud">
+          <div class="mc-vram" title="Fast GPU memory: what the router has reserved for loaded models, out of its 60 GB budget. The red line is the 65 GB edge; past it models spill into slow shared memory.">
+            <span class="mc-k">VRAM</span><div class="mc-bar"><i class="mc-res"></i><i class="mc-live"></i><b class="mc-cliff"></b></div><span class="mc-v">–</span></div>
+          <span class="mc-pill mc-net">–</span><span class="mc-pill mc-who">–</span>
+          <label class="mc-pill mc-termpill" title="Lets FLIGHT and BLACKBOX run commands and edit files on the home PC. Everyday steps run straight away; risky ones wait for Allow."><input type="checkbox" data-term> Terminal</label>
+          <span class="mc-alert hidden"></span>
+          <span class="mc-sp"></span>
+          <button class="mc-pill mc-ghost" data-mc="fit" title="Fit the whole facility">Fit</button>
+          <button class="mc-pill mc-ghost" data-mc="demo" title="Simulate scenarios (nothing real runs)">Demo</button>
+          <button class="mc-pill mc-ghost mc-sidetoggle" data-mc="side" title="Show or hide the command panel">${this.state.sidebar ? '⇥' : '⇤'}</button>
+        </div>
+        <div class="mc-world"><canvas></canvas>
+          <div class="mc-approve hidden"></div>
+          <div class="mc-demo hidden">
+            <b>DEMO</b>
+            <button data-sim="coding">Local chat + coding</button><button data-sim="swap">VRAM swap to video</button><button data-sim="spacex">Escalate to SpaceX</button>
+            <button data-sim="spill">Spillover warning</button><button data-sim="approve">Allow request</button><button data-sim="stop">Stop</button>
+          </div>
+          <div class="mc-drawer hidden"></div>
+          <div class="mc-tip hidden"></div>
+        </div>
+      </div>
+      <aside class="mc-side">
+        <div class="mc-ctl">
+          <button class="btn sm" data-mc="log">Terminal log</button><button class="btn sm" data-mc="sched">Scheduler</button>
+          <button class="btn sm" data-mc="assign">Assignments</button><button class="btn sm mc-accent" data-mc="build">Expand world</button>
+        </div>
+        <section class="mc-sec mc-roster-sec"><button class="mc-sech" data-mc="roster-t"><span>Flight roster</span><i>${this.state.rosterOpen ? '▾' : '▸'}</i></button><div class="mc-roster${this.state.rosterOpen ? '' : ' hidden'}"></div></section>
+        <section class="mc-sec mc-chat-sec${this.state.chatOpen ? '' : ' shut'}"><div class="mc-sech mc-chath"><button class="linkbtn" data-mc="chat-t"><span>Chat</span> <i>${this.state.chatOpen ? '▾' : '▸'}</i></button>
+          <select data-mc-agent aria-label="Talk to"></select><button class="icon-btn" data-mc="newchat" title="New chat">＋</button></div>
+          <div class="mc-chatbody${this.state.chatOpen ? '' : ' hidden'}">
+            <div class="ai-msgs mc-msgs"></div>
+            <div class="mc-comp"><div class="ai-att"></div><div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (FLIGHT can see)">＋</button>
+              <textarea rows="1" placeholder="Brief the Flight Director…"></textarea>
+              <button class="btn primary" data-mc="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
+          </div></section>
+      </aside>
+      <button class="mc-expand${this.state.sidebar ? ' hidden' : ''}" data-mc="side" title="Show the command panel">⇤</button>
+    </div>`;
+    const root = body.querySelector('.mc');
+    root.addEventListener('click', (e) => this.click(e));
+    root.addEventListener('keydown', (e) => { if (e.target.matches('.mc-comp textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); this.send(); } });
+    root.addEventListener('input', (e) => { if (e.target.matches('.mc-comp textarea')) this.ai.grow(e.target); });
+    root.addEventListener('change', (e) => { if (e.target.matches('[data-mc-agent]')) { this.state.agent = e.target.value; this.save(); this.paintAgentNote(); } });
+    this.canvas = root.querySelector('canvas');
+    this.setupCanvas();
+    this.fillAgents(); this.openChat(); this.paintSide(); this.paintHud(); this.paintApproval();
+    this.start();
+  }
+  start() {
+    this.visible = true;
+    clearInterval(this._poll); this._poll = setInterval(() => this.poll(), 3000); this.poll();
+    clearInterval(this._tick); this._tick = setInterval(() => this.paintApproval(), 1000);
+    cancelAnimationFrame(this._raf); const loop = () => { if (!this.visible) return; this.draw(); this._raf = requestAnimationFrame(loop); }; loop();
+  }
+  stop() { this.visible = false; clearInterval(this._poll); clearInterval(this._tick); cancelAnimationFrame(this._raf); }
+  async poll() {
+    if (!this.visible) return;
+    try { this.tel = await this.ai.api('/api/telemetry'); this.telErr = ''; } catch (e) { this.telErr = e.message; }
+    this.paintHud(); this.paintSide(); this.inspectRefresh();
+  }
+
+  // ------------------------------------------------------------ HUD
+  paintHud() {
+    const b = this.body; if (!b?.isConnected) return;
+    const tel = this.view();
+    const v = b.querySelector('.mc-v'), res = b.querySelector('.mc-res'), live = b.querySelector('.mc-live'), cliff = b.querySelector('.mc-cliff');
+    if (tel) {
+      const max = (tel.carveoutMB || 65358) * 1.05, budget = tel.pools?.gpu || 60000;
+      res.style.width = `${Math.min(100, (tel.reservedMB / max) * 100)}%`;
+      res.classList.toggle('over', tel.reservedMB > budget);
+      const ded = tel.gpu?.dedicatedMB;
+      live.style.left = `${Math.min(100, ((ded || 0) / max) * 100)}%`; live.classList.toggle('hidden', ded == null);
+      cliff.style.left = `${((tel.carveoutMB || 65358) / max) * 100}%`;
+      v.textContent = `${GB(tel.reservedMB)} / ${GB(budget)} GB`;
+      v.title = ded != null ? `Reserved by the router: ${GB(tel.reservedMB)} GB. Sitting in fast memory right now: ${GB(ded)} GB (Windows pages idle models out; they come back on first use). Held by model processes in all: ${GB(tel.gpu.committedMB || 0)} GB.` : '';
+    }
+    const net = b.querySelector('.mc-net');
+    const ok = this.ai.conn === 'ok' && !this.telErr;
+    net.className = `mc-pill mc-net ${ok ? (tel?.serverUp ? 'ok' : 'warn') : 'bad'}`;
+    net.textContent = ok ? (tel?.serverUp ? '● Tailscale · gateway' : '● Gateway · models off') : '● No link';
+    net.title = ok ? 'Reaching the home PC privately over Tailscale; the gateway checked your Google sign-in.' : (this.telErr || this.ai.conn || '');
+    const who = b.querySelector('.mc-who'); const me = this.ai.me;
+    who.textContent = me?.name ? `◉ ${me.name.split(' ')[0]}` : '◉ signed in'; who.title = 'Signed in with Google; the gateway lets in the household\'s two accounts.';
+    const tp = b.querySelector('.mc-termpill'); const anyTerm = !!(tel?.terminal?.length || this.ai.me?.terminal?.length);
+    tp.classList.toggle('hidden', !anyTerm); tp.querySelector('input').checked = get('hearth:aiTerminal') !== '0';
+    const al = b.querySelector('.mc-alert'); const sp = this.spill(tel);
+    al.classList.toggle('hidden', !sp);
+    if (sp) al.innerHTML = `⚠ ${esc(sp)} <button class="linkbtn" data-mc="unload-pick">Unload model</button> <button class="linkbtn" data-mc="flush">Flush VRAM</button>`;
+    b.querySelector('[data-mc=demo]').classList.toggle('on', !!this.sim);
+  }
+  spill(tel) {
+    if (!tel) return '';
+    const s = (tel.guard || []).filter((g) => g.kind === 'spill').pop();
+    if (s) return `Slow memory: ${s.text.split(':')[0]} spilled out of fast VRAM`;
+    if (tel.gpu?.dedicatedMB > (tel.carveoutMB || 65358) - 400) return `Fast VRAM is full (${GB(tel.gpu.dedicatedMB)} GB); models may run ~2.5× slower`;
+    return '';
+  }
+
+  // ------------------------------------------------------------ sidebar
+  fillAgents() {
+    const sel = this.body.querySelector('[data-mc-agent]'); if (!sel) return;
+    const opts = this.consoles().filter((c) => c.chat && !c.partner).map((c) => `<option value="${esc(c.id)}">${esc(c.title)} · ${esc(c.name)}</option>`);
+    sel.innerHTML = opts.join('');
+    sel.value = this.con(this.state.agent)?.chat ? this.state.agent : 'flight';
+  }
+  paintAgentNote() {
+    const ta = this.body?.querySelector('.mc-comp textarea'); const c = this.con(this.state.agent); if (!ta || !c) return;
+    ta.placeholder = c.id === 'flight' ? 'Brief the Flight Director…' : `Message ${c.title}…`;
+  }
+  openChat() { // show the latest Mission chat with the chosen console, or an empty one
+    const c = this.ai.chat();
+    if (!c || !c.mission) this.ai.chatId = this.ai.chats.find((x) => x.mission)?.id || null;
+    const cur = this.ai.chat(); if (cur?.mission && this.con(cur.mission)) { this.state.agent = this.con(cur.mission).id; const s = this.body.querySelector('[data-mc-agent]'); if (s) s.value = cur.mission; }
+    this.ai.paintMsgs(); this.ai.paintAttach(); this.paintBusy(); this.paintAgentNote();
+    const box = this.body.querySelector('.mc-msgs');
+    if (box && !cur) box.innerHTML = '<div class="ai-hello"><div class="big">🛰</div><p>Mission Control is live. Brief FLIGHT here, or click any console in the room.</p></div>';
+  }
+  paintBusy() {
+    const busy = !!this.ai.busy;
+    this.body?.querySelector('[data-mc=send]')?.classList.toggle('hidden', busy && this.ai.busy.chatId === this.ai.chatId);
+    this.body?.querySelector('.mc-comp [data-act=stop]')?.classList.toggle('hidden', !(busy && this.ai.busy.chatId === this.ai.chatId));
+  }
+  async send() {
+    const ai = this.ai;
+    if (ai.busy) return toast('Wait for the current answer, or press Stop');
+    const ta = this.body.querySelector('.mc-comp textarea'); const text = ta.value.trim(); if (!text && !ai.attach.length) return;
+    const c = this.con(this.state.agent) || this.con('flight');
+    const model = this.chatModel(c); if (!model) return toast(`${c.title} has no model to answer with`, 'err');
+    let chat = ai.chat();
+    if (!chat || chat.mission !== c.id) { chat = { id: uid(), title: '', model, mission: c.id, messages: [], updated: Date.now() }; ai.chats.unshift(chat); ai.chatId = chat.id; }
+    chat.model = model;
+    chat.messages.push({ role: 'user', content: text, ...(ai.attach.length ? { images: ai.attach } : {}), at: Date.now() });
+    if (!chat.title) chat.title = `${c.title}: ${(text || 'Picture').replace(/\s+/g, ' ').slice(0, 50)}`;
+    ta.value = ''; ai.grow(ta); ai.attach = []; ai.paintAttach();
+    this.pushHistory(`YOU → ${c.title}`, text);
+    const p = ai.run(chat); this.paintBusy(); await p; this.paintBusy(); this.paintSide();
+  }
+  paintSide() {
+    const box = this.body?.querySelector('.mc-roster'); if (!box) return;
+    const tel = this.view();
+    box.innerHTML = this.consoles().map((c) => {
+      const st = this.status(c, tel); const ms = this.modelsOf(c, tel);
+      const sched = (tel?.schedules || []).filter((s) => s.console === c.id && s.active);
+      const tps = ms.map((m) => this.lastTps[m.id]).find(Boolean);
+      const ticker = st.detail || (tps ? `${tps} tok/s last reply` : c.speed || '');
+      return `<button class="mc-ri" data-mc="inspect" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rt">${esc(ticker)}</span></button>`;
+    }).join('');
+    this.paintBusy();
+  }
+
+  // ------------------------------------------------------------ approval banner
+  pending() {
+    const r = this.ai.busy?.reply; const p = r?.parts?.find((x) => x.t === 'tool' && x.state === 'waiting');
+    if (p) return { ...p, since: this.waitSince.get(p.id) || Date.now(), real: true };
+    if (this.sim?.approval) return this.sim.approval;
+    return null;
+  }
+  paintApproval() {
+    const el = this.body?.querySelector('.mc-approve'); if (!el) return;
+    const p = this.pending();
+    if (!p) { el.classList.add('hidden'); el.dataset.id = ''; return; }
+    const left = Math.round((p.since + 600_000 - Date.now()) / 1000);
+    if (el.dataset.id !== p.id) {
+      el.dataset.id = p.id;
+      el.innerHTML = `<div class="mc-ah">⚠ SYSOPS REQUESTS AUTHORIZATION <span class="mc-cd"></span></div>
+        <div class="mc-why">${esc((p.reasons || []).join(' · '))}</div><pre>${esc(p.input || '')}</pre>${p.cwd ? `<div class="mc-path">in ${esc(p.cwd)}</div>` : ''}
+        <div class="mc-ab"><button class="btn primary" data-mc="allow" data-id="${esc(p.id)}">ALLOW</button><button class="btn" data-mc="deny" data-id="${esc(p.id)}">DENY</button>${p.real ? '' : '<span class="muted sm">Demo: nothing runs</span>'}</div>`;
+    }
+    el.querySelector('.mc-cd').textContent = `auto-skip in ${mmss(left)}`;
+    el.classList.remove('hidden');
+  }
+
+  // ------------------------------------------------------------ clicks
+  click(e) {
+    const sim = e.target.closest('[data-sim]'); if (sim) return this.simulate(sim.dataset.sim);
+    const t = e.target.closest('[data-mc]'); if (!t) return;
+    const a = t.dataset.mc, id = t.dataset.id;
+    const acts = {
+      side: () => { this.state.sidebar = !this.state.sidebar; this.save(); this.body.querySelector('.mc').classList.toggle('mc-collapsed', !this.state.sidebar); this.body.querySelector('.mc-expand').classList.toggle('hidden', this.state.sidebar); this.body.querySelector('.mc-sidetoggle').textContent = this.state.sidebar ? '⇥' : '⇤'; setTimeout(() => this.resize(), 260); },
+      fit: () => this.fit(),
+      demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
+      'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; },
+      'chat-t': () => { this.state.chatOpen = !this.state.chatOpen; this.save(); this.body.querySelector('.mc-chatbody').classList.toggle('hidden', !this.state.chatOpen); this.body.querySelector('.mc-chat-sec').classList.toggle('shut', !this.state.chatOpen); t.querySelector('i').textContent = this.state.chatOpen ? '▾' : '▸'; },
+      newchat: () => { this.ai.chatId = null; this.openChat(); this.body.querySelector('.mc-comp textarea').focus(); },
+      send: () => this.send(),
+      inspect: () => this.inspect(id),
+      allow: () => this.answer(id, true), deny: () => this.answer(id, false),
+      log: () => this.showLog(), sched: () => this.showScheduler(), assign: () => this.showAssign(), build: () => this.showBuilder(),
+      'unload-pick': () => this.unloadPick(), flush: () => this.flush(),
+      'drawer-x': () => this.closeDrawer(),
+      load: () => this.modelAction(id, 'load'), unload: () => this.modelAction(id, 'unload'),
+      talk: () => { this.state.agent = id; this.save(); if (!this.state.sidebar) this.click({ target: this.body.querySelector('[data-mc=side]') }); this.fillAgents(); if (this.ai.chat()?.mission !== id) this.ai.chatId = null; this.openChat(); this.closeDrawer(); this.body.querySelector('.mc-comp textarea')?.focus(); },
+      tab: () => this.ai.setTab(id),
+      'sched-for': () => { this.closeDrawer(); this.showScheduler({ console: id }); },
+      'edit-con': () => { this.closeDrawer(); this.showBuilder(id); },
+      board: () => this.showBoard(),
+    };
+    acts[a]?.();
+  }
+  async answer(id, allow) {
+    if (this.sim?.approval?.id === id) { this.sim.approval = null; toast(`Demo: ${allow ? 'allowed' : 'denied'}; nothing ran`); this.paintApproval(); return; }
+    await this.ai.answerTool(id, allow); this.paintApproval();
+  }
+  async modelAction(id, what) {
+    try { await this.ai.api(`/api/models/${encodeURIComponent(id)}/${what}`, { method: 'POST' }); toast(what === 'load' ? 'Loading…' : 'Unloaded', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    this.poll(); setTimeout(() => this.inspectRefresh(), 600);
+  }
+  unloadPick() {
+    const tel = this.view(); const loaded = (tel?.models || []).filter((m) => m.state === 'ready' || m.state === 'starting');
+    if (!loaded.length) return toast('Nothing is loaded');
+    const body = h(`<div class="mc-list">${loaded.map((m) => `<button class="btn block" data-id="${esc(m.id)}">${esc(m.name)} · ${GB(m.gpuMB)} GB</button>`).join('')}<p class="muted sm">The next request to it loads it fresh into fast memory.</p></div>`);
+    const md = modal('Unload a model', body);
+    body.addEventListener('click', (e) => { const b = e.target.closest('[data-id]'); if (b) { md.close(); this.modelAction(b.dataset.id, 'unload'); } });
+  }
+  async flush() {
+    if (!(await confirmBox('Unload every model on the home PC? Anything running stops, and each model reloads on its next request (chat takes about 20–60 s).', 'Flush VRAM', true))) return;
+    try { const r = await this.ai.api('/api/models/unload-all', { method: 'POST' }); toast(`Unloaded ${r.unloaded.length} model(s)`, 'ok'); } catch (e) { toast(e.message, 'err'); }
+    this.poll();
+  }
+
+  // ------------------------------------------------------------ inspector drawer
+  inspect(id) { this.drawerId = id; this.inspectRefresh(true); }
+  closeDrawer() { this.drawerId = null; this.body.querySelector('.mc-drawer').classList.add('hidden'); }
+  inspectRefresh(force) {
+    const d = this.body?.querySelector('.mc-drawer'); if (!d || !this.drawerId) return;
+    if (!force && d.classList.contains('hidden')) return;
+    const c = this.con(this.drawerId); if (!c) return this.closeDrawer();
+    const tel = this.view(); const st = this.status(c, tel); const ms = this.modelsOf(c, tel);
+    const owns = CAPS.filter(([k]) => (this.state.assign[k] || '').split(':')[0] === c.id).map(([, l]) => l);
+    const sched = (tel?.schedules || []).filter((s) => s.console === c.id);
+    const remote = (c.remote || []).map((id) => tel?.remote?.find((r) => r.id === id)).filter(Boolean);
+    d.innerHTML = `<div class="mc-dh"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="muted">${esc(c.name)}</span><button class="icon-btn" data-mc="drawer-x" title="Close">✕</button></div>
+      <p class="sm">${esc(c.custom ? c.prompt?.slice(0, 200) || 'Custom console' : c.role)}</p>
+      ${c.station && st.key === 'offline' ? `<p class="sm mc-warn">${c.provider === 'gemini' ? (st.label === 'Sign in needed' ? 'Gemini is not signed in on the home PC. Sign in once by running agy there (Antigravity CLI) and choosing Google sign-in.' : 'Antigravity CLI is not answering on the home PC.') : 'Claude Code is not installed where the gateway expects it.'}</p>` : ''}
+      <div class="mc-kv"><span>Status</span><b>${esc(st.label)}</b>${st.detail ? `<span>Now</span><b class="mc-wrap">${esc(st.detail)}</b>` : ''}
+        ${c.speed ? `<span>Speed</span><b>${esc(c.speed)}</b>` : ''}
+        ${ms.length ? `<span>VRAM</span><b>${ms.map((m) => `${GB(m.gpuMB)} GB`).join(' + ')}</b>` : ''}
+        ${c.station ? `<span>Kind</span><b>${esc(KIND_LABEL[c.station.kind] || 'Task')}</b>${c.station.model ? `<span>Model</span><b>Claude ${esc(c.station.model[0].toUpperCase() + c.station.model.slice(1))}</b>` : ''}<span>Tools</span><b>${esc(c.station.work ? (this.view()?.claudeWork ? 'files and commands in the workspace; risky steps wait for Allow' : 'none for this account (no terminal access)') : c.station.images ? 'draws pictures into its own folder' : c.provider === 'claude' ? 'web search and web pages' : 'Google Search')}</b>` : ''}
+        ${c.custom ? `<span>Backed by</span><b>${esc(c.model)}</b><span>Tools</span><b>${[c.perms?.terminal && 'terminal', c.perms?.delegate && 'hand-offs'].filter(Boolean).join(', ') || 'none'}</b>` : ''}
+        ${owns.length ? `<span>Owns</span><b>${esc(owns.join(', '))}</b>` : ''}</div>
+      ${ms.length ? `<div class="mc-models">${ms.map((m) => `<div class="mc-mrow"><i class="mc-dot ${m.state === 'ready' ? 'ready' : m.state === 'starting' ? 'swapping' : 'sleep'}"></i><span>${esc(m.name)}</span><small>${esc(m.state)}</small>${m.state === 'ready' || m.state === 'starting' ? `<button class="btn sm" data-mc="unload" data-id="${esc(m.id)}">Unload</button>` : `<button class="btn sm" data-mc="load" data-id="${esc(m.id)}">Load</button>`}</div>`).join('')}</div>` : ''}
+      ${remote.length ? `<div class="mc-models">${remote.map((r) => `<div class="mc-mrow"><i class="mc-dot ${r.inFlight ? 'busy' : st.key === 'offline' ? 'offline' : 'cloud'}"></i><span>${esc(r.name)}</span><small>${r.inFlight ? `${r.inFlight} in flight` : st.key === 'offline' ? 'offline' : 'ready'}</small></div>`).join('')}</div>` : ''}
+      ${sched.length ? `<div class="mc-sub">Scheduled</div>${sched.map((s) => `<div class="sm">⏱ ${esc(s.name)} · ${s.running ? 'running now' : s.nextRun && s.active ? until(s.nextRun) : 'paused'}</div>`).join('')}` : ''}
+      <div class="mc-dact">
+        ${c.chat && !c.partner ? `<button class="btn primary sm" data-mc="talk" data-id="${esc(c.id)}">Chat with ${esc(c.title)}</button>` : ''}
+        ${c.tab ? `<button class="btn sm" data-mc="tab" data-id="${c.tab}">Open ${c.tab === 'image' ? 'Pictures' : c.tab === 'video' ? 'Video' : 'Voice'}</button>` : ''}
+        ${c.terminal ? '<button class="btn sm" data-mc="log">Terminal log</button>' : ''}
+        ${c.chat && !c.partner ? `<button class="btn sm" data-mc="sched-for" data-id="${esc(c.id)}">Schedule a task</button>` : ''}
+        ${c.custom ? `<button class="btn sm" data-mc="edit-con" data-id="${esc(c.id)}">Edit</button>` : ''}
+      </div>`;
+    d.classList.remove('hidden');
+  }
+
+  // ------------------------------------------------------------ Big Board
+  boardContent() {
+    const now = Date.now();
+    if (this.sim?.board) return this.sim.board(now);
+    const r = this.ai.busy?.reply; const chat = this.ai.busy && this.ai.chats.find((c) => c.id === this.ai.busy.chatId);
+    const who = this.con(chat?.mission)?.title || (chat ? (this.ai.model(chat.model)?.name || chat.model) : '');
+    if (r) {
+      const tool = [...(r.parts || [])].reverse().find((p) => p.t === 'tool');
+      if (tool && tool.state === 'waiting') return { title: `${who} ▸ AWAITING ALLOW`, lines: wrap(tool.input, 6), tone: 'warn' };
+      if (tool && tool.state === 'running') {
+        if (tool.to === 'spacex') return { title: `${who} → SPACEX [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
+        if (tool.to === 'imaging') return { title: `${who} → IMAGING [${tool.target || ''}]`, lines: [...wrap(tool.input, 3), '', 'DRAWING…'], tone: 'img' };
+        return { title: `SYSOPS ▶ ${String(tool.input).split('\n')[0].slice(0, 60)}`, lines: tail(tool.output || '', 6), tone: 'term', mono: true };
+      }
+      if (tool?.image) return { title: 'IMAGING · PICTURE READY', lines: [], image: tool.image };
+      const text = r.content || r.reasoning || r.status || 'thinking…';
+      return { title: `${who} ▸ ${r.content ? 'TRANSMITTING' : 'THINKING'}`, lines: tail(text, 6) };
+    }
+    const acts = this.view()?.activity || [];
+    const vid = acts.find((a) => a.kind === 'video'); const img = acts.find((a) => a.kind === 'image'); const any = acts[0];
+    if (vid) { const p = vid.progress != null ? (vid.progress <= 1 ? vid.progress * 100 : vid.progress) : null; return { title: `VIDEO · LTX-2.5 · ${vid.who}`, lines: wrap(vid.detail || '', 3), progress: p }; }
+    if (img) return { title: `IMAGING · ${img.who}`, lines: [...wrap(img.detail || '', 3), '', 'DRAWING…'], tone: 'img' };
+    if (any) return { title: `${(any.model || '').toUpperCase()} · ${any.who}`, lines: wrap(any.detail || `${any.kind} in progress`, 4) };
+    const last = this.history.find((x) => x.image && now - x.at < 120_000);
+    if (last) return { title: 'IMAGING · LATEST PICTURE', lines: [], image: last.image };
+    const tel = this.view();
+    return { title: 'CALADAN MISSION CONTROL', lines: ['ALL STATIONS NOMINAL', '', tel ? `VRAM RESERVED  ${GB(tel.reservedMB)} / ${GB(tel.pools?.gpu || 60000)} GB` : 'ACQUIRING SIGNAL…', new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })], tone: 'idle' };
+  }
+  showBoard() {
+    const body = h(`<div class="mc-theater"><div class="mc-live-b"></div><div class="mc-sub">History</div><div class="mc-hist"></div></div>`);
+    const paint = () => {
+      const b = this.boardContent();
+      body.querySelector('.mc-live-b').innerHTML = `<b>${esc(b.title)}</b>${b.image ? `<img src="${esc(b.image)}" alt="">` : `<pre>${esc(b.lines.join('\n'))}</pre>`}${b.progress != null ? `<div class="mc-prog"><i style="width:${b.progress}%"></i></div>` : ''}`;
+    };
+    paint();
+    body.querySelector('.mc-hist').innerHTML = this.history.map((x, i) => `<details${i ? '' : ' open'}><summary><b>${esc(x.title)}</b> <span class="muted sm">${ago(x.at)}</span></summary>
+      ${x.image ? `<img src="${esc(x.image)}" alt=""><a class="btn sm" download="mission-${x.at}.png" href="${esc(x.image)}">Download</a>` : ''}${x.text ? `<pre>${esc(x.text)}</pre><button class="btn sm" data-copy="${i}">Copy</button>` : ''}</details>`).join('') || '<p class="muted sm">Nothing yet this visit.</p>';
+    body.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) navigator.clipboard.writeText(this.history[+c.dataset.copy].text).then(() => toast('Copied', 'ok')); });
+    const t = setInterval(() => { if (!body.isConnected) return clearInterval(t); paint(); }, 1000);
+    modal('The Big Board', body, { wide: true });
+  }
+
+  // ------------------------------------------------------------ terminal log
+  async showLog() {
+    const body = h(`<div class="mc-log"><div class="ai-row"><input placeholder="Filter (e.g. declined, approved, Remove-Item)" class="mc-filter"><button class="btn sm" data-r>Refresh</button></div><div class="mc-logl">Loading…</div>
+      <p class="muted sm">The terminal log on the home PC: every step the models ran or tried. Prompts are never logged.</p></div>`);
+    let lines = [];
+    const paint = () => {
+      const f = body.querySelector('.mc-filter').value.toLowerCase();
+      body.querySelector('.mc-logl').innerHTML = lines.filter((l) => !f || l.toLowerCase().includes(f)).reverse().map((l) => {
+        const how = /\s(auto|approved|declined|handoff)\s/.exec(l)?.[1] || '';
+        return `<div class="mc-ll ${how}">${esc(l)}</div>`;
+      }).join('') || '<p class="muted sm">No entries.</p>';
+    };
+    const load = async () => { try { lines = (await this.ai.api('/api/terminal-log?lines=800')).lines; } catch (e) { lines = []; body.querySelector('.mc-logl').textContent = e.message; return; } paint(); };
+    body.querySelector('.mc-filter').addEventListener('input', paint);
+    body.querySelector('[data-r]').onclick = load;
+    modal('Terminal log', body, { wide: true });
+    load();
+  }
+
+  // ------------------------------------------------------------ scheduler
+  async showScheduler(preset) {
+    const body = h(`<div class="mc-sched"><div class="mc-sl">Loading…</div><div class="mc-sf"></div>
+      <p class="muted sm">Tasks run on the home PC, even with every browser closed. A scheduled run can't ask you for Allow, so risky terminal steps are declined automatically.</p></div>`);
+    let list = [];
+    const agents = this.consoles().filter((c) => c.chat && !c.partner);
+    const agentOpts = (sel) => [...agents.map((c) => [`${c.id}|${this.chatModel(c)}`, `${c.title} · ${c.name}`])]
+      .map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
+    const paintList = () => {
+      body.querySelector('.mc-sl').innerHTML = list.length ? list.map((s) => `<div class="mc-srow">
+        <div class="mc-sh"><label class="mc-sw" title="Active"><input type="checkbox" data-act-id="${s.id}"${s.active ? ' checked' : ''}></label><b>${esc(s.name)}</b>
+          <span class="chip">${esc(this.con(s.console)?.title || s.agent)}</span><span class="muted sm">${s.kind === 'cron' ? `cron ${esc(s.cron)}` : `every ${s.everyMinutes} min`}</span>
+          <span class="mc-sp"></span><span class="sm">${s.running ? '▶ running' : s.active && s.nextRun ? `next ${until(s.nextRun)}` : 'paused'}</span></div>
+        <div class="muted sm">${s.lastRun ? `last run ${ago(s.lastRun)} · ${s.lastStatus === 'ok' ? '✓ ok' : s.lastStatus === 'error' ? '✕ error' : '…'}` : 'not run yet'}${s.terminal ? ' · terminal' : ''}</div>
+        ${s.lastOutput ? `<details><summary class="sm">Last result</summary><pre>${esc(s.lastOutput)}</pre></details>` : ''}
+        <div class="ai-row"><button class="btn sm" data-run="${s.id}">Run now</button><button class="btn sm" data-edit="${s.id}">Edit</button><button class="btn sm danger" data-del="${s.id}">Delete</button></div></div>`).join('') : '<p class="muted sm">No scheduled tasks yet.</p>';
+    };
+    const form = (s = {}) => {
+      const sel = s.id ? `${s.console}|${s.agent}` : preset?.console ? agentOpts('').match(new RegExp(`value="(${preset.console}\\|[^"]+)"`))?.[1] : `flight|${this.chatModel(this.con('flight'))}`;
+      body.querySelector('.mc-sf').innerHTML = `<div class="form mc-sform"><div class="mc-sub">${s.id ? 'Edit task' : 'New task'}</div>
+        <label>Name<input name="name" value="${esc(s.name || '')}" placeholder="Morning briefing"></label>
+        <label>Agent<select name="agent">${agentOpts(sel)}</select></label>
+        <label>What to do<textarea name="prompt" rows="3" placeholder="Summarize the top news in 5 bullets and save it to briefings\\today.md">${esc(s.prompt || '')}</textarea></label>
+        <div class="ai-row"><label>Repeat<select name="kind"><option value="interval"${s.kind !== 'cron' ? ' selected' : ''}>Every N minutes</option><option value="cron"${s.kind === 'cron' ? ' selected' : ''}>Cron expression</option></select></label>
+          <label class="mc-every">Minutes<input name="everyMinutes" type="number" min="5" value="${s.everyMinutes || 1440}"></label>
+          <label class="mc-cron">Cron<input name="cron" value="${esc(s.cron || '0 7 * * *')}" placeholder="min hour day month weekday"></label></div>
+        <div class="ai-row"><label class="mc-chk"><input type="checkbox" name="terminal"${s.terminal ? ' checked' : ''}> Terminal</label><label class="mc-chk"><input type="checkbox" name="active"${s.active !== false ? ' checked' : ''}> Active</label>
+          <span class="mc-sp"></span>${s.id ? '<button class="btn sm" data-cancel>Cancel</button>' : ''}<button class="btn primary sm" data-save="${esc(s.id || '')}">${s.id ? 'Save' : 'Add task'}</button></div>
+        <p class="muted sm">Cron uses the home PC's clock: "0 7 * * 1-5" is 7:00 on weekdays; "*/30 * * * *" is every half hour.</p></div>`;
+      const kind = body.querySelector('[name=kind]'); const sync = () => { body.querySelector('.mc-every').classList.toggle('hidden', kind.value === 'cron'); body.querySelector('.mc-cron').classList.toggle('hidden', kind.value !== 'cron'); };
+      kind.onchange = sync; sync();
+    };
+    const load = async () => { try { list = (await this.ai.api('/api/schedules')).schedules; } catch (e) { body.querySelector('.mc-sl').textContent = e.message; return; } paintList(); };
+    body.addEventListener('click', async (e) => {
+      const t = e.target.closest('button'); if (!t) return;
+      if (t.dataset.run) { try { await this.ai.api(`/api/schedules/${t.dataset.run}/run`, { method: 'POST' }); toast('Started', 'ok'); } catch (er) { toast(er.message, 'err'); } setTimeout(load, 800); }
+      if (t.dataset.edit) form(list.find((s) => s.id === t.dataset.edit));
+      if (t.hasAttribute('data-cancel')) form();
+      if (t.dataset.del) { if (await confirmBox('Delete this scheduled task?', 'Delete', true)) { await this.ai.api(`/api/schedules/${t.dataset.del}`, { method: 'DELETE' }).catch((er) => toast(er.message, 'err')); load(); } }
+      if (t.dataset.save !== undefined) {
+        const f = (n) => body.querySelector(`[name=${n}]`);
+        const [cons, agent] = f('agent').value.split('|');
+        const c = this.con(cons); const extra = c ? this.extraFor({ mission: c.id, model: agent }) : null;
+        try {
+          await this.ai.api('/api/schedules', { method: 'POST', body: { id: t.dataset.save || undefined, name: f('name').value.trim() || 'Task', console: cons, agent, prompt: f('prompt').value, system: extra?.system || '',
+            terminal: f('terminal').checked, delegate: !!extra?.body?.delegate, kind: f('kind').value, everyMinutes: +f('everyMinutes').value, cron: f('cron').value, active: f('active').checked } });
+          toast('Saved', 'ok'); form(); load();
+        } catch (er) { toast(er.message, 'err'); }
+      }
+    });
+    body.addEventListener('change', async (e) => {
+      const id = e.target.dataset.actId; if (!id) return;
+      const s = list.find((x) => x.id === id); try { await this.ai.api('/api/schedules', { method: 'POST', body: { ...s, active: e.target.checked } }); } catch (er) { toast(er.message, 'err'); } load();
+    });
+    form(); modal('Scheduler', body, { wide: true }); load();
+  }
+
+  // ------------------------------------------------------------ assignments
+  showAssign() {
+    const owners = [['flight', 'FLIGHT · Qwen4'], ['blackbox', 'BLACKBOX · abliterated'], ['imaging', 'IMAGING'], ['video', 'VIDEO'], ['comms', 'COMMS'],
+      ...this.stationConsoles().map((c) => [c.id, `${c.title} · ${c.name}${c.chat ? '' : ' (offline)'}`, !c.chat]), ...this.state.consoles.map((c) => [c.id, `${c.title} · custom`])];
+    const body = h(`<div class="mc-assign"><table class="mc-matrix"><thead><tr><th>Capability</th><th>Owner</th></tr></thead><tbody>
+      ${CAPS.map(([k, l]) => `<tr><td>${esc(l)}</td><td><select data-cap="${k}">${owners.map(([v, n, off]) => `<option value="${esc(v)}"${this.state.assign[k] === v ? ' selected' : ''}${off && this.state.assign[k] !== v ? ' disabled' : ''}>${esc(n)}</option>`).join('')}</select></td></tr>`).join('')}
+      </tbody></table>
+      <div class="mc-sub">FLIGHT escalates to SPACEX when…</div>
+      ${ESCALATE.map(([k, l]) => `<label class="mc-chk"><input type="checkbox" data-esc="${k}"${this.state.escalate.includes(k) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}
+      <label>Default Claude model<select data-cd><option value="sonnet"${this.state.claudeDefault === 'sonnet' ? ' selected' : ''}>Sonnet (faster)</option><option value="opus"${this.state.claudeDefault === 'opus' ? ' selected' : ''}>Opus (strongest)</option></select></label>
+      <p class="muted sm">FLIGHT reads this matrix with every message you send it from Mission Control, and hands off with its tools: Claude for web and hard reasoning, Imaging for pictures. Video and speech stay in their own tabs.</p></div>`);
+    modal('Assignments & routing', body, { wide: true, actions: [{ label: 'Reset' , action: () => { this.state.assign = { ...DEFAULT_ASSIGN }; this.state.escalate = ['web', 'research', 'asked']; this.state.claudeDefault = 'sonnet'; this.save(); this.fillAgents(); toast('Back to defaults', 'ok'); } }, { label: 'Save', primary: true, action: () => {
+      body.querySelectorAll('[data-cap]').forEach((s) => { this.state.assign[s.dataset.cap] = s.value; });
+      this.state.escalate = [...body.querySelectorAll('[data-esc]:checked')].map((x) => x.dataset.esc);
+      this.state.claudeDefault = body.querySelector('[data-cd]').value; this.save(); this.fillAgents(); this.paintSide(); toast('Saved', 'ok');
+    } }] });
+  }
+
+  // ------------------------------------------------------------ world builder
+  async showBuilder(editId) {
+    const local = (this.ai.models || []).filter((m) => m.provider === 'local' && m.kind === 'chat');
+    const backing = [...local.map((m) => [m.id, `${m.name} (home PC)`]), ['claude-sonnet', 'Claude Sonnet 5.5 (cloud)'], ['claude-opus', 'Claude Opus 5.5 (cloud)']];
+    const term = this.ai.me?.terminal || [];
+    const ed = editId ? this.state.consoles.find((c) => c.id === editId) : null;
+    const body = h(`<div class="mc-build">
+      <div class="mc-sub">Rooms</div><div class="mc-rooms"></div>
+      <div class="ai-row"><input data-rn placeholder="New room name, e.g. Research Lab"><input type="color" data-rc value="#3a7bd5" title="Room colour"><button class="btn sm" data-addroom>Add room</button></div>
+      <div class="mc-sub">${ed ? `Edit console ${esc(ed.title)}` : 'Add a console'}</div>
+      <div class="form">
+        <div class="ai-row"><label>Room<select data-f="room"></select></label><label>Console title<input data-f="title" maxlength="14" placeholder="RESEARCH" value="${esc(ed?.title || '')}"></label><label>Agent name<input data-f="name" placeholder="Archivist" value="${esc(ed?.name || '')}"></label></div>
+        <div class="ai-row"><label>Backing model<select data-f="model">${backing.map(([v, l]) => `<option value="${esc(v)}"${ed?.model === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label><label>Colour<input type="color" data-f="color" value="${esc(ed?.color || '#7cc4ff')}"></label></div>
+        <label>Skills / system prompt<textarea data-f="prompt" rows="4" placeholder="You are a careful researcher. Always cite sources…">${esc(ed?.prompt || '')}</textarea></label>
+        <div class="ai-row"><label class="mc-chk"><input type="checkbox" data-f="terminal"${ed?.perms?.terminal ? ' checked' : ''}> Terminal (home-PC models only)</label><label class="mc-chk"><input type="checkbox" data-f="delegate"${ed?.perms?.delegate ? ' checked' : ''}> Hand-offs to Claude and Imaging</label></div>
+        <div class="ai-row">${ed ? '<button class="btn sm danger" data-delcon>Delete console</button>' : ''}<span class="mc-sp"></span><button class="btn primary sm" data-savecon>${ed ? 'Save console' : 'Add console'}</button></div>
+        <p class="muted sm">Terminal and hand-offs work only with the home-PC models your account may use (${esc(term.filter((x) => !x.startsWith('local-')).join(', ') || 'none')}).</p>
+      </div>
+      <div class="mc-sub">Backup</div><div class="ai-row"><button class="btn sm" data-export>Export JSON</button><button class="btn sm" data-import>Import JSON…</button></div>
+      <p class="muted sm">Rooms, consoles and routing are saved on this device. Export to copy them to the other device.</p></div>`);
+    const paintRooms = () => {
+      body.querySelector('.mc-rooms').innerHTML = this.state.rooms.map((r) => `<div class="mc-room"><i style="background:${esc(r.color)}"></i><b>${esc(r.name)}</b><span class="muted sm">${this.state.consoles.filter((c) => c.room === r.id).length} console(s)</span><span class="mc-sp"></span><button class="btn sm danger" data-delroom="${r.id}">Remove</button></div>`).join('') || '<p class="muted sm">Only the built-in rooms so far. Add one to give new consoles a home.</p>';
+      body.querySelector('[data-f=room]').innerHTML = this.state.rooms.map((r) => `<option value="${r.id}"${ed?.room === r.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('') || '<option value="">Add a room first</option>';
+    };
+    paintRooms();
+    const md = modal(ed ? 'Edit console' : 'Expand the world', body, { wide: true });
+    body.addEventListener('click', async (e) => {
+      const t = e.target.closest('button'); if (!t) return;
+      if (t.hasAttribute('data-addroom')) {
+        const name = body.querySelector('[data-rn]').value.trim(); if (!name) return toast('Name the room first');
+        this.state.rooms.push({ id: `room-${uid()}`, name: name.slice(0, 32), color: body.querySelector('[data-rc]').value }); this.save(); body.querySelector('[data-rn]').value = ''; paintRooms(); this.fitSoon();
+      }
+      if (t.dataset.delroom) {
+        const n = this.state.consoles.filter((c) => c.room === t.dataset.delroom).length;
+        if (!(await confirmBox(`Remove this room${n ? ` and its ${n} console(s)` : ''}?`, 'Remove', true))) return;
+        this.state.rooms = this.state.rooms.filter((r) => r.id !== t.dataset.delroom); this.state.consoles = this.state.consoles.filter((c) => c.room !== t.dataset.delroom); this.save(); paintRooms(); this.fillAgents(); this.paintSide();
+      }
+      if (t.hasAttribute('data-savecon')) {
+        const f = (n) => body.querySelector(`[data-f=${n}]`);
+        const room = f('room').value; if (!room) return toast('Add a room first', 'warn');
+        const title = f('title').value.trim().toUpperCase(); if (!title) return toast('Give the console a title');
+        if (!ed && this.state.consoles.filter((c) => c.room === room).length >= 6) return toast('That room is full (6 consoles); add another room', 'warn');
+        const c = ed || { id: `con-${uid()}` };
+        Object.assign(c, { room, title: title.slice(0, 14), name: f('name').value.trim() || title, model: f('model').value, color: f('color').value, prompt: f('prompt').value.trim(), perms: { terminal: f('terminal').checked, delegate: f('delegate').checked } });
+        if (!ed) this.state.consoles.push(c);
+        this.save(); this.fillAgents(); this.paintSide(); toast(ed ? 'Saved' : `${c.title} is on the floor`, 'ok'); md.close(); this.fitSoon();
+      }
+      if (t.hasAttribute('data-delcon')) { if (await confirmBox(`Delete ${ed.title}?`, 'Delete', true)) { this.state.consoles = this.state.consoles.filter((c) => c.id !== ed.id); this.save(); this.fillAgents(); this.paintSide(); md.close(); } }
+      if (t.hasAttribute('data-export')) {
+        const blob = new Blob([JSON.stringify({ hearthMission: 1, rooms: this.state.rooms, consoles: this.state.consoles, assign: this.state.assign, escalate: this.state.escalate, claudeDefault: this.state.claudeDefault }, null, 2)], { type: 'application/json' });
+        const a = h(`<a download="hearth-mission.json" href="${URL.createObjectURL(blob)}"></a>`); document.body.append(a); a.click(); a.remove();
+      }
+      if (t.hasAttribute('data-import')) {
+        const i = h('<input type="file" accept="application/json,.json" style="position:fixed;left:-999px">'); document.body.append(i);
+        i.onchange = async () => {
+          const file = i.files[0]; i.remove(); if (!file) return;
+          try {
+            const j = JSON.parse(await file.text()); if (!j.hearthMission) throw new Error('not a Mission Control export');
+            Object.assign(this.state, { rooms: j.rooms || [], consoles: j.consoles || [], assign: { ...DEFAULT_ASSIGN, ...(j.assign || {}) }, escalate: j.escalate || this.state.escalate, claudeDefault: j.claudeDefault || 'sonnet' });
+            this.save(); paintRooms(); this.fillAgents(); this.paintSide(); this.fitSoon(); toast('Imported', 'ok');
+          } catch (er) { toast(`Couldn't import: ${er.message}`, 'err'); }
+        };
+        i.click();
+      }
+    });
+  }
+
+  // ------------------------------------------------------------ demo scenarios (visual only; nothing real runs)
+  simulate(kind) {
+    if (kind === 'stop') { this.sim = null; this.paintHud(); this.paintSide(); this.paintApproval(); return; }
+    const t0 = Date.now(); const base = () => this.tel || fakeTel();
+    const clone = (o) => JSON.parse(JSON.stringify(o));
+    const setModel = (tel, alias, state) => { for (const m of tel.models) if (m.aliases?.includes(alias)) m.state = state; };
+    const reserved = (tel) => { tel.reservedMB = tel.models.filter((m) => m.state === 'ready' || m.state === 'starting').reduce((s, m) => s + m.gpuMB, 0); return tel; };
+    const script = {
+      coding: {
+        tel: () => { const t = clone(base()); setModel(t, 'local-best', 'ready'); t.activity = [{ id: 'd1', kind: 'chat', model: 'qwen4-35b-a3b', who: 'Demo', detail: 'thinking' }, { id: 'd2', kind: 'chat', model: 'qwen4-35b-a3b', console: 'sysops', who: 'Demo', detail: 'node --test' }]; return reserved(t); },
+        board: (now) => { const out = ['PS workspace\\wordcount> node --test', '✔ counts words in a simple sentence (0.8ms)', '✔ counts lines (0.2ms)', '✔ handles empty files (0.1ms)', '✔ ignores repeated spaces (0.1ms)', 'ℹ tests 6  ℹ pass 6  ℹ fail 0']; return { title: 'SYSOPS ▶ node --test', lines: out.slice(0, 1 + Math.floor((now - t0) / 900) % (out.length + 3)), tone: 'term', mono: true }; },
+      },
+      swap: {
+        tel: () => { const t = clone(base()); const s = (Date.now() - t0) / 1000; if (s >= 3) for (const m of t.models) m.state = 'stopped'; else setModel(t, 'local-best', 'ready'); setModel(t, 'local-video', s < 3 ? 'stopped' : s < 9 ? 'starting' : 'ready'); t.activity = s > 9 ? [{ id: 'd3', kind: 'video', model: 'local-video', who: 'Demo', detail: 'a red lighthouse at dusk, waves', progress: Math.min(0.99, (s - 9) / 20) }] : []; return reserved(t); },
+        board: (now) => { const s = (now - t0) / 1000; return s < 3 ? { title: 'VIDEO · REQUEST RECEIVED', lines: ['LTX-2.5 needs 49 GB', 'evicting FLIGHT (Qwen4, 39 GB)…'] } : s < 9 ? { title: 'VIDEO · LOADING LTX-2.5', lines: ['FLIGHT unloaded (swapping)', 'reading 22B weights from disk…'], progress: ((s - 3) / 6) * 100 } : { title: 'VIDEO · LTX-2.5 · RENDERING', lines: ['a red lighthouse at dusk, waves'], progress: Math.min(99, ((s - 9) / 20) * 100) }; },
+      },
+      spacex: {
+        tel: () => { const t = clone(base()); t.activity = [{ id: 'd4', kind: 'chat', model: 'qwen4-35b-a3b', who: 'Demo', detail: 'handed to Claude Opus 5.5' }, { id: 'd5', kind: 'handoff', model: 'claude-opus', who: 'Demo', detail: 'research' }]; for (const r of t.remote || []) if (r.id === 'claude-opus') r.inFlight = 1; return t; },
+        board: (now) => { const txt = 'Searching the web… reading 4 sources… The three most-cited home battery systems this year are compared below by usable capacity, warranty and price per kWh.'; return { title: 'FLIGHT → SPACEX [Claude Opus 5.5]', lines: wrap(txt.slice(0, Math.floor((now - t0) / 40)), 6), tone: 'up' }; },
+      },
+      spill: { tel: () => { const t = clone(base()); t.gpu = { ...(t.gpu || {}), dedicatedMB: 65800, sharedMB: 9100, committedMB: 74000 }; t.guard = [{ at: Date.now(), kind: 'spill', text: 'qwen4-35b-a3b: generating with only 71% of its 38.5 GB in dedicated GPU memory; will reload it when idle' }]; t.reservedMB = 74000; return t; } },
+      approve: { tel: () => base(), approval: { id: 'demo-approval', since: Date.now(), input: 'Remove-Item -Recurse .\\old-build', cwd: 'workspace\\wordcount', reasons: ['deletes files'], real: false } },
+    }[kind];
+    this.sim = { kind, tel: script.tel, board: script.board, approval: script.approval || null };
+    clearTimeout(this._simEnd); this._simEnd = setTimeout(() => { if (this.sim?.kind === kind) this.simulate('stop'); }, 45_000);
+    this.paintHud(); this.paintSide(); this.paintApproval();
+  }
+
+  // ------------------------------------------------------------ canvas: camera
+  setupCanvas() {
+    const cv = this.canvas; const ptrs = new Map(); let drag = null, pinch = null, moved = false;
+    this.resize(); new ResizeObserver(() => this.resize()).observe(cv.parentElement);
+    const world = (cx, cy) => ({ x: (cx - this.cam.x) / this.cam.z, y: (cy - this.cam.y) / this.cam.z });
+    cv.addEventListener('pointerdown', (e) => {
+      cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY }); moved = false;
+      if (ptrs.size === 1) drag = { x: e.offsetX, y: e.offsetY, cx: this.cam.x, cy: this.cam.y };
+      if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: this.cam.z, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, cx: this.cam.x, cy: this.cam.y }; drag = null; }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!ptrs.has(e.pointerId)) { this.hover(world(e.offsetX, e.offsetY), e); return; }
+      ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const z = clamp(pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, 0.4, 5); this.zoomAt(pinch.mx, pinch.my, z, pinch); moved = true; }
+      else if (drag) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 4) moved = true; this.cam.x = drag.cx + dx; this.cam.y = drag.cy + dy; }
+    });
+    const up = (e) => {
+      ptrs.delete(e.pointerId);
+      if (!ptrs.size) { if (!moved && drag) this.tap(world(e.offsetX, e.offsetY)); drag = null; pinch = null; }
+    };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    cv.addEventListener('pointerleave', () => { this.body.querySelector('.mc-tip').classList.add('hidden'); cv.style.cursor = ''; });
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); this.zoomAt(e.offsetX, e.offsetY, clamp(this.cam.z * Math.exp(-e.deltaY * 0.0015), 0.4, 5)); }, { passive: false });
+  }
+  // zoom keeping the world point under (sx, sy) still; a pinch zooms around its starting midpoint
+  zoomAt(sx, sy, z, pinch) {
+    const o = pinch ? { x: pinch.cx, y: pinch.cy, z: pinch.z } : this.cam;
+    const wx = (sx - o.x) / o.z, wy = (sy - o.y) / o.z;
+    this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
+  }
+  bounds() {
+    const bo = this.roomRect('blueorigin'); let x2 = 1048, y2 = Math.max(540, bo.y + bo.h + 16);
+    this.state.rooms.forEach((_, i) => { const r = this.roomRect(this.state.rooms[i].id); x2 = Math.max(x2, r.x + r.w + 16); y2 = Math.max(y2, r.y + r.h + 16); });
+    return { x: -16, y: -16, w: x2 + 32, h: y2 + 32 };
+  }
+  fit() {
+    const cv = this.canvas; if (!cv) return; const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
+    const b = this.bounds(); const z = clamp(Math.min(W / b.w, H / b.h), 0.3, 4);
+    this.cam = { z, x: (W - b.w * z) / 2 - b.x * z, y: (H - b.h * z) / 2 - b.y * z, fitted: true };
+  }
+  fitSoon() { setTimeout(() => this.fit(), 50); }
+  resize() {
+    const cv = this.canvas; if (!cv?.isConnected) return; const r = cv.parentElement.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.max(1, Math.round(r.width * dpr)); cv.height = Math.max(1, Math.round(r.height * dpr)); cv.style.width = `${r.width}px`; cv.style.height = `${r.height}px`;
+    if (!this.cam.fitted || this._lastW !== Math.round(r.width)) this.fit(); this._lastW = Math.round(r.width);
+  }
+  // what is under a world point
+  hit(p) {
+    for (const c of this.consoles()) {
+      const d = this.deskPos(c); if (!d) continue;
+      const r = c.elevated ? { x: d.x - 36, y: d.y - 20, w: 152, h: 148 } : { x: d.x - 6, y: d.y - 22, w: DESK.w + 12, h: 116 };
+      if (inR(p, r)) return { kind: 'console', id: c.id };
+    }
+    if (inR(p, BOARD)) return { kind: 'board' };
+    if (inR(p, CORE)) return { kind: 'core' };
+    return null;
+  }
+  tap(p) {
+    const t = this.hit(p); if (!t) return;
+    if (t.kind === 'console') this.inspect(t.id);
+    else if (t.kind === 'board') this.showBoard();
+    else if (t.kind === 'core') this.coreInfo();
+  }
+  hover(p, e) {
+    const t = this.hit(p); const tip = this.body.querySelector('.mc-tip');
+    this.canvas.style.cursor = t ? 'pointer' : 'grab';
+    if (!t) { tip.classList.add('hidden'); return; }
+    const tel = this.view();
+    const text = t.kind === 'console' ? (() => { const c = this.con(t.id); const s = this.status(c, tel); return `${c.title} · ${s.label}${s.detail ? `\n${s.detail}` : ''}`; })()
+      : t.kind === 'board' ? 'The Big Board: click to expand' : tel ? `VRAM core: ${GB(tel.reservedMB)} of ${GB(tel.pools?.gpu || 60000)} GB reserved${tel.gpu ? `, ${GB(tel.gpu.dedicatedMB)} GB in fast memory now` : ''}` : 'VRAM core';
+    tip.textContent = text; tip.style.left = `${e.offsetX + 14}px`; tip.style.top = `${e.offsetY + 10}px`; tip.classList.remove('hidden');
+  }
+  coreInfo() {
+    const tel = this.view(); if (!tel) return;
+    const loaded = tel.models.filter((m) => m.state === 'ready' || m.state === 'starting');
+    const body = h(`<div><div class="mc-kv"><span>Router budget</span><b>${GB(tel.pools?.gpu || 60000)} GB</b><span>Reserved now</span><b>${GB(tel.reservedMB)} GB</b>
+      <span>Fast-memory edge</span><b>${GB(tel.carveoutMB)} GB</b>${tel.gpu ? `<span>In fast memory now</span><b>${GB(tel.gpu.dedicatedMB)} GB</b><span>Held by models (all pools)</span><b>${GB(tel.gpu.committedMB || 0)} GB</b><span>In shared (slow) memory</span><b>${GB(tel.gpu.sharedMB)} GB</b>` : ''}</div>
+      <div class="mc-sub">Loaded</div>${loaded.map((m) => `<div class="sm">${esc(m.name)} · ${GB(m.gpuMB)} GB · ${esc(m.state)}</div>`).join('') || '<p class="muted sm">Nothing loaded.</p>'}
+      <p class="muted sm">Windows pages idle models out of fast memory and brings them back on first use, so "in fast memory now" drops when nothing is running. The tray app's guard reloads any model it catches running from slow memory.</p></div>`);
+    modal('VRAM power core', body, { actions: [{ label: 'Unload a model', action: () => { this.unloadPick(); } }, { label: 'Flush VRAM', danger: true, action: () => { this.flush(); } }] });
+  }
+
+  // ------------------------------------------------------------ canvas: drawing
+  draw() {
+    const cv = this.canvas; if (!cv?.isConnected) return this.stop();
+    const ctx = cv.getContext('2d'); const dpr = window.devicePixelRatio || 1; const now = performance.now(); const f = Math.floor(now / 250);
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#05070c'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(this.cam.z * dpr, 0, 0, this.cam.z * dpr, this.cam.x * dpr, this.cam.y * dpr);
+    ctx.imageSmoothingEnabled = false;
+    starfield(ctx, this.bounds(), now);
+    const tel = this.view();
+    const bayBusy = (p) => this.stationConsoles().some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
+    const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
+    const SX = this.roomRect('spacex'), BO = this.roomRect('blueorigin');
+    // uplinks
+    conduit(ctx, [[640, 120], [692, 120], [692, SX.y + 80], [SX.x, SX.y + 80]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
+    conduit(ctx, [[640, 380], [716, 380], [716, BO.y + 80], [BO.x, BO.y + 80]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
+    const cy = this.customTop() - 30;
+    this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); const busy = this.consoles().some((c) => c.room === r.id && this.status(c, tel).key === 'busy'); conduit(ctx, [[320, 480], [320, cy], [rr.x + rr.w / 2, cy], [rr.x + rr.w / 2, rr.y]], busy, r.color || '#7cc4ff', now); });
+    // rooms
+    const art = artReady();
+    for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
+    // caladan furniture
+    if (art) { decor(ctx); spr(ctx, 'props', 'crate', SX.x + SX.w - 50, SX.y + SX.h - 42, 28); spr(ctx, 'props', 'fern', BO.x + BO.w - 46, BO.y + BO.h - 52, 30); } else platform(ctx, 232, 332, 176, 104);
+    bigBoard(ctx, BOARD, this.boardContent(), now, art);
+    powerCore(ctx, CORE, tel, this.spill(tel), now, art);
+    dish(ctx, SX.x + SX.w - 34, SX.y + 56, now, spaceBusy, art); orbit(ctx, BO.x + BO.w - 34, BO.y + 52, now, geminiOn, art);
+    // consoles
+    for (const c of this.consoles()) {
+      const d = this.deskPos(c); if (!d) continue;
+      const st = this.status(c, tel);
+      const sched = (tel?.schedules || []).some((s) => s.console === c.id && s.active && (s.running || (s.nextRun && s.nextRun - Date.now() < 10 * 60_000)));
+      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1);
+    }
+    // room titles last, so they sit above everything
+    for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) { const r = this.roomRect(id); if (art) label(ctx, r.x + 12, r.y + 6, r.name, r.trim, 7); else label(ctx, r.x + 10, r.y + 5, r.name, '#9fb3d9', 7, true); }
+    for (const [p, P] of Object.entries(PARTNER)) {
+      const ps = this.partnerState(p, tel); if (!tel || ps === 'ready') continue;
+      const r = this.roomRect(P.room);
+      label(ctx, r.x + 12, r.y + 22, ps === 'signed-out' ? `SIGN IN NEEDED · run ${p === 'gemini' ? 'agy' : 'claude'} on the home PC` : `${P.label.toUpperCase()} OFFLINE`, '#ffb648', 6);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ pixel drawing helpers
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const inR = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+function shade2(hex) { const n = parseInt(hex.slice(1), 16); const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255; const m = (k) => `rgb(${Math.round(r * k)},${Math.round(g * k)},${Math.round(b * k)})`; return [m(0.32), m(0.38)]; }
+function wrap(text, n) { const out = []; for (const raw of String(text || '').split('\n')) { let s = raw; while (s.length > 58) { out.push(s.slice(0, 58)); s = s.slice(58); } out.push(s); } return out.slice(0, n); }
+function tail(text, n) { const all = []; for (const raw of String(text || '').replace(/\r/g, '').split('\n')) { let s = raw; while (s.length > 58) { all.push(s.slice(0, 58)); s = s.slice(58); } all.push(s); } while (all.length && !all[all.length - 1].trim()) all.pop(); return all.slice(-n); }
+function px(ctx, x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); }
+function starfield(ctx, b, now) {
+  for (let i = 0; i < 120; i++) { const x = (i * 97) % b.w + b.x, y = (i * 61) % b.h + b.y; const tw = (Math.sin(now / 700 + i) + 1) / 2; px(ctx, x, y, 1, 1, `rgba(180,200,255,${0.15 + tw * 0.35})`); }
+}
+function room(ctx, r) {
+  for (let y = r.y; y < r.y + r.h; y += T) for (let x = r.x; x < r.x + r.w; x += T) px(ctx, x, y, Math.min(T, r.x + r.w - x), Math.min(T, r.y + r.h - y), ((x - r.x) / T + (y - r.y) / T) % 2 ? r.floor[0] : r.floor[1]);
+  px(ctx, r.x - 6, r.y - 6, r.w + 12, 6, r.wall); px(ctx, r.x - 6, r.y + r.h, r.w + 12, 6, r.wall); px(ctx, r.x - 6, r.y, 6, r.h, r.wall); px(ctx, r.x + r.w, r.y, 6, r.h, r.wall);
+  px(ctx, r.x, r.y, r.w, 2, r.trim); px(ctx, r.x - 6, r.y - 6, r.w + 12, 1, 'rgba(255,255,255,.08)');
+}
+function platform(ctx, x, y, w, h) { px(ctx, x, y, w, h, '#28324c'); px(ctx, x, y, w, 2, '#3b4870'); px(ctx, x, y + h - 3, w, 3, '#141a29'); for (let i = 0; i < w; i += 8) px(ctx, x + i, y + h - 6, 4, 1, '#f2c14e55'); }
+function label(ctx, x, y, text, color, size = 6, plain = false, sub = '') {
+  ctx.font = `bold ${size}px ui-monospace, "Cascadia Mono", Consolas, monospace`; ctx.textBaseline = 'top';
+  const w = Math.ceil(ctx.measureText(text).width);
+  if (!plain) { px(ctx, x - 3, y - 2, w + 6, size + 4, 'rgba(6,9,16,.88)'); px(ctx, x - 3, y - 2, 2, size + 4, color); }
+  ctx.fillStyle = plain ? color : '#eef3ff'; ctx.fillText(text, x, y);
+  if (sub) { ctx.font = `${size - 1}px ui-monospace, Consolas, monospace`; ctx.fillStyle = '#9fb0cc'; ctx.fillText(sub, x, y + size + 3); }
+  return w;
+}
+function conduit(ctx, pts, active, color, now, off = false) {
+  ctx.lineWidth = 4; ctx.strokeStyle = off ? '#1a1f2a' : '#202a3d'; ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = off ? '#2a2f3a' : active ? color : `${color}55`; ctx.setLineDash(active ? [4, 4] : [2, 6]); ctx.lineDashOffset = -now / (active ? 40 : 120); ctx.stroke(); ctx.setLineDash([]);
+  if (active) { // packets
+    const segs = []; let total = 0; for (let i = 1; i < pts.length; i++) { const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); segs.push(l); total += l; }
+    for (let k = 0; k < 3; k++) { let d = ((now / 12 + k * total / 3) % total); for (let i = 0; i < segs.length; i++) { if (d <= segs[i]) { const t = d / segs[i]; const x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t; px(ctx, x - 2, y - 2, 4, 4, color); px(ctx, x - 1, y - 1, 2, 2, '#fff'); break; } d -= segs[i]; } }
+  }
+}
+function bigBoard(ctx, b, c, now, art) {
+  if (art) { // brass frame with rivets, matching the sprite furniture
+    px(ctx, b.x - 9, b.y - 9, b.w + 18, b.h + 18, '#1b1410'); px(ctx, b.x - 8, b.y - 8, b.w + 16, b.h + 16, '#8a6634');
+    px(ctx, b.x - 8, b.y - 8, b.w + 16, 2, '#d9b36a'); px(ctx, b.x - 8, b.y - 8, 2, b.h + 16, '#c39a52'); px(ctx, b.x - 8, b.y + b.h + 6, b.w + 16, 2, '#4a3418'); px(ctx, b.x + b.w + 6, b.y - 8, 2, b.h + 16, '#5a4020');
+    px(ctx, b.x - 2, b.y - 2, b.w + 4, b.h + 4, '#2a2f3d');
+    for (const [rx, ry] of [[b.x - 6, b.y - 6], [b.x + b.w + 3, b.y - 6], [b.x - 6, b.y + b.h + 3], [b.x + b.w + 3, b.y + b.h + 3], [b.x + b.w / 2 - 1, b.y - 6], [b.x + b.w / 2 - 1, b.y + b.h + 3]]) { px(ctx, rx, ry, 3, 3, '#f0d79a'); px(ctx, rx + 1, ry + 1, 2, 2, '#6b4c22'); }
+  } else { px(ctx, b.x - 6, b.y - 6, b.w + 12, b.h + 12, '#3a4257'); px(ctx, b.x - 6, b.y - 6, b.w + 12, 2, '#59627a'); px(ctx, b.x - 6, b.y + b.h + 4, b.w + 12, 2, '#1d2230'); }
+  px(ctx, b.x, b.y, b.w, b.h, '#04101a');
+  const tone = { warn: '#ffb648', up: '#e8edf2', img: '#ff9ccc', term: '#7cffb2', idle: '#7cc4ff' }[c.tone] || '#7cffb2';
+  if (c.image) {
+    let im = bigBoard.cache; // one decoded picture, reused across frames
+    if (!im || im.src !== c.image) { im = new Image(); im.src = c.image; bigBoard.cache = im; }
+    if (im.complete && im.naturalWidth) { const s = Math.min((b.w - 8) / im.naturalWidth, (b.h - 18) / im.naturalHeight); const w = im.naturalWidth * s, h = im.naturalHeight * s; ctx.imageSmoothingEnabled = true; ctx.drawImage(im, b.x + (b.w - w) / 2, b.y + 14 + (b.h - 18 - h) / 2, w, h); ctx.imageSmoothingEnabled = false; }
+  }
+  ctx.font = 'bold 9px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'top'; ctx.fillStyle = tone;
+  ctx.fillText(String(c.title || '').slice(0, 58), b.x + 5, b.y + 4);
+  px(ctx, b.x + 4, b.y + 15, b.w - 8, 1, `${tone}44`);
+  ctx.font = '8px ui-monospace, Consolas, monospace'; ctx.fillStyle = c.tone === 'idle' ? '#9fd3ff' : '#cfe9dc';
+  (c.lines || []).slice(-6).forEach((l, i) => ctx.fillText(String(l).slice(0, 60), b.x + 5, b.y + 20 + i * 10));
+  if (c.progress != null) { px(ctx, b.x + 5, b.y + b.h - 10, b.w - 10, 5, '#10283a'); px(ctx, b.x + 5, b.y + b.h - 10, Math.round((b.w - 10) * clamp(c.progress, 0, 100) / 100), 5, tone); }
+  if (Math.floor(now / 500) % 2) px(ctx, b.x + b.w - 9, b.y + 5, 3, 5, tone); // cursor blink
+  for (let y = b.y; y < b.y + b.h; y += 3) px(ctx, b.x, y, b.w, 1, 'rgba(0,0,0,.18)'); // scanlines
+  if (art) label(ctx, b.x + b.w / 2 - 24, b.y + b.h + 12, 'THE BIG BOARD', '#d9b36a', 6);
+  else label(ctx, b.x + b.w / 2 - 22, b.y + b.h + 8, 'THE BIG BOARD', '#7cc4ff', 6, true);
+}
+function powerCore(ctx, r, tel, spill, now, art) {
+  const max = ((tel?.carveoutMB) || 65358) * 1.05; const budget = tel?.pools?.gpu || 60000; const res = tel?.reservedMB || 0;
+  let bx, by, bw, bh;
+  if (art) { // the reactor sprite on top, a slim gauge panel under it
+    const hot = spill || res > budget; const pulse = Math.sin(now / (hot ? 140 : 600));
+    spr(ctx, 'props', hot ? 'core_hot' : 'core', r.x, r.y, r.w);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.18 + 0.12 * pulse;
+    const g = ctx.createRadialGradient(r.x + r.w / 2, r.y + 46, 2, r.x + r.w / 2, r.y + 46, 34); g.addColorStop(0, hot ? '#ff5040' : '#5fd0ff'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(r.x - 10, r.y + 6, r.w + 20, 80); ctx.restore();
+    px(ctx, r.x + 4, r.y + 96, r.w - 8, r.h - 96, '#151b28'); px(ctx, r.x + 4, r.y + 96, r.w - 8, 2, '#8a6634'); px(ctx, r.x + 6, r.y + r.h - 4, r.w - 12, 4, '#0b0f17');
+    bx = r.x + 12; by = r.y + 104; bw = r.w - 24; bh = r.h - 140;
+  } else {
+    px(ctx, r.x, r.y, r.w, r.h, '#151b28'); px(ctx, r.x, r.y, r.w, 2, '#3a4766'); px(ctx, r.x + 2, r.y + r.h - 4, r.w - 4, 4, '#0b0f17');
+    for (let i = 0; i < 9; i++) { px(ctx, r.x + 4, r.y + 8 + i * 9, 10, 5, '#232c40'); px(ctx, r.x + 6, r.y + 9 + i * 9, 2, 2, (Math.floor(now / 300) + i) % 4 ? '#43d17a' : '#1d3b2a'); }
+    bx = r.x + 20; by = r.y + 8; bw = r.w - 26; bh = r.h - 40;
+  }
+  px(ctx, bx, by, bw, bh, '#0a0e16');
+  const pct = clamp(res / max, 0, 1); const col = spill ? (Math.floor(now / 300) % 2 ? '#ff4d4d' : '#ffb648') : res > budget ? '#ffb648' : '#43d17a';
+  const fh = Math.round(bh * pct); for (let y = 0; y < fh; y += 3) px(ctx, bx + 2, by + bh - y - 2, bw - 4, 2, col);
+  const ly = by + bh - Math.round(bh * (budget / max)); px(ctx, bx - 2, ly, bw + 4, 1, '#ffd36b');
+  const cy = by + bh - Math.round(bh * ((tel?.carveoutMB || 65358) / max)); px(ctx, bx - 2, cy, bw + 4, 1, '#ff4d4d');
+  if (tel?.gpu?.dedicatedMB != null) { const gy = by + bh - Math.round(bh * clamp(tel.gpu.dedicatedMB / max, 0, 1)); px(ctx, bx - 3, gy - 1, 3, 3, '#7cc4ff'); }
+  ctx.font = 'bold 6px ui-monospace, Consolas, monospace'; ctx.fillStyle = '#cfe0ff'; ctx.textBaseline = 'top';
+  const tx = r.x + (art ? 9 : 4);
+  ctx.fillText(`${GB(res)}`, tx, r.y + r.h - 28); ctx.fillStyle = '#7d8aa6'; ctx.fillText(`/${GB(budget)}G`, tx, r.y + r.h - 20);
+  if (spill) { ctx.fillStyle = `rgba(255,77,77,${0.15 + 0.15 * Math.sin(now / 150)})`; ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8); }
+  label(ctx, r.x, r.y - 12, 'VRAM CORE', spill ? '#ff4d4d' : '#43d17a', 6);
+}
+function dish(ctx, x, y, now, active, art) {
+  if (art) {
+    spr(ctx, 'props', 'dish', x - 22, y - 26, 44);
+    if (active) for (let i = 0; i < 3; i++) { const r = ((now / 40 + i * 12) % 36); ctx.strokeStyle = `rgba(232,237,242,${1 - r / 36})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x - 4, y - 14, r, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
+    return;
+  }
+  px(ctx, x - 2, y + 8, 4, 14, '#59606b'); px(ctx, x - 8, y + 20, 16, 4, '#3a3f47');
+  const a = Math.sin(now / 1200) * 2; px(ctx, x - 10 + a, y, 20, 4, '#d9dee6'); px(ctx, x - 8 + a, y + 4, 16, 3, '#b9c0cb'); px(ctx, x - 1 + a, y - 6, 2, 6, '#d9dee6');
+  if (active) for (let i = 0; i < 3; i++) { const r = ((now / 40 + i * 12) % 36); ctx.strokeStyle = `rgba(232,237,242,${1 - r / 36})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x + a, y - 6, r, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); }
+}
+function orbit(ctx, x, y, now, on, art) {
+  if (art) {
+    ctx.save(); if (!on) ctx.globalAlpha = 0.45;
+    spr(ctx, 'props', 'globe', x - 21, y - 30 + (on ? Math.sin(now / 600) * 1.5 : 0), 42);
+    ctx.restore();
+    if (on) { const t = now / 700; px(ctx, x + Math.cos(t) * 19 - 1, y - 16 + Math.sin(t) * 6, 2, 2, '#e6f2ff'); }
+    return;
+  }
+  ctx.strokeStyle = on ? '#4da3ff88' : '#2a3a55'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, 22, 9, -0.3, 0, Math.PI * 2); ctx.stroke();
+  px(ctx, x - 5, y - 5, 10, 10, on ? '#2f6fb8' : '#1e2c44'); px(ctx, x - 3, y - 3, 6, 6, on ? '#8cc8ff' : '#33415a');
+  const t = now / (on ? 900 : 4000); px(ctx, x + Math.cos(t) * 22 - 2, y + Math.sin(t) * 9 - 2 - Math.cos(t) * 6, 4, 4, on ? '#e6f2ff' : '#4a5670');
+}
+// a desk with an operator, seen from above and behind (everyone faces the Big Board)
+function consoleSprite(ctx, x, y, c, st, f, now, sched, seats) {
+  const dim = st.key === 'sleep' || st.key === 'offline' || st.key === 'unknown';
+  const glow = { busy: c.color, ready: '#43d17a', waiting: '#ffb648', swapping: '#ffb648', cloud: '#7cc4ff', sleep: '#26303f', offline: '#26303f', unknown: '#26303f' }[st.key] || '#43d17a';
+  // desk
+  px(ctx, x, y, DESK.w, DESK.h, '#3c4558'); px(ctx, x, y, DESK.w, 3, '#566079'); px(ctx, x, y + DESK.h - 4, DESK.w, 4, '#232937');
+  for (let i = 0; i < 2; i++) { // monitors
+    const mx = x + 10 + i * 34; px(ctx, mx, y + 4, 26, 15, '#0d121b'); px(ctx, mx + 2, y + 6, 22, 11, dim ? '#111824' : `${glow}33`);
+    if (!dim) for (let l = 0; l < 3; l++) { const w = st.key === 'busy' ? 6 + ((f + l * 3 + i) % 5) * 3 : 10 + l * 3; px(ctx, mx + 4, y + 8 + l * 3, Math.min(18, w), 1, glow); }
+    px(ctx, mx + 11, y + 19, 4, 3, '#2a3142');
+  }
+  px(ctx, x + 22, y + 24, 36, 5, '#1b2130'); // keyboard
+  if (!dim && st.key === 'busy') for (let k = 0; k < 6; k++) if ((f + k) % 3 === 0) px(ctx, x + 24 + k * 6, y + 25, 3, 2, `${c.color}aa`);
+  // operator(s)
+  for (let s = 0; s < seats; s++) {
+    const ox = x + (seats === 2 ? 18 + s * 36 : 34), oy = y + DESK.h + 2;
+    const bob = st.key === 'busy' ? (f + s) % 2 : 0;
+    px(ctx, ox - 7, oy + 10, 18, 10, '#2b2638'); // chair
+    px(ctx, ox - 5, oy + 4 - bob, 14, 9, dim ? '#3a3f4c' : c.color); // shoulders
+    px(ctx, ox - 2, oy - 3 - bob, 8, 8, dim ? '#3b3b44' : c.hair); px(ctx, ox - 1, oy - 4 - bob, 6, 2, dim ? '#3b3b44' : c.hair); // head (back of)
+    if (st.key === 'busy') { px(ctx, ox - 7, oy - 1 + ((f + s) % 2), 3, 4, '#e0b48a'); px(ctx, ox + 11, oy - 1 + ((f + s + 1) % 2), 3, 4, '#e0b48a'); } // hands typing
+  }
+  // bubbles and badges
+  const bx = x + DESK.w - 8, by = y + DESK.h + 2;
+  if (st.key === 'busy' && (c.remote || c.chat)) { px(ctx, bx - 2, by - 10, 16, 9, '#eef3ff'); px(ctx, bx, by - 2, 3, 3, '#eef3ff'); for (let d = 0; d < 3; d++) px(ctx, bx + 1 + d * 4, by - 6, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
+  if (st.key === 'waiting') { px(ctx, bx - 1, by - 12, 12, 11, '#ffb648'); ctx.font = 'bold 8px ui-monospace, monospace'; ctx.fillStyle = '#1a1000'; ctx.textBaseline = 'top'; ctx.fillText('!', bx + 3, by - 11); }
+  if (st.key === 'sleep' || st.key === 'swapping') { const z = (now / 60) % 18; ctx.font = 'bold 7px ui-monospace, monospace'; ctx.fillStyle = `rgba(200,210,240,${1 - z / 18})`; ctx.fillText(st.key === 'swapping' ? '⇅' : 'z', x + 56 + z / 3, y + DESK.h - 2 - z); }
+  if (sched) { px(ctx, x - 4, y - 4, 9, 9, '#ffd36b'); px(ctx, x - 1, y - 2, 1, 4, '#3a2a00'); px(ctx, x - 1, y + 1, 3, 1, '#3a2a00'); }
+  if (dim) { ctx.fillStyle = 'rgba(5,8,14,.45)'; ctx.fillRect(x - 2, y - 2, DESK.w + 4, DESK.h + 26); }
+  // nameplate
+  const w = label(ctx, x, y - 16, c.title, c.color, 7);
+  px(ctx, x + w + 5, y - 15, 5, 5, glow);
+  if (st.key === 'swapping' && c.chat) label(ctx, x, y - 30, st.label.toUpperCase(), '#ffb648', 6);
+  else if (st.key !== 'ready' && st.key !== 'cloud') { const text = c.station ? { busy: 'LIVE', waiting: 'ALLOW?' }[st.key] : st.label; if (text) { ctx.font = '6px ui-monospace, Consolas, monospace'; ctx.fillStyle = st.key === 'waiting' ? '#ffb648' : '#8d9bb8'; ctx.fillText(text, x + w + 13, y - 15); } }
+}
+// ------------------------------------------------------------------ sprite art (assets/mission/*.png, sliced into ATLAS)
+// The code-drawn shapes above stay as the fallback while the atlases load or if they fail.
+const SHEETS = { ops: 'operators', props: 'props', tiles: 'tiles', icons: 'icons' };
+const ART = {};
+function loadArt() {
+  if (ART.ops) return;
+  for (const [k, f] of Object.entries(SHEETS)) { const im = new Image(); im.src = `assets/mission/${f}.png?v=${ART_VERSION}`; ART[k] = im; }
+}
+function artReady() { return Object.keys(SHEETS).every((k) => ART[k]?.complete && ART[k].naturalWidth > 0); }
+// draw a named sprite into a world rect; height follows the sprite's shape when left out.
+// part = [x0, y0, x1, y1] as fractions picks a piece of the sprite.
+function spr(ctx, sheet, name, x, y, w, h, part) {
+  const r = ATLAS[sheet]?.[name]; const im = ART[sheet]; if (!r || !im?.naturalWidth) return false;
+  let [sx, sy, sw, sh] = r;
+  if (part) { sx += sw * part[0]; sy += sh * part[1]; sw *= part[2] - part[0]; sh *= part[3] - part[1]; }
+  if (h == null) h = w * sh / sw;
+  const m = ctx.getTransform(); ctx.imageSmoothingEnabled = Math.hypot(m.a, m.b) * w < sw; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(im, sx, sy, sw, sh, x, y, w, h); ctx.imageSmoothingEnabled = false; return true;
+}
+function mirror(ctx, cx, fn) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); fn(); ctx.restore(); }
+const INSET = [0.012, 0.012, 0.988, 0.988]; // keeps tile edges off the atlas padding, so no seams
+function roomArt(ctx, r) {
+  const t = r.theme || 's';
+  px(ctx, r.x - 5, r.y - 5, r.w + 10, r.h + 10, r.wall);
+  ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
+  const F = TILE * 1.6; // floor plates are drawn larger than the wall tiles, so the pattern stays calm
+  for (let j = 0; j * F < r.h; j++) for (let i = 0; i * F < r.w; i++) spr(ctx, 'tiles', `${t}_${t === 'c' && (i * 7 + j * 13) % 11 === 5 ? 'worn' : 'floor'}`, r.x + i * F, r.y + j * F, F + 0.6, F + 0.6, INSET);
+  // side walls: the vertical wall strip from the corner tile, repeated down both sides
+  const strip = [0.7, 0.62, 0.995, 0.97], sw = TILE * 0.3, sh = TILE * 0.35;
+  for (let y = r.y + TILE; y < r.y + r.h; y += sh) {
+    spr(ctx, 'tiles', `${t}_corner`, r.x + r.w - sw, y, sw, sh + 0.5, strip);
+    mirror(ctx, r.x + sw / 2, () => spr(ctx, 'tiles', `${t}_corner`, r.x, y, sw, sh + 0.5, strip));
+  }
+  for (let x = r.x + TILE; x < r.x + r.w - TILE; x += TILE) spr(ctx, 'tiles', `${t}_wall`, x, r.y, TILE + 0.6, TILE, INSET);
+  spr(ctx, 'tiles', `${t}_corner`, r.x + r.w - TILE, r.y, TILE, TILE, INSET);
+  mirror(ctx, r.x + TILE / 2, () => spr(ctx, 'tiles', `${t}_corner`, r.x, r.y, TILE, TILE, INSET));
+  ctx.restore();
+  px(ctx, r.x - 5, r.y - 5, r.w + 10, 1, 'rgba(255,255,255,.08)');
+}
+function decor(ctx) {
+  spr(ctx, 'props', 'door', 548, 2, 36);
+  spr(ctx, 'props', 'fern', 6, 414, 40); spr(ctx, 'props', 'fern', 594, 414, 40);
+  spr(ctx, 'props', 'crate', 106, 404, 38); spr(ctx, 'props', 'table', 486, 398, 46);
+}
+const OP_ROW = { flight: 0, blackbox: 1, sysops: 2, imaging: 3, video: 4, comms: 5, spacex: 6, blueorigin: 7 };
+const OP_TONE = ['#d4a53a', '#a0222a', '#5a9a4a', '#8a5ac8', '#ff8f3a', '#2ab8c8', '#d8dce0', '#2a5ac8'];
+function rgb(hex) { const n = parseInt(String(hex || '#999999').replace('#', '').slice(0, 6).padEnd(6, '9'), 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+// custom consoles get the operator whose uniform is nearest their color
+function opRow(c) {
+  if (OP_ROW[c.id] != null) return OP_ROW[c.id];
+  if (c.op != null) return c.op;
+  const [r, g, b] = rgb(c.color); let best = 0, bd = Infinity;
+  OP_TONE.forEach((t, i) => { const [r2, g2, b2] = rgb(t); const d = (r - r2) ** 2 + (g - g2) ** 2 + (b - b2) ** 2; if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function themeFor(color) { const [r, g, b] = rgb(color || '#2a3a4a'); return b > r + 20 && b > g ? 'b' : Math.max(r, g, b) - Math.min(r, g, b) < 40 ? 's' : 'c'; }
+// a sprite desk with its operator(s); frames: 0 idle, 1 typing, 2 thinking, 3 asleep
+function consoleArt(ctx, x, y, c, st, f, now, sched, seats) {
+  const off = st.key === 'offline' || st.key === 'unknown';
+  const dim = off || st.key === 'sleep';
+  const led = { waiting: 'led_yellow', swapping: 'led_yellow', sleep: 'led_gray', offline: 'led_gray', unknown: 'led_gray' }[st.key] || 'led_green';
+  const row = opRow(c);
+  ctx.save(); if (off) ctx.globalAlpha = 0.5;
+  let seat;
+  if (c.elevated) { spr(ctx, 'props', 'fd_desk', x - 35, y - 12, 150); seat = [[x + 53, y + 74]]; }
+  else { spr(ctx, 'props', dim ? 'desk_off' : 'desk_on', x, y - 6, DESK.w); seat = seats === 2 ? [[x + 20, y + 71], [x + 56, y + 71]] : [[x + 37, y + 71]]; } // chair base at the desk's front edge, operator at the keyboard
+  if (st.key === 'busy' || st.key === 'waiting') { // screens glow while it works
+    const gx = c.elevated ? x + 55 : x + DESK.w / 2, gy = c.elevated ? y + 8 : y + 10;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.22 + 0.1 * Math.sin(now / 180);
+    const g = ctx.createRadialGradient(gx, gy, 2, gx, gy, 42); g.addColorStop(0, st.key === 'waiting' ? '#ffb648' : c.color); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(gx - 42, gy - 42, 84, 84); ctx.restore();
+  }
+  seat.forEach(([ox, oy], s) => {
+    let frame = 0, dy = 0;
+    if (st.key === 'busy') { frame = 1; dy = (f + s) % 2 ? -1 : 0; }
+    else if (st.key === 'waiting' || st.key === 'swapping') frame = 2;
+    else if (dim) frame = 3;
+    else if ((now / 1000 + row * 1.7 + s * 3.1) % 7 < 1.1) frame = 1; // an idle glance at the screens
+    // place the pose by its chair base (the atlas anchor), not the frame's middle: the turned poses lean right
+    const name = `op${row}_${frame}`; const a = ATLAS.ops[name]; const ax = a && a[4] != null ? a[4] * OPW / a[2] : OPW / 2;
+    spr(ctx, 'ops', name, ox - ax, oy - OPH + dy, OPW, OPH);
+  });
+  ctx.restore();
+  const [hx, hy] = seat[seat.length - 1]; const top = hy - OPH;
+  if (st.key === 'busy' && (c.remote || c.chat)) { const bx = hx + 9, by = top - 4; spr(ctx, 'icons', 'bubble', bx, by, 16); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
+  if (st.key === 'waiting') spr(ctx, 'icons', 'shield', hx + 6, top - 16 + Math.sin(now / 200) * 2, 14);
+  if (st.key === 'swapping') spr(ctx, 'icons', 'hourglass', hx + 10, top - 8 + Math.sin(now / 300), 9);
+  if (sched) spr(ctx, 'icons', 'calendar', x - 9, y - 2, 12);
+  // nameplate
+  const ny = c.elevated ? y - 18 : y - 16;
+  if (c.id === 'flight') spr(ctx, 'icons', 'crown', x - 16, ny - 2, 12);
+  const w = label(ctx, x, ny, c.title, c.color, 7);
+  spr(ctx, 'icons', led, x + w + 5, ny - 1, 9);
+  if (st.key === 'swapping' && c.chat) label(ctx, x, ny - 14, st.label.toUpperCase(), '#ffb648', 6);
+  else if (st.key !== 'ready' && st.key !== 'cloud') {
+    // bay desks sit closer together, so they get a short word (the bay banner says when the partner is offline)
+    const text = c.station ? { busy: 'LIVE', waiting: 'ALLOW?' }[st.key] : st.label;
+    if (!text) return;
+    ctx.font = '6px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'top';
+    const tw = Math.ceil(ctx.measureText(text).width); px(ctx, x + w + 15, ny - 1, tw + 4, 9, 'rgba(6,9,16,.78)');
+    ctx.fillStyle = st.key === 'waiting' ? '#ffb648' : '#aab6cf'; ctx.fillText(text, x + w + 17, ny + 1);
+  }
+}
+function fakeTel() {
+  const m = (id, name, alias, gpu, state = 'stopped', kind = 'chat') => ({ id, name, aliases: [alias], gpuMB: gpu, ramMB: 0, state, kind });
+  return { serverUp: true, pools: { gpu: 60000, ram: 35000 }, carveoutMB: 65358, reservedMB: 56500, gpu: { dedicatedMB: 1200, sharedMB: 2800, committedMB: 56000 }, activity: [], guard: [], partners: { claude: { state: 'ready' }, gemini: { state: 'signed-out' } },
+    remote: [{ id: 'claude-opus', name: 'Claude Opus 5.5', inFlight: 0 }, { id: 'claude-sonnet', name: 'Claude Sonnet 5.5', inFlight: 0 }], terminal: [], schedules: [],
+    models: [m('qwen4-35b-a3b', 'Qwen4 35B-A3B', 'local-best', 39000, 'ready'), m('qwen3.8-27b-abliterated', 'Qwen3.8 27B abliterated', 'local-uncensored', 17500, 'ready'), m('qwen-image-2.1', 'Qwen-Image 2.1', 'local-image', 25000, 'stopped', 'image'), m('z-image-turbo', 'Z-Image Turbo', 'local-image-fast', 13000, 'stopped', 'image'), m('ltx-2.5', 'LTX-2.5', 'local-video', 49000, 'stopped', 'video'), m('chatterbox', 'Chatterbox', 'local-tts', 2500, 'stopped', 'speech'), m('qwen3-tts', 'Qwen3-TTS', 'local-tts-clone', 3000, 'stopped', 'speech')] };
+}
