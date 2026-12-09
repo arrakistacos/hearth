@@ -16,7 +16,7 @@ const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch {
 // this device, so a reply it started can be told apart from one followed from another device
 const DEVICE = get(K.dev) || (() => { const d = Math.random().toString(36).slice(2, 10); put(K.dev, d); return d; })();
 // what a chat looks like on the home PC: no per-device or in-flight bits
-const wireChat = (c) => JSON.parse(JSON.stringify(c, (k, v) => (['answering', 'dirty', 'rev', 'local', 'share'].includes(k) ? undefined : k === 'status' ? '' : v)));
+const wireChat = (c) => JSON.parse(JSON.stringify(c, (k, v) => (['answering', 'dirty', 'rev', 'local', 'share', 'progress'].includes(k) ? undefined : k === 'status' ? '' : v)));
 // a cheap fingerprint of what a chat says, to see whether it changed since it was last shared
 const sigOf = (c) => JSON.stringify([c.title, c.model, c.projectId || '', c.mission || '', c.messages.map((m) => [m.role, m.at, (m.content || '').length, (m.reasoning || '').length, (m.parts || []).length, m.live ? 1 : 0, m.runId || '', m.error || '', m.stopped ? 1 : 0, (m.images || []).length])]);
 // Two copies of one chat changed on different devices: keep every message from both. Where both have the same
@@ -307,6 +307,7 @@ export class AssistantView {
       'del-chat': async () => { e.stopPropagation(); this.deleteChat(id); },
       send: () => this.send(),
       stop: () => this.stopRun(),
+      nudge: () => this.nudgeRun(t),
       autonomy: () => this.autonomyBox(),
       attach: () => this.addAttachment(),
       'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
@@ -605,7 +606,7 @@ export class AssistantView {
     return `<div class="ai-msg bot" data-i="${i}"><div class="ai-who">${esc(name)}${st ? ` <span class="muted">· ${esc(st)}</span>` : ''}</div>${think}
       ${m.parts?.length ? m.parts.map((p) => (p.t === 'tool' ? this.toolHTML(p, live) : `<div class="ai-md">${md(p.text)}</div>`)).join('') + (live && (m.status || m.parts[m.parts.length - 1].t === 'text' && !m.parts[m.parts.length - 1].text) ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : '')
         : `<div class="ai-md">${md(m.content)}${live && !m.content ? `<span class="ai-status">${esc(m.status || 'Working')}<i class="ai-dots"></i></span>` : ''}${live && m.content && m.status ? `<span class="ai-status">${esc(m.status)}<i class="ai-dots"></i></span>` : ''}</div>`}
-      ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}${m.stopped ? '<div class="muted sm">Stopped.</div>' : ''}
+      ${live ? this.pulseHTML(m) : ''}${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}${m.stopped ? '<div class="muted sm">Stopped.</div>' : ''}
       ${live ? '' : `<div class="ai-acts"><button class="linkbtn" data-act="copy" data-i="${i}">Copy</button>${m.content && !m.error ? `<button class="linkbtn" data-act="save-reply" data-i="${i}" title="Keep this answer as an artifact of the chat">Save</button>` : ''}${i === this.chat().messages.length - 1 ? '<button class="linkbtn" data-act="retry">Retry</button>' : ''}</div>`}</div>`;
   }
   toolHTML(p, live) {
@@ -752,6 +753,7 @@ export class AssistantView {
       this.busy = null; reply.status = ''; if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); } this.paintList(); return;
     }
     if (ended || reply.error || reply.stopped) delete reply.live;
+    delete reply.progress;
     for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
     if (reply.status === LOST || ended || reply.error || reply.stopped) reply.status = '';
     this.busy = null; chat.updated = Date.now();
@@ -784,6 +786,24 @@ export class AssistantView {
         .catch((e) => toast(e.message, 'err'));
       return false;
     } }] });
+  }
+  // the local agent seems stuck: the home PC cuts its current step and asks it where it is
+  nudgeRun(btn) {
+    const id = this.busy?.reply?.runId; if (!id) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Nudged'; }
+    this.api(`/api/chat/runs/${id}/nudge`, { method: 'POST', body: {} })
+      .then((r) => toast(r.ok ? 'Nudged: it will say where it is and carry on' : 'That reply has already finished', r.ok ? 'ok' : undefined))
+      .catch((e) => toast(e.message, 'err'));
+  }
+  // what the home PC says the local model is doing right now (progress events, every 3 s): phase, tokens,
+  // speed, how long, and whether it looks stuck. Shown under a live reply, with Nudge.
+  pulseHTML(m) {
+    const p = m.progress; if (!p || Date.now() - p.at > 20_000) return '';
+    const what = { reading: 'reading the conversation', thinking: 'thinking', writing: 'writing' }[p.phase] || p.phase;
+    const bits = [what, p.tokens ? `${p.tokens.toLocaleString()} tokens` : '', p.tps != null ? `${p.tps} tok/s` : '', p.secs != null ? fmtSecs(p.secs) : ''].filter(Boolean).join(' · ');
+    const flag = p.health === 'quiet' ? `no new token for ${fmtSecs(p.idle)}` : p.health === 'long' ? 'long think: cut off and told to act at 6,000 tokens' : p.health === 'stalled' ? 'stuck: recovering' : '';
+    const cls = p.health === 'quiet' || p.health === 'stalled' ? 'bad' : p.health === 'long' ? 'warn' : 'ok';
+    return `<div class="ai-pulse ${cls}"><i></i><span>${esc(bits)}${flag ? ` <b>· ${esc(flag)}</b>` : ''}</span><button class="linkbtn" data-act="nudge" title="Seems stuck? The home PC cuts its current step and asks it to say where it is and carry on">Nudge</button></div>`;
   }
   stopRun() {
     const b = this.busy; if (!b) return;
@@ -825,6 +845,7 @@ export class AssistantView {
     else if (ev.type === 'dialogue') (reply.dialogues ||= []).push({ conversation: ev.conversation, from: ev.from, to: ev.to, who: ev.who, title: ev.title, text: String(ev.text || '').slice(0, 8000), error: !!ev.error, at: Date.now() });
     else if (ev.type === 'reasoning') reply.reasoning += ev.text;
     else if (ev.type === 'status') reply.status = ev.text;
+    else if (ev.type === 'progress') reply.progress = { ...ev, at: Date.now() }; // this device's clock: how fresh it is
     else if (ev.type === 'error') reply.error = ev.message;
     else if (ev.type === 'done') reply.stats = { tokensPerSecond: ev.tokensPerSecond, seconds: ev.seconds };
     for (const fn of this.listeners) { try { fn(reply, ev, this.chats.find((c) => c.id === this.busy?.chatId)); } catch (e) { console.warn(e); } }

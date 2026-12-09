@@ -664,6 +664,17 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .ai-think { margin: 0 0 8px; font-size: 12px; color: var(--text2); border-left: 2px solid var(--line2); padding-left: 10px; }
 .ai-think summary { cursor: pointer; color: var(--text3); } .ai-think div { max-height: 240px; overflow-y: auto; margin-top: 4px; line-height: 1.5; }
 .ai-status { color: var(--text2); font-size: 13px; font-style: italic; }
+/* live progress of a local model's step (gateway progress events): green ok, amber long think, red quiet/stuck */
+.ai-pulse { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 2px; font-size: 12.5px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.ai-pulse > i { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; flex: none; animation: ai-pulse 1.6s ease-in-out infinite; }
+.ai-pulse.warn > i { background: #d29922; }
+.ai-pulse.bad > i { background: #f85149; animation: none; }
+.ai-pulse.warn b { color: #d29922; font-weight: 600; }
+.ai-pulse.bad b { color: #f85149; font-weight: 600; }
+.ai-pulse .linkbtn { margin-left: auto; }
+.ai-pulse.ok .linkbtn { opacity: .6; }
+@keyframes ai-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ai-pulse > i { animation: none; } }
 .ai-dots::after { content: '…'; display: inline-block; animation: aidots 1.2s steps(4) infinite; width: 1.2em; overflow: hidden; vertical-align: bottom; }
 @keyframes aidots { 0% { width: 0; } 100% { width: 1.2em; } }
 .ai-acts { display: flex; gap: 10px; align-items: center; margin-top: 4px; opacity: .75; } .ai-msg:hover .ai-acts { opacity: 1; }
