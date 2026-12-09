@@ -53,13 +53,26 @@ const ESCALATE = [
 
 // ------------------------------------------------------------------ world geometry (world pixels; one tile = 16)
 const T = 16;
+// One open-plan room: Caladan is the whole shell; SPACEX and BLUE ORIGIN are zones inside it.
 const ROOMS = {
   caladan: { x: 0, y: 0, w: 640, h: 480, name: 'CALADAN · MISSION CONTROL', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
-  spacex: { x: 752, y: 40, w: 276, h: 220, name: 'SPACEX BAY · CLAUDE', floor: ['#22262d', '#272c34'], wall: '#101215', trim: '#6b7380', theme: 's' },
-  blueorigin: { x: 752, y: 300, w: 276, h: 220, name: 'BLUE ORIGIN BAY · GEMINI', floor: ['#0f2340', '#12284a'], wall: '#07111f', trim: '#2f6fb8', theme: 'b' },
 };
-const BOARD = { x: 168, y: 26, w: 304, h: 96 };
+// Zones inside the room: floor tint + trim border with gaps at the doorways, no walls (Gemini layout 2026-12-09)
+const ZONES = {
+  spacex: { x: 336, y: 44, w: 288, h: 192, name: 'SPACEX BAY · CLAUDE', trim: '#6b7380', theme: 's', tint: 'rgba(232,237,242,.05)', decal: 'decal_spacex', gaps: { w: [[44, 82]], b: [[434, 480]] } },
+  blueorigin: { x: 336, y: 252, w: 288, h: 212, name: 'BLUE ORIGIN BAY · GEMINI', trim: '#2f6fb8', theme: 'b', tint: 'rgba(77,163,255,.07)', decal: 'decal_blueorigin', gaps: { w: [[254, 302]], t: [[434, 480]] } },
+};
+// Archway doorways between zones; vert turns the sprite a quarter turn for walls that run north-south
+const DOORS = [
+  { x: 336, y: 56, vert: true },   // MCC ↔ SPACEX
+  { x: 336, y: 278, vert: true },  // MCC ↔ BLUE ORIGIN
+  { x: 457, y: 244, vert: false }, // SPACEX ↔ BLUE ORIGIN
+];
+const BOARD = { x: 72, y: 10, w: 240, h: 96 };
 const CORE = { x: 26, y: 150, w: 56, h: 250 };
+const CHARGING = { x: 56, y: 428 }; // inductive charging pad beside the core
+const COFFEE = { x: 288, y: 428 };  // break corner, south-east of the MCC desks
+const AIRLOCK = { x: 224, y: 434 }; // main door, south wall
 const DESK = { w: 80, h: 34 };
 const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 560 };
 const TILE = 40; // floor and wall tiles, in world pixels
@@ -144,11 +157,7 @@ export class MissionControl {
     if (tel) this._st = { tel, list };
     return list;
   }
-  bayRect(id) {
-    const rows = (p) => Math.ceil(Math.max(1, this.stationConsoles().filter((c) => c.provider === p).length) / 2);
-    const sx = { ...ROOMS.spacex, h: Math.max(220, 60 + rows('claude') * 104) };
-    return id === 'spacex' ? sx : { ...ROOMS.blueorigin, y: sx.y + sx.h + 40, h: Math.max(220, 60 + rows('gemini') * 104) };
-  }
+  bayRect(id) { return ZONES[id] || null; } // compact layout: zones are fixed inside the one room (Gemini spec 2026-12-09)
   customTop() { const b = this.bayRect('blueorigin'); return Math.max(CUSTOM_ROOM.top, b.y + b.h + 60); }
   roomRect(id) {
     if (id === 'spacex' || id === 'blueorigin') return this.bayRect(id);
@@ -797,7 +806,7 @@ export class MissionControl {
     this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
   }
   bounds() {
-    const bo = this.roomRect('blueorigin'); let x2 = 1048, y2 = Math.max(540, bo.y + bo.h + 16);
+    const bo = this.roomRect('blueorigin'); let x2 = 656, y2 = Math.max(540, bo.y + bo.h + 16); // one 640-wide room; custom rooms widen it below
     this.state.rooms.forEach((_, i) => { const r = this.roomRect(this.state.rooms[i].id); x2 = Math.max(x2, r.x + r.w + 16); y2 = Math.max(y2, r.y + r.h + 16); });
     return { x: -16, y: -16, w: x2 + 32, h: y2 + 32 };
   }
@@ -860,14 +869,30 @@ export class MissionControl {
     const bayBusy = (p) => this.stationConsoles().some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
     const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
     const SX = this.roomRect('spacex'), BO = this.roomRect('blueorigin');
-    // uplinks
-    conduit(ctx, [[640, 120], [692, 120], [692, SX.y + 80], [SX.x, SX.y + 80]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
-    conduit(ctx, [[640, 380], [716, 380], [716, BO.y + 80], [BO.x, BO.y + 80]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
+    // uplinks: from outside the east wall into each zone's east edge (compact one-room layout, no lines across the floor)
+    conduit(ctx, [[656, 72], [656, 140], [624, 140]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
+    conduit(ctx, [[668, 420], [668, 358], [624, 358]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
     const cy = this.customTop() - 30;
     this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); const busy = this.consoles().some((c) => c.room === r.id && this.status(c, tel).key === 'busy'); conduit(ctx, [[320, 480], [320, cy], [rr.x + rr.w / 2, cy], [rr.x + rr.w / 2, rr.y]], busy, r.color || '#7cc4ff', now); });
-    // rooms
+    // rooms: one shell (Caladan) plus custom rooms; the bays are zones inside it, drawn below without walls
     const art = artReady();
-    for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
+    for (const id of ['caladan', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
+    // zones: floor tint + trim border with gaps at the doorways, no walls
+    for (const z of Object.values(ZONES)) {
+      ctx.fillStyle = z.tint; ctx.fillRect(z.x, z.y, z.w, z.h);
+      if (art && z.decal) spr(ctx, 'facilities', z.decal, z.x + z.w / 2 - 27, z.y + z.h - 46, 54);
+      zoneTrim(ctx, z);
+    }
+    // archway doorways between zones; vert turns the sprite a quarter turn for north-south walls
+    for (const d of DOORS) {
+      ctx.save(); ctx.translate(d.x, d.y); if (d.vert) ctx.rotate(Math.PI / 2);
+      spr(ctx, 'facilities', 'door_open', -22, -23, 44) || px(ctx, -22, -23, 44, 46, '#2b3550');
+      ctx.restore();
+    }
+    // facilities along the south side: charging pad, airlock, coffee machine
+    spr(ctx, 'facilities', 'charge_pad', CHARGING.x, CHARGING.y, 42) || px(ctx, CHARGING.x, CHARGING.y, 42, 26, '#1a2a3a');
+    spr(ctx, 'facilities', 'airlock', AIRLOCK.x, AIRLOCK.y, 50) || px(ctx, AIRLOCK.x, AIRLOCK.y, 50, 42, '#2b3550');
+    spr(ctx, 'facilities', 'coffee', COFFEE.x, COFFEE.y, 42) || px(ctx, COFFEE.x, COFFEE.y, 42, 26, '#3a2a1a');
     // caladan furniture
     if (art) { decor(ctx); spr(ctx, 'props', 'crate', SX.x + SX.w - 50, SX.y + SX.h - 42, 28); spr(ctx, 'props', 'fern', BO.x + BO.w - 46, BO.y + BO.h - 52, 30); } else platform(ctx, 232, 332, 176, 104);
     bigBoard(ctx, BOARD, this.boardContent(), now, art);
@@ -1058,7 +1083,7 @@ function consoleSprite(ctx, x, y, c, st, f, now, sched, seats) {
 }
 // ------------------------------------------------------------------ sprite art (assets/mission/*.png, sliced into ATLAS)
 // The code-drawn shapes above stay as the fallback while the atlases load or if they fail.
-const SHEETS = { ops: 'operators', props: 'props', tiles: 'tiles', icons: 'icons' };
+const SHEETS = { ops: 'operators', props: 'props', tiles: 'tiles', icons: 'icons', facilities: 'facilities' };
 const ART = {};
 function loadArt() {
   if (ART.ops) return;
@@ -1099,6 +1124,16 @@ function decor(ctx) {
   spr(ctx, 'props', 'door', 548, 2, 36);
   spr(ctx, 'props', 'fern', 6, 414, 40); spr(ctx, 'props', 'fern', 594, 414, 40);
   spr(ctx, 'props', 'crate', 106, 404, 38); spr(ctx, 'props', 'table', 486, 398, 46);
+}
+// thin trim border around a zone, skipping the doorway gaps (gap ranges are world coordinates along each wall)
+function zoneTrim(ctx, z) {
+  const g = z.gaps || {}; const on = (side, v) => (g[side] || []).some(([a, b]) => v > a - 6 && v < b + 6);
+  ctx.fillStyle = z.trim;
+  const seg = (x0, x1, y0, y1) => { if (x1 > x0 && y1 > y0) px(ctx, x0, y0, x1 - x0, y1 - y0, z.trim); };
+  for (let y = z.y; y < z.y + z.h; y += 8) if (!on('w', y + 4)) seg(z.x, z.x + 1.5, y, Math.min(y + 8, z.y + z.h));
+  for (let y = z.y; y < z.y + z.h; y += 8) if (!on('e', y + 4)) seg(z.x + z.w - 1.5, z.x + z.w, y, Math.min(y + 8, z.y + z.h));
+  for (let x = z.x; x < z.x + z.w; x += 8) if (!on('t', x + 4)) seg(x, Math.min(x + 8, z.x + z.w), z.y, z.y + 1.5);
+  for (let x = z.x; x < z.x + z.w; x += 8) if (!on('b', x + 4)) seg(x, Math.min(x + 8, z.x + z.w), z.y + z.h - 1.5, z.y + z.h);
 }
 const OP_ROW = { flight: 0, blackops: 1, sysops: 2, imaging: 3, video: 4, comms: 5, spacex: 6, blueorigin: 7 };
 const OP_TONE = ['#d4a53a', '#a0222a', '#5a9a4a', '#8a5ac8', '#ff8f3a', '#2ab8c8', '#d8dce0', '#2a5ac8'];
