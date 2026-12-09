@@ -102,7 +102,7 @@ export class MissionControl {
         id: `${P.pre}-${s.id}`, title: s.title || String(s.name || s.id).toUpperCase().slice(0, 14), name: `${P.label} · ${s.name || s.id}`, role: s.role || '',
         station: s, provider: p, modelId: s.modelId || `${p}:${s.id}`, slot, room: P.room, hair: P.hair, op: P.op,
         color: (s.kind || 'task') === 'task' ? P.color : P.alt,
-        // FLIGHT's ask_claude hand-offs land at the research desk
+        // older ask_claude hand-offs (and plain Claude chats) light up the research desk
         remote: [s.modelId || `${p}:${s.id}`, ...(p === 'claude' && s.id === 'research' ? ['claude-opus', 'claude-sonnet'] : [])], handoff: p === 'claude' && s.id === 'research',
         chat: state === 'ready' || (!tel && p === 'claude'),
       }));
@@ -187,18 +187,18 @@ export class MissionControl {
       const owner = (k) => { const v = this.state.assign[k] || ''; const [id, sub] = v.split(':'); const cc = this.con(id); return cc ? `${cc.title}${sub ? ` (${sub})` : ''}` : v; };
       lines.push(`Who owns what: ${CAPS.map(([k, l]) => `${l} → ${owner(k)}`).join('; ')}.`);
       const esc_ = this.state.escalate.map((k) => ESCALATE.find((e) => e[0] === k)?.[1]).filter(Boolean);
-      lines.push(esc_.length ? `Hand work to SPACEX (ask_claude, model ${this.state.claudeDefault} unless the task is very hard) when: ${esc_.join('; ')}. Otherwise handle it yourself.` : 'Only hand work to SPACEX when the person asks.');
+      lines.push(esc_.length ? `Hand work to the SPACEX bay (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or the BLUE ORIGIN bay ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the SPACEX or BLUE ORIGIN bays when the person asks.');
       lines.push('Video and speech are made in the Video and Voice consoles; tell the person to use those tabs.');
     }
     if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
     const local = !c.station && !String(chat.model).startsWith('claude');
-    const perms = c.custom ? c.perms || {} : { terminal: true, delegate: c.id === 'flight' };
-    return { system: lines.join('\n'), body: local ? { delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
+    const perms = c.custom ? c.perms || {} : { terminal: true, delegate: true };
+    return { system: lines.join('\n'), body: local ? { agent: c.custom ? undefined : c.id, delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
   }
   onChatEvent(reply, ev, chat) {
     if (!chat?.mission && this.ai.tab !== 'mission') return;
     if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
-    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → SPACEX [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
+    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → SPACEX [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
     if (ev.type === 'tool' && ev.image) this.pushHistory('IMAGING · picture ready', ev.path || '', ev.image);
     if (ev.type === 'done' && ev.tokensPerSecond) this.lastTps[chat.model] = ev.tokensPerSecond;
     if (ev.type === 'done' || ev.type === 'error') { this.pushHistory(`${this.con(chat.mission)?.title || 'CHAT'} · reply ${ev.type === 'error' ? 'failed' : 'done'}`, ev.type === 'error' ? ev.message : reply.content.slice(-4000)); this.paintSide(); }
@@ -478,6 +478,7 @@ export class MissionControl {
       const tool = [...(r.parts || [])].reverse().find((p) => p.t === 'tool');
       if (tool && tool.state === 'waiting') return { title: `${who} ▸ AWAITING ALLOW`, lines: wrap(tool.input, 6), tone: 'warn' };
       if (tool && tool.state === 'running') {
+        if (tool.to === 'agent') return { title: `${who} → ${tool.target || tool.agent}`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
         if (tool.to === 'spacex') return { title: `${who} → SPACEX [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
         if (tool.to === 'imaging') return { title: `${who} → IMAGING [${tool.target || ''}]`, lines: [...wrap(tool.input, 3), '', 'DRAWING…'], tone: 'img' };
         return { title: `SYSOPS ▶ ${String(tool.input).split('\n')[0].slice(0, 60)}`, lines: tail(tool.output || '', 6), tone: 'term', mono: true };

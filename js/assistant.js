@@ -431,7 +431,7 @@ export class AssistantView {
     const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘' }[p.state] || '•';
     const st = p.state === 'waiting' ? (live ? 'needs your OK' : 'was waiting') : p.state === 'running' ? (live ? 'running…' : 'stopped')
       : p.state === 'done' ? `done${p.seconds != null ? ` · ${fmtSecs(p.seconds)}` : ''}` : p.state === 'failed' ? `failed${p.exitCode != null ? ` · exit ${p.exitCode}` : ''}` : `not run${p.note && p.note !== 'declined' ? ` · ${p.note}` : ''}`;
-    const via = p.to === 'spacex' ? `→ ${p.target || 'Claude'}: ` : p.to === 'imaging' ? '→ Imaging: ' : '';
+    const via = p.to === 'agent' ? `→ ${p.target || p.agent}: ` : p.to === 'spacex' ? `→ ${p.target || 'Claude'}: ` : p.to === 'imaging' ? '→ Imaging: ' : '';
     const first = via + String(p.input || '').split('\n')[0];
     const ask = p.state === 'waiting' && live ? `<div class="ai-tool-ask"><div><b>Needs your OK:</b> ${esc((p.reasons || []).join('; '))}</div>
       <pre>${esc(p.input || '')}</pre>${p.detail ? `<pre class="ai-tool-detail">${esc(p.detail)}</pre>` : ''}${p.cwd ? `<div class="muted sm">in ${esc(p.cwd)}</div>` : ''}
@@ -516,7 +516,7 @@ export class AssistantView {
       content: m.images?.length ? [...m.images.map((u) => ({ type: 'image_url', image_url: { url: u } })), { type: 'text', text: m.content }] : m.parts?.length ? this.withSteps(m) : m.content,
     }));
     try {
-      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...(extra?.body?.delegate ? { delegate: true } : {}),
+      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...Object.fromEntries(Object.entries(extra?.body || {}).filter(([k]) => k !== 'terminal')),
         chat: { id: chat.id, title: chat.title, projectId: chat.projectId || '' } }, signal: ctl.signal, raw: true });
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
@@ -552,6 +552,7 @@ export class AssistantView {
       this.art.upsert(ev.artifact);
       const p = reply.parts?.find((x) => x.t === 'tool' && x.id === ev.toolId); if (p) p.artifactId = ev.artifact.id;
     }
+    else if (ev.type === 'dialogue') (reply.dialogues ||= []).push({ conversation: ev.conversation, from: ev.from, to: ev.to, who: ev.who, title: ev.title, text: String(ev.text || '').slice(0, 8000), error: !!ev.error, at: Date.now() });
     else if (ev.type === 'reasoning') reply.reasoning += ev.text;
     else if (ev.type === 'status') reply.status = ev.text;
     else if (ev.type === 'error') reply.error = ev.message;
