@@ -7,6 +7,8 @@ import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
 import { mountUsageMeters } from './usage-meter.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
+import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
+import { toggleFullscreen, exitFullscreen, paintFullscreenButton } from './fullscreen.js';
 
 const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
 const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
@@ -17,14 +19,14 @@ const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch {
 // this device, so a reply it started can be told apart from one followed from another device
 const DEVICE = get(K.dev) || (() => { const d = Math.random().toString(36).slice(2, 10); put(K.dev, d); return d; })();
 // what a chat looks like on the home PC: no per-device or in-flight bits
-const wireChat = (c) => JSON.parse(JSON.stringify(c, (k, v) => (['answering', 'dirty', 'rev', 'local', 'share', 'progress'].includes(k) ? undefined : k === 'status' ? '' : v)));
+const wireChat = (c) => JSON.parse(JSON.stringify(c, (k, v) => (['answering', 'dirty', 'rev', 'local', 'share', 'progress', 'stale'].includes(k) ? undefined : k === 'status' ? '' : v)));
 // a cheap fingerprint of what a chat says, to see whether it changed since it was last shared
-const sigOf = (c) => JSON.stringify([c.title, c.model, c.projectId || '', c.mission || '', c.messages.map((m) => [m.role, m.at, (m.content || '').length, (m.reasoning || '').length, (m.parts || []).length, m.live ? 1 : 0, m.runId || '', m.error || '', m.stopped ? 1 : 0, (m.images || []).length])]);
+const sigOf = (c) => JSON.stringify([c.title, c.model, c.projectId || '', c.mission || '', c.messages.map((m) => [m.role, m.at, (m.content || '').length, (m.reasoning || '').length, (m.parts || []).length, m.live ? 1 : 0, m.runId || '', m.error || '', m.stopped ? 1 : 0, (m.images || []).length, (m.dialogues || []).length])]);
 // Two copies of one chat changed on different devices: keep every message from both. Where both have the same
 // message, keep the finished, fuller one. Title, model and project come from the copy changed last.
 function mergeChat(server, local) {
   const key = (m, i) => `${m.role}:${m.at ?? `i${i}`}`;
-  const size = (m) => (m.content || '').length + (m.reasoning || '').length + (m.parts || []).length * 50;
+  const size = (m) => (m.content || '').length + (m.reasoning || '').length + (m.parts || []).length * 50 + (m.dialogues || []).length * 50;
   const pick = (a, b) => (!!a.live !== !!b.live ? (a.live ? b : a) : size(b) > size(a) ? b : a);
   const mine = new Map(local.messages.map((m, i) => [key(m, i), m]));
   const seen = new Set();
@@ -140,6 +142,7 @@ export class AssistantView {
     this.gallery = []; this.jobs = new Map();
     this.imgSrc = null; this.vidSrc = null; this.voiceClip = null;
     this.chatPane = 'conv';
+    this.subOpen = new Map(); // chat id -> whether its agent conversations are listed under it
     this.art = new ArtifactStore(this);
     this.art.on(() => this.paintArtifacts());
     el.addEventListener('click', (e) => this.click(e));
@@ -230,8 +233,9 @@ export class AssistantView {
     if (!this.el.querySelector('.ai-wrap')) {
       this.el.innerHTML = `<div class="ai-wrap"><div class="ai-h"><h1>AI</h1>
         <nav class="ai-tabs">${TABS.map(([k, l]) => `<button data-ai-tab="${k}">${l}</button>`).join('')}</nav>
-        <span class="ai-conn" title=""></span><button class="icon-btn" data-act="setup" title="AI server settings">⚙</button></div>
+        <span class="ai-conn" title=""></span><button class="icon-btn" data-act="setup" title="AI server settings">⚙</button><button type="button" class="icon-btn ai-fsbtn" data-act="fullscreen"></button></div>
         <div class="ai-body"></div></div>`;
+      paintFullscreenButton(this.el.querySelector('.ai-fsbtn'));
       this.renderTab();
     }
     if (!this.url) { this.renderTab(); return; }
@@ -241,7 +245,7 @@ export class AssistantView {
       if (this.conn === 'ok') { this.art.warnExpiring(); this.sync(); this.loadAutonomy(); }
     });
   }
-  hide() { this.visible = false; this.mission.stop(); }
+  hide() { this.visible = false; this.mission.stop(); exitFullscreen(); }
   setTab(t) { if (this.tab === 'mission' && t !== 'mission') this.mission.stop(); this.tab = t; put(K.tab, t); this.renderTab(); if (t === 'models') this.loadModels().then(() => this.paintModels()); }
   paintConn() {
     const c = this.el.querySelector('.ai-conn'); if (!c) return;
@@ -304,6 +308,9 @@ export class AssistantView {
       'code-copy': () => { const c = t.closest('pre')?.querySelector('code')?.textContent || ''; copyText(c).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
       'code-save': () => this.saveCode(t.closest('pre')),
       setup: () => this.setup(),
+      fullscreen: () => toggleFullscreen(),
+      subs: () => { e.stopPropagation(); this.subOpen.set(id, t.getAttribute('aria-expanded') !== 'true'); this.paintList(); },
+      'open-sub': () => this.openSubchat(id, t.dataset.sub),
       new: () => { this.chatId = null; this.renderChat(); this.el.querySelector('.ai-comp textarea')?.focus(); },
       open: () => { if (this.busy && !this.busy.mine && this.busy.chatId !== id) this.detach(); this.chatId = id; this.renderChat(); this.resumeLive(); },
       'del-chat': async () => { e.stopPropagation(); this.deleteChat(id); },
@@ -588,8 +595,12 @@ export class AssistantView {
   }
   paintList() {
     const box = this.el.querySelector('.ai-chats'); if (!box) return;
-    const row = (c) => `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
-      <span>${c.messages.at(-1)?.live ? '<i class="ai-livedot" title="Answering now"></i>' : ''}${c.local ? '<span title="On this device only">🔒 </span>' : ''}${esc(c.title || 'New chat')}${c.by && c.by !== this.me?.name ? ` <span class="muted sm">· ${esc(c.by.split(' ')[0])}</span>` : ''}</span><button class="icon-btn" data-act="chat-more" data-id="${c.id}" title="Project, artifacts, delete" aria-label="Chat options">⋯</button></div>`;
+    const row = (c) => {
+      const subs = subchats(c); const open = subs.length > 0 && (this.subOpen.get(c.id) ?? c.id === this.chatId);
+      return `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
+      <span>${c.messages.at(-1)?.live ? '<i class="ai-livedot" title="Answering now"></i>' : ''}${c.local ? '<span title="On this device only">🔒 </span>' : ''}${esc(c.title || 'New chat')}${c.by && c.by !== this.me?.name ? ` <span class="muted sm">· ${esc(c.by.split(' ')[0])}</span>` : ''}</span>${subs.length ? `<button class="ai-subtog" data-act="subs" data-id="${c.id}" aria-expanded="${open}" aria-label="${subs.length} agent conversation${subs.length === 1 ? '' : 's'}" title="Conversations between agents in this chat">💬${subs.length} ${open ? '▾' : '▸'}</button>` : ''}<button class="icon-btn" data-act="chat-more" data-id="${c.id}" title="Project, artifacts, delete" aria-label="Chat options">⋯</button></div>`
+      + (open ? `<div class="ai-subs">${subs.map((s) => `<button class="ai-subci" data-act="open-sub" data-id="${c.id}" data-sub="${esc(s.id)}"><b>${esc(s.title)}</b><small>${esc(talkDate(s.created))} · ${s.messages.length} message${s.messages.length === 1 ? '' : 's'}</small></button>`).join('')}</div>` : '');
+    };
     if (!this.chats.length) { box.innerHTML = '<p class="muted sm">No chats yet.</p>'; return; }
     // chats in a project are grouped under it; the rest follow
     const known = new Set(this.art.projects.map((p) => p.id));
@@ -598,6 +609,23 @@ export class AssistantView {
     const keys = [...groups.keys()].filter(Boolean).sort((a, b) => this.art.projectName(a).localeCompare(this.art.projectName(b)));
     box.innerHTML = keys.map((k) => `<div class="ai-pg"><div class="ai-pgh">▸ ${esc(this.art.projectName(k))}</div>${groups.get(k).map(row).join('')}</div>`).join('')
       + (groups.has('') ? `${keys.length ? '<div class="ai-pgh">No project</div>' : ''}${groups.get('').map(row).join('')}` : '');
+  }
+  // a conversation between agents, read-only; it keeps up while the reply it belongs to is still running
+  openSubchat(chatId, subId) {
+    const find = () => { const c = this.chats.find((x) => x.id === chatId); return { c, s: subchats(c).find((x) => x.id === subId) }; };
+    const { c, s } = find(); if (!s) return;
+    const body = h(`<div class="talk-view"><p class="muted sm">In “${esc(c.title || 'New chat')}” · started ${esc(talkDate(s.created))} · read-only</p>
+      <div class="talk-scroll" tabindex="0"></div><button type="button" class="talk-jump hidden">↓ Jump to latest</button></div>`);
+    const box = body.querySelector('.talk-scroll'), jump = body.querySelector('.talk-jump');
+    followScroll(box, (pinned) => jump.classList.toggle('hidden', pinned));
+    jump.onclick = () => box._toBottom();
+    const paint = () => { const x = find().s; if (x) paintTurns(box, x.messages.map((m) => turnHTML(m, x.from, md))); };
+    modal(s.title, body, { wide: true });
+    body.addEventListener('click', (e) => { // code blocks' own Copy button (the dialog is outside the AI tab's click handler)
+      if (e.target.closest('[data-act=code-copy]')) copyText(e.target.closest('pre')?.querySelector('code')?.textContent || '').then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err'));
+    });
+    paint(); box._toBottom();
+    const t = setInterval(() => { if (!body.isConnected) return clearInterval(t); paint(); }, 1000);
   }
   msgHTML(m, i) {
     if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${m.by && this.me?.name && m.by !== this.me.name ? `<div class="ai-by">${esc(m.by.split(' ')[0])}</div>` : ''}${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
@@ -755,6 +783,7 @@ export class AssistantView {
       this.busy = null; reply.status = ''; if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); } this.paintList(); return;
     }
     if (ended || reply.error || reply.stopped) delete reply.live;
+    for (const d of reply.dialogues || []) delete d.stale;
     delete reply.progress;
     for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
     if (reply.status === LOST || ended || reply.error || reply.stopped) reply.status = '';
@@ -821,6 +850,8 @@ export class AssistantView {
     const chat = this.chats.find((c) => c.id === this.chatId && live(c)) || this.chats.find((c) => live(c) && c.messages.at(-1).dev === DEVICE);
     if (!chat) return;
     const reply = chat.messages.at(-1);
+    // the replay sends every agent turn again: the saved ones are kept (with their times) and matched up, not doubled
+    for (const d of reply.dialogues || []) d.stale = true;
     Object.assign(reply, { content: '', reasoning: '', status: LOST, ...(reply.parts ? { parts: [] } : {}) }); delete reply.error;
     const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id };
     if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
@@ -845,7 +876,7 @@ export class AssistantView {
       this.art.upsert(ev.artifact);
       const p = reply.parts?.find((x) => x.t === 'tool' && x.id === ev.toolId); if (p) p.artifactId = ev.artifact.id;
     }
-    else if (ev.type === 'dialogue') (reply.dialogues ||= []).push({ conversation: ev.conversation, from: ev.from, to: ev.to, who: ev.who, title: ev.title, text: String(ev.text || '').slice(0, 8000), error: !!ev.error, at: Date.now() });
+    else if (ev.type === 'dialogue') this.addTurn(reply, ev);
     else if (ev.type === 'reasoning') reply.reasoning += ev.text;
     else if (ev.type === 'status') reply.status = ev.text;
     else if (ev.type === 'progress') reply.progress = { ...ev, at: Date.now() }; // this device's clock: how fresh it is
@@ -853,6 +884,19 @@ export class AssistantView {
     else if (ev.type === 'done') reply.stats = { tokensPerSecond: ev.tokensPerSecond, seconds: ev.seconds };
     for (const fn of this.listeners) { try { fn(reply, ev, this.chats.find((c) => c.id === this.busy?.chatId)); } catch (e) { console.warn(e); } }
     this.paintLast();
+  }
+
+  // one turn between two agents: saved with its parent chat as soon as it arrives, so a reload keeps it
+  addTurn(reply, ev) {
+    const turn = { conversation: ev.conversation, from: ev.from, to: ev.to, who: ev.who, title: ev.title, text: String(ev.text || '').slice(0, 8000), error: !!ev.error, at: Date.now() };
+    const turns = (reply.dialogues ||= []);
+    const saved = turns.find((d) => d.stale && d.conversation === turn.conversation && d.who === turn.who && d.text === turn.text);
+    if (saved) { delete saved.stale; return; }
+    turns.push(turn);
+    const chat = this.chats.find((c) => c.messages.includes(reply)); if (!chat) return;
+    this.keepLocal();
+    if (this.busy?.mine && this.busy.reply === reply) this.share(chat);
+    this.paintList();
   }
 
   // ------------------------------------------------------------ media (pictures, video, voice)

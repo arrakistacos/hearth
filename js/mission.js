@@ -7,6 +7,7 @@
 import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
+import { subchats, turnHTML, followScroll, paintTurns } from './dialogues.js';
 
 const KEY = 'hearth:mission';
 const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
@@ -94,7 +95,9 @@ export class MissionControl {
     this.waitSince = new Map();
     this.lastTps = {};
     loadArt();
+    this.talk = null; // the agent conversation open in the popup: { id, remote }
     ai.listeners.push((reply, ev, chat) => this.onChatEvent(reply, ev, chat));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.talk && this.visible && !document.querySelector('.modal-bg, .menu, .pop')) this.closeTalk(); });
   }
   load() {
     let s = {}; try { s = JSON.parse(get(KEY) || '{}'); } catch { /* fresh */ }
@@ -268,6 +271,8 @@ export class MissionControl {
     return { system: lines.join('\n'), body: local ? { agent: c.custom ? undefined : c.id, delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
   }
   onChatEvent(reply, ev, chat) {
+    // the open conversation keeps up with the reply as it streams (redrawn at most every 100 ms)
+    if (this.talk && !this._talkT && ['dialogue', 'tool', 'tool_output', 'done', 'error'].includes(ev.type)) this._talkT = setTimeout(() => { this._talkT = null; this.paintTalk(); }, 100);
     if (!chat?.mission && this.ai.tab !== 'mission') return;
     if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
     if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → CLOUD FLIGHT [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
@@ -299,6 +304,11 @@ export class MissionControl {
         </div>
         <div class="mc-world"><canvas></canvas>
           <div class="mc-dlg hidden"></div>
+          <div class="mc-talk hidden" role="dialog" aria-label="Conversation between agents">
+            <div class="mc-talk-h"><b class="mc-talk-t"></b><span class="mc-talk-st"></span><button class="icon-btn" data-mc="talk-x" aria-label="Close the conversation" title="Close">✕</button></div>
+            <div class="mc-talk-b" tabindex="0"></div>
+            <div class="mc-talk-f hidden"><button type="button" data-mc="talk-latest">↓ Jump to latest</button></div>
+          </div>
           <div class="mc-approve hidden"></div>
           <div class="mc-demo hidden">
             <b>DEMO</b>
@@ -331,8 +341,12 @@ export class MissionControl {
     root.addEventListener('keydown', (e) => { if (e.target.matches('.mc-comp textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); this.send(); } });
     root.addEventListener('input', (e) => { if (e.target.matches('.mc-comp textarea')) this.ai.grow(e.target); });
     root.addEventListener('change', (e) => { if (e.target.matches('[data-mc-agent]')) { this.state.agent = e.target.value; this.save(); this.paintAgentNote(); } });
+    const foot = root.querySelector('.mc-talk-f');
+    followScroll(root.querySelector('.mc-talk-b'), (pinned) => foot.classList.toggle('hidden', pinned));
+    root.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.mc-dlg-bubble')) { e.preventDefault(); e.target.click(); } });
     this.canvas = root.querySelector('canvas');
     this.setupCanvas();
+    if (this.talk) this.openTalk(this.talk.id);
     this.fillAgents(); this.openChat(); this.paintSide(); this.paintHud(); this.paintApproval();
     this.start();
   }
@@ -347,7 +361,7 @@ export class MissionControl {
     if (!this.visible) return;
     try { this.tel = await this.ai.api('/api/telemetry'); this.telErr = ''; } catch (e) { this.telErr = e.message; }
     try { const d = await this.ai.api('/api/dialogues'); this.dialogues = d.dialogues || []; } catch (e) { this.dialogues = []; }
-    this.paintHud(); this.paintSide(); this.paintDialogues(); this.inspectRefresh();
+    this.paintHud(); this.paintSide(); this.paintDialogues(); this.inspectRefresh(); this.fetchTalk();
   }
 
   // ------------------------------------------------------------ HUD
@@ -456,10 +470,10 @@ export class MissionControl {
   paintDialogues() {
     const el = this.body?.querySelector('.mc-dlg'); if (!el) return;
     const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
-    if (!ds.length) { el.classList.add('hidden'); this._activeDlg = []; return; }
+    if (!ds.length) { el.classList.add('hidden'); el.innerHTML = ''; this._dlgHTML = ''; this._activeDlg = []; return; }
     el.classList.remove('hidden');
     this._activeDlg = ds.map((d) => this._dlgAnchors(d));
-    el.innerHTML = ds.map((d, i) => {
+    const html = ds.map((d, i) => {
       const last = d.log?.[d.log.length - 1]; if (!last) return '';
       const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
       const fromName = from?.title || d.fromTitle || String(d.from || '').toUpperCase().slice(0, 12);
@@ -467,12 +481,52 @@ export class MissionControl {
       const isQuestion = /(\?|ask|question|need|can you|could you|please|help|review)/i.test(last.text || '');
       const emoji = isQuestion ? '❓' : '💬';
       const text = String(last.text || '').slice(0, 120);
-      return `<div class="mc-dlg-bubble" data-dlg="${esc(d.id)}" data-idx="${i}">
+      return `<div class="mc-dlg-bubble" data-mc="dlg" data-id="${esc(d.id)}" data-idx="${i}" role="button" tabindex="0" aria-label="Read the conversation between ${esc(fromName)} and ${esc(toName)}">
         <div class="mc-dlg-head"><span class="mc-dlg-from">${esc(fromName)}</span><span class="mc-dlg-arrow">→</span><span class="mc-dlg-to">${esc(toName)}</span><span class="mc-dlg-emoji">${emoji}</span></div>
         <div class="mc-dlg-text">${esc(text)}</div>
         <div class="mc-dlg-meta">${d.turns || 0} turn${(d.turns || 0) === 1 ? '' : 's'}</div>
       </div>`;
     }).join('');
+    // only redrawn when it changed, so a tap isn't lost to a repaint
+    if (html !== this._dlgHTML || !el.firstChild) { el.innerHTML = html; this._dlgHTML = html; }
+  }
+
+  // ------------------------------------------------------------ the conversation popup
+  openTalk(id) {
+    const el = this.body?.querySelector('.mc-talk'); if (!el) return;
+    if (this.talk?.id !== id) this.talk = { id, remote: null };
+    el.classList.remove('hidden');
+    const box = el.querySelector('.mc-talk-b'); box.innerHTML = '';
+    this.paintTalk(); box._toBottom();
+    this.fetchTalk();
+  }
+  closeTalk() { this.talk = null; this.body?.querySelector('.mc-talk')?.classList.add('hidden'); }
+  async fetchTalk() {
+    const t = this.talk; if (!t) return;
+    try { t.remote = (await this.ai.api(`/api/dialogues?id=${encodeURIComponent(t.id)}`)).dialogue; } catch { /* the gateway forgot it (restart), or offline: the saved copy shows */ }
+    if (this.talk === t) this.paintTalk();
+  }
+  // Turns come from the saved chat or from the home PC, whichever has more; the answer being written right now
+  // comes from the reply this page is streaming.
+  paintTalk() {
+    const t = this.talk; const el = this.body?.querySelector('.mc-talk'); if (!t || !el) return;
+    let saved = null;
+    for (const c of this.ai.chats) { saved = subchats(c).find((s) => s.id === t.id); if (saved) break; }
+    const r = t.remote; const listed = (this.dialogues || []).find((d) => d.id === t.id);
+    const from = r?.from || saved?.from || listed?.from, to = r?.to || saved?.to || listed?.to;
+    const fromName = r?.fromTitle || saved?.fromName || listed?.fromTitle || String(from || '').toUpperCase();
+    const toName = r?.toTitle || saved?.toName || listed?.toTitle || String(to || '').toUpperCase();
+    const remote = (r?.log || []).map((x) => ({ who: x.who, name: x.title, text: x.text, at: x.at, error: x.error }));
+    const turns = saved && saved.messages.length >= remote.length ? [...saved.messages] : remote;
+    const step = this.ai.busy?.reply?.parts?.find((p) => p.t === 'tool' && p.conversation === t.id && p.state === 'running');
+    const active = !!(step || r?.active);
+    if (step?.output && turns.at(-1)?.who !== to) turns.push({ who: to, name: toName, text: step.output.slice(-8000), live: true });
+    el.querySelector('.mc-talk-t').textContent = from ? `${fromName} ↔ ${toName}` : 'Conversation';
+    const st = el.querySelector('.mc-talk-st');
+    st.textContent = active ? '● live' : turns.length ? 'finished' : ''; st.classList.toggle('live', active);
+    const htmls = turns.map((x) => turnHTML(x, from));
+    if (active && !turns.at(-1)?.live && turns.at(-1)?.who !== to) htmls.push(`<div class="talk-wait">${esc(toName)} is working…</div>`);
+    paintTurns(el.querySelector('.mc-talk-b'), htmls.length ? htmls : ['<div class="talk-wait">Loading…</div>']);
   }
   _resolveAgent(id) {
     const mapped = OLD_IDS[id] || id;
@@ -530,6 +584,9 @@ export class MissionControl {
       'sched-for': () => { this.closeDrawer(); this.showScheduler({ console: id }); },
       'edit-con': () => { this.closeDrawer(); this.showBuilder(id); },
       board: () => this.showBoard(),
+      dlg: () => this.openTalk(id),
+      'talk-x': () => this.closeTalk(),
+      'talk-latest': () => this.body.querySelector('.mc-talk-b')._toBottom(),
     };
     acts[a]?.();
   }
@@ -992,8 +1049,46 @@ export class MissionControl {
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const inR = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 function shade2(hex) { const n = parseInt(hex.slice(1), 16); const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255; const m = (k) => `rgb(${Math.round(r * k)},${Math.round(g * k)},${Math.round(b * k)})`; return [m(0.32), m(0.38)]; }
-function wrap(text, n) { const out = []; for (const raw of String(text || '').split('\n')) { let s = raw; while (s.length > 58) { out.push(s.slice(0, 58)); s = s.slice(58); } out.push(s); } return out.slice(0, n); }
-function tail(text, n) { const all = []; for (const raw of String(text || '').replace(/\r/g, '').split('\n')) { let s = raw; while (s.length > 58) { all.push(s.slice(0, 58)); s = s.slice(58); } all.push(s); } while (all.length && !all[all.length - 1].trim()) all.pop(); return all.slice(-n); }
+// the first or last n lines of a text for the Big Board; the board wraps them to its own width when it draws
+function wrap(text, n) { return String(text || '').replace(/\r/g, '').split('\n').slice(0, n).map((s) => s.slice(0, 600)); }
+function tail(text, n) { const all = String(text || '').replace(/\r/g, '').split('\n'); while (all.length && !all[all.length - 1].trim()) all.pop(); const out = all.slice(-n).map((s) => s.slice(-600)); out.end = true; return out; } // end: keep the newest
+// break one line to a pixel width, between words where possible, inside them (URLs, hashes) where not
+function wrapPx(ctx, text, maxW) {
+  const out = []; let line = '';
+  for (const word of String(text).replace(/\t/g, '  ').split(/(\s+)/)) {
+    if (!word) continue;
+    if (ctx.measureText(line + word).width <= maxW) { line += word; continue; }
+    const space = !word.trim();
+    if (line.trim()) out.push(line.trimEnd());
+    line = space ? '' : word;
+    while (ctx.measureText(line).width > maxW) {
+      const chars = Array.from(line); let lo = 1, hi = chars.length - 1;
+      while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (ctx.measureText(chars.slice(0, mid).join('')).width <= maxW) lo = mid; else hi = mid - 1; }
+      out.push(chars.slice(0, lo).join('')); line = chars.slice(lo).join('');
+    }
+  }
+  out.push(line.trimEnd());
+  return out;
+}
+function ellipsize(ctx, text, maxW, always = false) {
+  const chars = Array.from(String(text));
+  if (!always && ctx.measureText(text).width <= maxW) return String(text);
+  while (chars.length && ctx.measureText(`${chars.join('')}…`).width > maxW) chars.pop();
+  return `${chars.join('')}…`;
+}
+// at most `max` lines that fit the board, marked with … where text was left out
+function fitLines(ctx, lines, maxW, max) {
+  const key = `${ctx.font}|${maxW}|${max}|${lines.end ? 1 : 0}|${lines.join('\n')}`;
+  if (fitLines.key === key) return fitLines.out; // the board is redrawn every frame
+  const all = lines.flatMap((l) => wrapPx(ctx, l, maxW));
+  let out = all;
+  if (all.length > max) {
+    out = lines.end ? all.slice(-max) : all.slice(0, max);
+    if (!lines.end) out[max - 1] = ellipsize(ctx, out[max - 1], maxW, true);
+  }
+  fitLines.key = key; fitLines.out = out;
+  return out;
+}
 function px(ctx, x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); }
 function starfield(ctx, b, now) {
   for (let i = 0; i < 120; i++) { const x = (i * 97) % b.w + b.x, y = (i * 61) % b.h + b.y; const tw = (Math.sin(now / 700 + i) + 1) / 2; px(ctx, x, y, 1, 1, `rgba(180,200,255,${0.15 + tw * 0.35})`); }
@@ -1028,6 +1123,7 @@ function bigBoard(ctx, b, c, now, art, ss = 6) {
     for (const [rx, ry] of [[b.x - 6, b.y - 6], [b.x + b.w + 3, b.y - 6], [b.x - 6, b.y + b.h + 3], [b.x + b.w + 3, b.y + b.h + 3], [b.x + b.w / 2 - 1, b.y - 6], [b.x + b.w / 2 - 1, b.y + b.h + 3]]) { px(ctx, rx, ry, 3, 3, '#f0d79a'); px(ctx, rx + 1, ry + 1, 2, 2, '#6b4c22'); }
   } else { px(ctx, b.x - 6, b.y - 6, b.w + 12, b.h + 12, '#3a4257'); px(ctx, b.x - 6, b.y - 6, b.w + 12, 2, '#59627a'); px(ctx, b.x - 6, b.y + b.h + 4, b.w + 12, 2, '#1d2230'); }
   px(ctx, b.x, b.y, b.w, b.h, '#04101a');
+  ctx.save(); ctx.beginPath(); ctx.rect(b.x, b.y, b.w, b.h); ctx.clip(); // nothing is ever drawn past the screen
   const tone = { warn: '#ffb648', up: '#e8edf2', img: '#ff9ccc', term: '#7cffb2', idle: '#7cc4ff' }[c.tone] || '#7cffb2';
   if (c.image) {
     let im = bigBoard.cache; // one decoded picture, reused across frames
@@ -1035,13 +1131,14 @@ function bigBoard(ctx, b, c, now, art, ss = 6) {
     if (im.complete && im.naturalWidth) { const s = Math.min((b.w - 8) / im.naturalWidth, (b.h - 18) / im.naturalHeight); const w = im.naturalWidth * s, h = im.naturalHeight * s; ctx.imageSmoothingEnabled = true; ctx.drawImage(im, b.x + (b.w - w) / 2, b.y + 14 + (b.h - 18 - h) / 2, w, h); ctx.imageSmoothingEnabled = false; }
   }
   ctx.font = 'bold 9px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'top'; ctx.fillStyle = tone;
-  ctx.fillText(String(c.title || '').slice(0, 58), b.x + 5, b.y + 4);
+  ctx.fillText(ellipsize(ctx, String(c.title || '').replace(/\s+/g, ' ').slice(0, 200), b.w - 18), b.x + 5, b.y + 4); // room for the cursor
   px(ctx, b.x + 4, b.y + 15, b.w - 8, 1, `${tone}44`);
   ctx.font = '8px ui-monospace, Consolas, monospace'; ctx.fillStyle = c.tone === 'idle' ? '#9fd3ff' : '#cfe9dc';
-  (c.lines || []).slice(-6).forEach((l, i) => ctx.fillText(String(l).slice(0, 60), b.x + 5, b.y + 20 + i * 10));
+  fitLines(ctx, c.lines || [], b.w - 10, c.progress != null ? 6 : 7).forEach((l, i) => ctx.fillText(l, b.x + 5, b.y + 20 + i * 10));
   if (c.progress != null) { px(ctx, b.x + 5, b.y + b.h - 10, b.w - 10, 5, '#10283a'); px(ctx, b.x + 5, b.y + b.h - 10, Math.round((b.w - 10) * clamp(c.progress, 0, 100) / 100), 5, tone); }
   if (Math.floor(now / 500) % 2) px(ctx, b.x + b.w - 9, b.y + 5, 3, 5, tone); // cursor blink
   for (let y = b.y; y < b.y + b.h; y += 3) px(ctx, b.x, y, b.w, 1, 'rgba(0,0,0,.18)'); // scanlines
+  ctx.restore();
   const name = 'THE BIG BOARD'; ctx.font = `bold ${ss}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
   const nx = b.x + (b.w - ctx.measureText(name).width) / 2;
   if (art) label(ctx, nx, b.y + b.h + 12, name, '#d9b36a', ss);
