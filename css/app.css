@@ -712,6 +712,14 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 }
 /* AI: terminal steps (commands the local models run on the home PC) */
 .ai-term { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text2); cursor: pointer; user-select: none; }
+/* SYSOPS autonomy: button beside Terminal, and the slider */
+.ai-auto { white-space: nowrap; }
+.ai-auto.warn { border-color: var(--warning); color: var(--warning); }
+.ai-autobox input[type=range] { width: 100%; margin: 14px 0 4px; accent-color: var(--accent); }
+.ai-autoticks { display: flex; justify-content: space-between; font-size: 18px; margin: 0 2px 12px; }
+.ai-autoname { display: block; font-size: 16px; margin-bottom: 4px; }
+.ai-autonote { min-height: 4.5em; color: var(--text2); }
+.ai-conv.show-files .ai-auto { display: none; }
 .ai-tool { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0 10px; background: var(--panel2); font-size: 13px; overflow: hidden; }
 .ai-tool-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
 .ai-tool-h code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }

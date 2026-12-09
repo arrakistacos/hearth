@@ -16,6 +16,7 @@ const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch {
 const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
 const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
+const AUTO_ICON = ['🔒', '🛡️', '⚡', '🚀']; // SYSOPS autonomy levels 0-3
 // a reply whose connection dropped: shown while the app reconnects to it
 const LOST = 'Connection to the home PC lost; reconnecting…';
 // wait before reconnecting, but try at once when the phone comes back (screen on, back online)
@@ -174,7 +175,7 @@ export class AssistantView {
     if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
     this.loadModels().then(() => {
       if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
-      if (this.conn === 'ok') { this.art.warnExpiring(); this.resumeLive(); }
+      if (this.conn === 'ok') { this.art.warnExpiring(); this.resumeLive(); this.loadAutonomy(); }
     });
   }
   hide() { this.visible = false; this.mission.stop(); }
@@ -245,6 +246,7 @@ export class AssistantView {
       'del-chat': async () => { e.stopPropagation(); if (await confirmBox('Delete this chat from this device?', 'Delete', true)) { this.chats = this.chats.filter((c) => c.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } },
       send: () => this.send(),
       stop: () => this.stopRun(),
+      autonomy: () => this.autonomyBox(),
       attach: () => this.addAttachment(),
       'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
       copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) copyText(m.content).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
@@ -290,7 +292,7 @@ export class AssistantView {
       <section class="ai-conv">
         <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button>
           <div class="seg ai-cseg"><button data-act="chat-pane" data-id="conv">Chat</button><button data-act="chat-pane" data-id="files">Artifacts<span class="ai-acount"></span></button></div>
-          <select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><span class="ai-mnote muted sm"></span></div>
+          <select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><button class="btn sm ai-auto hidden" data-act="autonomy" title="How much SYSOPS asks you before it acts on the home PC"></button><span class="ai-mnote muted sm"></span></div>
         <div class="ai-msgs"></div>
         <div class="ai-cfiles"></div>
         <div class="ai-comp"><div class="ai-att"></div>
@@ -412,6 +414,7 @@ export class AssistantView {
     n.textContent = `${m.description || ''}${state}`;
     const tl = this.el.querySelector('.ai-term');
     if (tl) { tl.classList.toggle('hidden', !this.canTerm(m.id)); tl.querySelector('input').checked = get(K.term) !== '0'; }
+    this.paintAutonomy(!this.canTerm(m.id));
   }
   paintList() {
     const box = this.el.querySelector('.ai-chats'); if (!box) return;
@@ -442,6 +445,7 @@ export class AssistantView {
     const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘' }[p.state] || '•';
     const st = p.state === 'waiting' ? (live ? 'needs your OK' : 'was waiting') : p.state === 'running' ? (live ? 'running…' : 'stopped')
       : p.state === 'done' ? `done${p.seconds != null ? ` · ${fmtSecs(p.seconds)}` : ''}` : p.state === 'failed' ? `failed${p.exitCode != null ? ` · exit ${p.exitCode}` : ''}` : `not run${p.note && p.note !== 'declined' ? ` · ${p.note}` : ''}`;
+    const stx = p.trusted && p.state !== 'waiting' ? ` · ⚡ no ask (${p.trusted})` : '';
     const via = p.to === 'agent' ? `→ ${p.target || p.agent}: ` : p.to === 'spacex' ? `→ ${p.target || 'Claude'}: ` : p.to === 'imaging' ? '→ Imaging: ' : '';
     const first = via + String(p.input || '').split('\n')[0];
     const ask = p.state === 'waiting' && live ? `<div class="ai-tool-ask"><div><b>Needs your OK:</b> ${esc((p.reasons || []).join('; '))}</div>
@@ -453,7 +457,7 @@ export class AssistantView {
     const art = p.artifactId ? this.art.get(p.artifactId) : null;
     const img = p.image || (art?.kind === 'image' ? this.art.full(art) : '');
     const pic = img ? (art ? `<button class="ai-tool-imgb" data-act="art-open" data-id="${art.id}" aria-label="Open the picture"><img class="ai-tool-img" src="${esc(img)}" alt=""></button>` : `<img class="ai-tool-img" src="${esc(img)}" alt="">`) : '';
-    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm">${esc(st)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
+    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm"${p.trusted ? ` title="Ran without asking because SYSOPS autonomy is ${esc(p.trusted)}. It would have asked: ${esc((p.risks || []).join('; '))}"` : ''}>${esc(st + stx)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
       ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
   }
   async answerTool(id, allow) {
@@ -573,6 +577,35 @@ export class AssistantView {
     if (reply.status === LOST || ended || reply.error || reply.stopped) reply.status = '';
     this.busy = null; chat.updated = Date.now();
     this.save(); if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
+  }
+// ------------------------------------------------------------ SYSOPS autonomy (how much the terminal asks first)
+  async loadAutonomy() {
+    try { this.autonomy = await this.api('/api/autonomy'); } catch { this.autonomy = null; }
+    this.paintAutonomy();
+  }
+  paintAutonomy(hide) {
+    const b = this.el.querySelector('.ai-auto'); if (!b) return;
+    const a = this.autonomy; const lv = a?.levels?.[a.level];
+    const tl = this.el.querySelector('.ai-term');
+    b.classList.toggle('hidden', !lv || !a.allowed || (hide ?? tl?.classList.contains('hidden')));
+    if (lv) { b.textContent = `${AUTO_ICON[a.level]} ${lv.name}`; b.classList.toggle('warn', a.level >= 2); }
+  }
+  autonomyBox() {
+    const a = this.autonomy; if (!a) return this.loadAutonomy();
+    const n = a.levels.length - 1;
+    const body = h(`<div class="ai-autobox"><p class="muted sm">How much SYSOPS (the home PC's terminal, used by the local agents and Claude's workspace consoles) asks you before it acts. It applies to everything run for you, and every step is still logged.</p>
+      <input type="range" min="0" max="${n}" step="1" value="${a.level}" aria-label="SYSOPS autonomy">
+      <div class="ai-autoticks">${a.levels.map((l) => `<span>${AUTO_ICON[l.level]}</span>`).join('')}</div>
+      <b class="ai-autoname"></b><p class="ai-autonote sm"></p></div>`);
+    const r = body.querySelector('input');
+    const show = () => { const l = a.levels[+r.value]; body.querySelector('.ai-autoname').textContent = `${AUTO_ICON[l.level]} ${l.name}`; body.querySelector('.ai-autonote').textContent = l.note; };
+    r.oninput = show; show();
+    modal('SYSOPS autonomy', body, { actions: [{ label: 'Cancel' }, { label: 'Save', primary: true, action: (close) => {
+      this.api('/api/autonomy', { method: 'POST', body: { level: +r.value } })
+        .then((x) => { this.autonomy = { ...a, ...x }; this.paintAutonomy(); toast(`SYSOPS autonomy: ${x.levels[x.level].name}`); close(); })
+        .catch((e) => toast(e.message, 'err'));
+      return false;
+    } }] });
   }
   stopRun() {
     const b = this.busy; if (!b) return;
