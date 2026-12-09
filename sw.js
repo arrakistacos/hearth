@@ -6,7 +6,7 @@
 //   - scripts and styles carry a ?v=<hash> stamp: a stamped file never changes, so the saved one is used
 //   - pictures and other files: the saved copy at once, refreshed in the background
 // On localhost (development) everything comes from the network first, so edits show without a restamp.
-const CACHE = 'hearth-app-v1';
+const CACHE = 'hearth-app-v2'; // v2: the page is always revalidated
 const DEV = ['localhost', '127.0.0.1'].includes(self.location.hostname);
 const SHELL = new URL('./', self.location).href;
 
@@ -40,6 +40,7 @@ self.addEventListener('fetch', (e) => {
   const r = e.request;
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
+  if (u.searchParams.has('fresh')) return; // the app checking the server for a new version
   const mine = u.origin === self.location.origin && u.href.startsWith(SHELL) && !u.pathname.includes('/api/');
   if (r.mode === 'navigate' && mine) return e.respondWith(page(r));
   if (mine) return e.respondWith(DEV ? networkFirst(r) : u.searchParams.has('v') ? stamped(r, u) : staleWhileRevalidate(r));
@@ -49,10 +50,12 @@ self.addEventListener('fetch', (e) => {
 async function put(r, res) { if (res && res.ok && (res.type === 'basic' || res.type === 'cors')) { const c = await caches.open(CACHE); await c.put(r, res.clone()); } return res; }
 async function page(r) {
   const c = await caches.open(CACHE);
+  // always ask the server (no-cache: GitHub Pages lets browsers keep the page 10 minutes, which held phones on an
+  // old version); if it's slow, use the saved copy now but still save the fresh one for next time
+  const net = fetch(r.url, { cache: 'no-cache', credentials: 'same-origin' }).then(async (res) => { if (res.ok) await c.put(SHELL, res.clone()); return res; });
+  net.catch(() => {});
   try {
-    const res = await Promise.race([fetch(r), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 4000))]);
-    if (res.ok) await c.put(SHELL, res.clone());
-    return res;
+    return await Promise.race([net, new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 4000))]);
   } catch {
     return (await c.match(SHELL)) || (await c.match(r)) || new Response('Hearth is offline and has no saved copy on this device yet.', { status: 503, headers: { 'Content-Type': 'text/plain' } });
   }

@@ -944,3 +944,6 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .ai-conv.show-files .ai-mnote, .ai-conv.show-files .ai-term, .ai-conv.show-files [data-model] { display: none; }
 @media (pointer: coarse) { .ai-acts .linkbtn { padding: 6px 4px; } }
 .art .chip.warn, .art-view .chip.warn, .art-wi .chip.warn { color: #222; background: var(--warning); border-color: var(--warning); }
+
+/* "A new version of Hearth is ready" */
+.update-bar { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 14px; max-width: calc(100vw - 24px); }

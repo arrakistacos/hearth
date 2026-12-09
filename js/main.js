@@ -45,11 +45,38 @@ const shared = () => store.node('_settings')?.data || {};
 function applyTheme() { document.documentElement.dataset.theme = app.settings.theme; }
 applyTheme();
 
+// ------------------------------------------------------------------ new versions
+// An open app (a phone keeps it in memory for days) never reloads by itself. When it comes back to the front,
+// and every 15 minutes, compare this page's script stamps with the server's; if they differ, offer a reload.
+function watchForUpdate() {
+  // every ?v=<hash> the page names (the import map, script and style tags), in order
+  const stamps = (text) => (text.match(/\?v=[0-9a-f]+/g) || []).sort().join(',');
+  const mine = stamps([...document.querySelectorAll('script[type="importmap"], script[src], link[rel="stylesheet"]')].map((e) => `${e.textContent} ${e.getAttribute('src') || ''} ${e.getAttribute('href') || ''}`).join(' '));
+  if (!mine || ['localhost', '127.0.0.1'].includes(location.hostname)) return;
+  let shown = false, last = 0;
+  const check = async () => {
+    if (shown || !navigator.onLine || Date.now() - last < 60_000) return;
+    last = Date.now();
+    try {
+      const theirs = stamps(await (await fetch(`${location.pathname}?fresh=${Date.now()}`, { cache: 'no-store' })).text());
+      if (!theirs || theirs === mine) return;
+      shown = true;
+      const bar = h('<div class="update-bar" role="status"><span>A new version of Hearth is ready.</span><button class="btn sm primary">Reload</button></div>');
+      bar.querySelector('button').onclick = () => location.reload();
+      document.body.append(bar);
+    } catch { /* offline or slow: try again later */ }
+  };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+  setInterval(check, 15 * 60_000);
+  setTimeout(check, 15_000);
+}
+
 // ------------------------------------------------------------------ login
 async function boot() {
   initTips();
   // keep a copy of the app on this device, so Hearth still opens when the internet is down
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register(new URL('../sw.js', import.meta.url)).catch((e) => console.warn('offline copy', e));
+  watchForUpdate();
   document.title = CONFIG.appName;
   $$('.brand-name').forEach((x) => { x.textContent = CONFIG.appName; });
   if (CONFIG.firebase) {
