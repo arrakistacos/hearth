@@ -1,6 +1,6 @@
 // Mission Control: the AI system drawn as a top-down pixel-art control room.
-// Local models sit at consoles in "Caladan" (the home PC); Claude and Gemini are partner bays
-// connected by uplinks. Live state comes from the gateway's /api/telemetry plus the chat this page
+// Local models sit at consoles in "Caladan" (the home PC) and its media wing; Claude and Gemini each
+// have one director desk, with a status light under it for every specialist they offer. Live state comes from the gateway's /api/telemetry plus the chat this page
 // is streaming. Custom rooms, consoles and routing rules are shared by the household (kept on the home PC,
 // with a copy on each device); panel layout and the selected agent are this device's own;
 // scheduled tasks live on the home PC so they run with every browser closed.
@@ -19,21 +19,25 @@ const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStar
 
 // ------------------------------------------------------------------ the built-in crew
 // alias: which llama-swap model(s) back the console (matched by alias, so file names can change)
+// Caladan holds five desks (FLIGHT, SYSOPS, BLACKOPS and the two cloud directors); the media wing holds three.
+// director: the partner whose specialists show as pips under that desk
 const CREW = [
-  { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 280, y: 350, elevated: true },
-  { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKOPS)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 128, y: 172 },
-  { id: 'imaging', title: 'IMAGING', name: 'Imaging', role: 'Pictures: Qwen-Image (best, edits) and Z-Image Turbo (fast)', alias: ['local-image', 'local-image-fast'], tab: 'image', speed: '~4 min best · ~1 min fast', color: '#b98cff', hair: '#6b3b1f', room: 'caladan', x: 296, y: 172 },
-  { id: 'video', title: 'VIDEO', name: 'Motion', role: 'Video with sound: LTX-2.5', alias: ['local-video'], tab: 'video', speed: '2 s clip: ~2 min · HD ~3 min', color: '#ff9f43', hair: '#c9a26b', room: 'caladan', x: 464, y: 172 },
-  { id: 'blackops', title: 'BLACKOPS', name: 'Blackops', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 128, y: 282 },
-  { id: 'comms', title: 'COMMS', name: 'Comms', role: 'Speech: Chatterbox (23 languages) and Qwen3-TTS (voice cloning). No speech-to-text model is installed yet.', alias: ['local-tts', 'local-tts-clone'], tab: 'speech', speed: 'not timed yet', color: '#4fc3f7', hair: '#2a1a10', room: 'caladan', x: 464, y: 282 },
+  { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 208, y: 262, elevated: true },
+  { id: 'cloud-flight', title: 'CLOUD FLIGHT', name: 'Claude Director', role: 'Leads the Claude specialists (the lights under this desk).', director: 'claude', color: '#e8edf2', hair: '#222', room: 'caladan', x: 332, y: 178 },
+  { id: 'gemini-flight', title: 'GEMINI FLIGHT', name: 'Gemini Director', role: 'Leads the Gemini specialists (the lights under this desk).', director: 'gemini', color: '#4da3ff', hair: '#0b2a4a', room: 'caladan', x: 332, y: 376 },
+  { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKOPS)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 94, y: 178 },
+  { id: 'blackops', title: 'BLACKOPS', name: 'Blackops', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 94, y: 376 },
+  { id: 'imaging', title: 'IMAGING', name: 'Imaging', role: 'Pictures: Qwen-Image (best, edits) and Z-Image Turbo (fast)', alias: ['local-image', 'local-image-fast'], tab: 'image', speed: '~4 min best · ~1 min fast', color: '#b98cff', hair: '#6b3b1f', room: 'media', x: 498, y: 108 },
+  { id: 'video', title: 'VIDEO', name: 'Motion', role: 'Video with sound: LTX-2.5', alias: ['local-video'], tab: 'video', speed: '2 s clip: ~2 min · HD ~3 min', color: '#ff9f43', hair: '#c9a26b', room: 'media', x: 498, y: 232 },
+  { id: 'comms', title: 'COMMS', name: 'Comms', role: 'Speech: Chatterbox (23 languages) and Qwen3-TTS (voice cloning). No speech-to-text model is installed yet.', alias: ['local-tts', 'local-tts-clone'], tab: 'speech', speed: 'not timed yet', color: '#4fc3f7', hair: '#2a1a10', room: 'media', x: 498, y: 356 },
 ];
-// The partner bays: one console per Claude/Gemini station the gateway reports (its tasks, plus every
-// MCP server, plugin and skill it finds), so a newly added connector shows up as a new desk.
+// The cloud specialists: one console per Claude/Gemini station the gateway reports (its tasks, plus every
+// MCP server, plugin and skill it finds), so a newly added connector shows up as a new light under its director.
 const PARTNER = {
-  claude: { room: 'spacex', pre: 'cx', label: 'Claude', color: '#e8edf2', alt: '#f0a868', hair: '#222', op: 6 },
-  gemini: { room: 'blueorigin', pre: 'gm', label: 'Gemini', color: '#4da3ff', alt: '#7ad7c8', hair: '#0b2a4a', op: 7 },
+  claude: { pre: 'cx', label: 'Claude', color: '#e8edf2', alt: '#f0a868', hair: '#222', op: 6 },
+  gemini: { pre: 'gm', label: 'Gemini', color: '#4da3ff', alt: '#7ad7c8', hair: '#0b2a4a', op: 7 },
 };
-// what the bays show before the first telemetry arrives
+// the specialists shown before the first telemetry arrives
 const BASE_STATIONS = {
   claude: [['coding', 'CODING', 'Coding'], ['research', 'RESEARCH', 'Deep research'], ['prototype', 'PROTOTYPE', 'Prototyping'], ['oneshot', 'ONE-SHOT', 'Complex one-shot']],
   gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images']],
@@ -53,25 +57,24 @@ const ESCALATE = [
 
 // ------------------------------------------------------------------ world geometry (world pixels; one tile = 16)
 const T = 16;
-// One open-plan room: Caladan is the whole shell; SPACEX and BLUE ORIGIN are zones inside it.
+// Caladan is the whole shell; the media wing is a walled room inside its right third.
 const ROOMS = {
-  caladan: { x: 0, y: 0, w: 640, h: 480, name: 'CALADAN · MISSION CONTROL', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
+  caladan: { x: 0, y: 0, w: 640, h: 480, name: 'CALADAN', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
+  media: { x: 440, y: 8, w: 192, h: 464, name: 'MEDIA WING', floor: ['#221c33', '#261f3a'], wall: '#0c111c', trim: '#8a6ac0', theme: 's' },
 };
-// Zones inside the room: floor tint + trim border with gaps at the doorways, no walls (Gemini layout 2026-12-09)
-const ZONES = {
-  spacex: { x: 336, y: 44, w: 288, h: 192, name: 'SPACEX BAY · CLAUDE', trim: '#6b7380', theme: 's', tint: 'rgba(232,237,242,.05)', decal: 'decal_spacex', gaps: { w: [[44, 82]], b: [[434, 480]] } },
-  blueorigin: { x: 336, y: 252, w: 288, h: 212, name: 'BLUE ORIGIN BAY · GEMINI', trim: '#2f6fb8', theme: 'b', tint: 'rgba(77,163,255,.07)', decal: 'decal_blueorigin', gaps: { w: [[254, 302]], t: [[434, 480]] } },
+const WING_DOOR = { x: 437, y: 258 }; // centre of the doorway in the wing's west wall
+// the part of the floor around each cloud director's desk and lights
+const AREAS = {
+  spacex: { x: 318, y: 136, w: 108, h: 142 },
+  blueorigin: { x: 318, y: 334, w: 108, h: 144 },
 };
-// Archway doorways between zones; vert turns the sprite a quarter turn for walls that run north-south
-const DOORS = [
-  { x: 336, y: 56, vert: true },   // MCC ↔ SPACEX
-  { x: 336, y: 278, vert: true },  // MCC ↔ BLUE ORIGIN
-  { x: 457, y: 244, vert: false }, // SPACEX ↔ BLUE ORIGIN
-];
+const DISH = { x: 392, y: 78 };    // Claude's uplink, beside the Big Board
+const ORBIT = { x: 392, y: 304 };  // Gemini's uplink, between the two directors
+const PIPS = { w: 100, h: 24, top: 77 }; // the specialist lights: widest row, tallest block, offset below the desk's y
 const BOARD = { x: 72, y: 10, w: 240, h: 96 };
 const CORE = { x: 26, y: 150, w: 56, h: 250 };
-const CHARGING = { x: 56, y: 428 }; // inductive charging pad beside the core
-const COFFEE = { x: 288, y: 428 };  // break corner, south-east of the MCC desks
+const CHARGING = { x: 46, y: 428 }; // inductive charging pad beside the core
+const COFFEE = { x: 277, y: 432 };  // break corner, south of FLIGHT
 const AIRLOCK = { x: 224, y: 434 }; // main door, south wall
 const DESK = { w: 80, h: 34 };
 const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 560 };
@@ -147,9 +150,9 @@ export class MissionControl {
       const sts = tel?.partners?.[p]?.stations || BASE_STATIONS[p].map(([id, title, name]) => ({ id, title, name, kind: 'task' }));
       return sts.map((s, slot) => ({
         id: `${P.pre}-${s.id}`, title: s.title || String(s.name || s.id).toUpperCase().slice(0, 14), name: `${P.label} · ${s.name || s.id}`, role: s.role || '',
-        station: s, provider: p, modelId: s.modelId || `${p}:${s.id}`, slot, room: P.room, hair: P.hair, op: P.op,
+        station: s, provider: p, modelId: s.modelId || `${p}:${s.id}`, slot, room: 'caladan', hair: P.hair, op: P.op,
         color: (s.kind || 'task') === 'task' ? P.color : P.alt,
-        // older ask_claude hand-offs (and plain Claude chats) light up the research desk
+        // older ask_claude hand-offs (and plain Claude chats) light up the research specialist
         remote: [s.modelId || `${p}:${s.id}`, ...(p === 'claude' && s.id === 'research' ? ['claude-opus', 'claude-sonnet'] : [])], handoff: p === 'claude' && s.id === 'research',
         chat: state === 'ready' || (!tel && p === 'claude'),
       }));
@@ -157,22 +160,40 @@ export class MissionControl {
     if (tel) this._st = { tel, list };
     return list;
   }
-  bayRect(id) { return ZONES[id] || null; } // compact layout: zones are fixed inside the one room (Gemini spec 2026-12-09)
-  customTop() { const b = this.bayRect('blueorigin'); return Math.max(CUSTOM_ROOM.top, b.y + b.h + 60); }
+  customTop() { return CUSTOM_ROOM.top; }
   roomRect(id) {
-    if (id === 'spacex' || id === 'blueorigin') return this.bayRect(id);
+    if (AREAS[id]) return AREAS[id];
     if (ROOMS[id]) return ROOMS[id];
     const i = this.state.rooms.findIndex((r) => r.id === id); if (i < 0) return null;
     const r = this.state.rooms[i];
     return { x: (i % 3) * (CUSTOM_ROOM.w + CUSTOM_ROOM.gap), y: this.customTop() + Math.floor(i / 3) * (CUSTOM_ROOM.h + CUSTOM_ROOM.gap), w: CUSTOM_ROOM.w, h: CUSTOM_ROOM.h,
       name: r.name.toUpperCase(), floor: shade2(r.color || '#2a3a4a'), wall: '#0b0f17', trim: r.color || '#3a5a7a', custom: true, theme: themeFor(r.color) };
   }
+  // where each specialist light goes: centred rows under the director, shrinking if there are very many
+  pipLayout(provider, list = this.stationConsoles()) {
+    const mine = list.filter((c) => c.provider === provider);
+    const dir = CREW.find((c) => c.director === provider);
+    let s = clamp(Math.round(4.8 / this.cam.z), 6, 9), g, per;
+    for (;;) {
+      g = Math.max(2, Math.round(s * 0.45)); per = Math.max(1, Math.floor((PIPS.w + g) / (s + g)));
+      if (Math.ceil(mine.length / per) * (s + g) - g <= PIPS.h || s <= 4) break;
+      s--;
+    }
+    return mine.map((c, i) => {
+      const row = Math.floor(i / per), n = Math.min(per, mine.length - row * per);
+      const x0 = dir.x + DESK.w / 2 - (n * s + (n - 1) * g) / 2;
+      return { c, s, g, x: Math.round(x0 + (i % per) * (s + g)), y: dir.y + PIPS.top + row * (s + g) };
+    });
+  }
   deskPos(c) {
-    if (c.station) { const r = this.roomRect(c.room); return { x: r.x + 14 + (c.slot % 2) * 96, y: r.y + 62 + Math.floor(c.slot / 2) * 104 }; }
+    if (c.station) { // a specialist has no desk: dialogue lines end at its light
+      const q = this.pipLayout(c.provider).find((p) => p.c.id === c.id);
+      return q ? { x: q.x + q.s / 2 - DESK.w / 2, y: q.y + q.s / 2 + 10 } : null;
+    }
     if (!c.custom) return { x: c.x, y: c.y };
     const r = this.roomRect(c.room); if (!r) return null;
     const idx = this.state.consoles.filter((x) => x.room === c.room).indexOf(this.state.consoles.find((x) => x.id === c.id));
-    return { x: r.x + 14 + (idx % 3) * 96, y: r.y + 62 + Math.floor(idx / 3) * 104 };
+    return { x: r.x + 14 + (idx % 3) * 96, y: r.y + 68 + Math.floor(idx / 3) * 112 };
   }
   // which models back a console, with their live state
   modelsOf(c, tel = this.view()) {
@@ -190,6 +211,14 @@ export class MissionControl {
     if (!tel) return { key: 'unknown', label: 'No signal' };
     const acts = tel.activity || [];
     const busyLocal = this.ai.busy && this.ai.chat()?.mission === c.id;
+    if (c.director) { // sums up its specialists
+      const ps = this.partnerState(c.director, tel);
+      if (ps !== 'ready') return { key: 'offline', label: ps === 'signed-out' ? 'Sign in needed' : ps === 'error' ? 'Error' : 'Offline' };
+      const subs = this.stationConsoles(tel).filter((x) => x.provider === c.director).map((x) => this.status(x, tel));
+      const w = subs.find((x) => x.key === 'waiting'); if (w) return w;
+      const busy = subs.filter((x) => x.key === 'busy');
+      return busy.length ? { key: 'busy', label: `In flight · ${busy.length}`, detail: busy[0].detail } : { key: 'cloud', label: 'Cloud ready' };
+    }
     if (c.station) {
       const ps = this.partnerState(c.provider, tel);
       if (ps !== 'ready') return { key: 'offline', label: ps === 'signed-out' ? 'Sign in needed' : ps === 'error' ? 'Error' : 'Offline' };
@@ -230,7 +259,7 @@ export class MissionControl {
       const owner = (k) => { const v = this.state.assign[k] || ''; const [id, sub] = v.split(':'); const cc = this.con(id); return cc ? `${cc.title}${sub ? ` (${sub})` : ''}` : v; };
       lines.push(`Who owns what: ${CAPS.map(([k, l]) => `${l} → ${owner(k)}`).join('; ')}.`);
       const esc_ = this.state.escalate.map((k) => ESCALATE.find((e) => e[0] === k)?.[1]).filter(Boolean);
-      lines.push(esc_.length ? `Hand work to the SPACEX bay (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or the BLUE ORIGIN bay ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the SPACEX or BLUE ORIGIN bays when the person asks.');
+      lines.push(esc_.length ? `Hand work to CLOUD FLIGHT's Claude specialists (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or GEMINI FLIGHT's ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the Claude or Gemini specialists when the person asks.');
       lines.push('Video and speech are made in the Video and Voice consoles; tell the person to use those tabs.');
     }
     if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
@@ -241,7 +270,7 @@ export class MissionControl {
   onChatEvent(reply, ev, chat) {
     if (!chat?.mission && this.ai.tab !== 'mission') return;
     if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
-    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → SPACEX [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
+    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → CLOUD FLIGHT [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
     if (ev.type === 'tool' && ev.image) this.pushHistory('IMAGING · picture ready', ev.path || '', ev.image);
     if (ev.type === 'done' && ev.tokensPerSecond) this.lastTps[chat.model] = ev.tokensPerSecond;
     if (ev.type === 'done' || ev.type === 'error') { this.pushHistory(`${this.con(chat.mission)?.title || 'CHAT'} · reply ${ev.type === 'error' ? 'failed' : 'done'}`, ev.type === 'error' ? ev.message : reply.content.slice(-4000)); this.paintSide(); }
@@ -273,7 +302,7 @@ export class MissionControl {
           <div class="mc-approve hidden"></div>
           <div class="mc-demo hidden">
             <b>DEMO</b>
-            <button data-sim="coding">Local chat + coding</button><button data-sim="swap">VRAM swap to video</button><button data-sim="spacex">Escalate to SpaceX</button>
+            <button data-sim="coding">Local chat + coding</button><button data-sim="swap">VRAM swap to video</button><button data-sim="spacex">Escalate to Claude</button>
             <button data-sim="spill">Spillover warning</button><button data-sim="approve">Allow request</button><button data-sim="stop">Stop</button>
           </div>
           <div class="mc-drawer hidden"></div>
@@ -398,14 +427,29 @@ export class MissionControl {
   paintSide() {
     const box = this.body?.querySelector('.mc-roster'); if (!box) return;
     const tel = this.view();
+    const scroll = box.scrollTop;
     box.innerHTML = this.consoles().map((c) => {
       const st = this.status(c, tel); const ms = this.modelsOf(c, tel);
       const sched = (tel?.schedules || []).filter((s) => s.console === c.id && s.active);
       const tps = ms.map((m) => this.lastTps[m.id]).find(Boolean);
       const ticker = st.detail || (tps ? `${tps} tok/s last reply` : c.speed || '');
-      return `<button class="mc-ri" data-mc="inspect" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rt">${esc(ticker)}</span></button>`;
+      return `<button class="mc-ri" style="scroll-snap-align:start" data-mc="inspect" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rt">${esc(ticker)}</span></button>`;
     }).join('');
+    this.fitRoster(scroll);
     this.paintBusy();
+  }
+  // the list scrolls; trim its height to whole entries so the bottom one is never sliced
+  fitRoster(scroll) {
+    const box = this.body?.querySelector('.mc-roster'); if (!box) return;
+    const at = scroll ?? box.scrollTop;
+    Object.assign(box.style, { maxHeight: '', gridAutoRows: 'max-content', scrollSnapType: 'y mandatory' });
+    const room = box.clientHeight, items = [...box.children];
+    if (room && items.length && box.scrollHeight > room + 1) {
+      const top = items[0].getBoundingClientRect().top; let whole = 0;
+      for (const el of items) { const b = el.getBoundingClientRect().bottom - top; if (b <= room + 0.5) whole = b; }
+      if (whole) box.style.maxHeight = `${Math.ceil(whole)}px`;
+    }
+    box.scrollTop = at;
   }
 
   // ------------------------------------------------------------ dialogue bubbles
@@ -471,7 +515,7 @@ export class MissionControl {
       side: () => { this.state.sidebar = !this.state.sidebar; this.save(); this.body.querySelector('.mc').classList.toggle('mc-collapsed', !this.state.sidebar); this.body.querySelector('.mc-expand').classList.toggle('hidden', this.state.sidebar); this.body.querySelector('.mc-sidetoggle').textContent = this.state.sidebar ? '⇥' : '⇤'; setTimeout(() => this.resize(), 260); },
       fit: () => this.fit(),
       demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
-      'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; },
+      'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; this.fitRoster(); },
       'chat-t': () => { this.state.chatOpen = !this.state.chatOpen; this.save(); this.body.querySelector('.mc-chatbody').classList.toggle('hidden', !this.state.chatOpen); this.body.querySelector('.mc-chat-sec').classList.toggle('shut', !this.state.chatOpen); t.querySelector('i').textContent = this.state.chatOpen ? '▾' : '▸'; },
       newchat: () => { this.ai.chatId = null; this.openChat(); this.body.querySelector('.mc-comp textarea').focus(); },
       send: () => this.send(),
@@ -523,7 +567,7 @@ export class MissionControl {
     const remote = (c.remote || []).map((id) => tel?.remote?.find((r) => r.id === id)).filter(Boolean);
     d.innerHTML = `<div class="mc-dh"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="muted">${esc(c.name)}</span><button class="icon-btn" data-mc="drawer-x" title="Close">✕</button></div>
       <p class="sm">${esc(c.custom ? c.prompt?.slice(0, 200) || 'Custom console' : c.role)}</p>
-      ${c.station && st.key === 'offline' ? `<p class="sm mc-warn">${c.provider === 'gemini' ? (st.label === 'Sign in needed' ? 'Gemini is not signed in on the home PC. Sign in once by running agy there (Antigravity CLI) and choosing Google sign-in.' : 'Antigravity CLI is not answering on the home PC.') : 'Claude Code is not installed where the gateway expects it.'}</p>` : ''}
+      ${(c.station || c.director) && st.key === 'offline' ? `<p class="sm mc-warn">${(c.provider || c.director) === 'gemini' ? (st.label === 'Sign in needed' ? 'Gemini is not signed in on the home PC. Sign in once by running agy there (Antigravity CLI) and choosing Google sign-in.' : 'Antigravity CLI is not answering on the home PC.') : 'Claude Code is not installed where the gateway expects it.'}</p>` : ''}
       <div class="mc-kv"><span>Status</span><b>${esc(st.label)}</b>${st.detail ? `<span>Now</span><b class="mc-wrap">${esc(st.detail)}</b>` : ''}
         ${c.speed ? `<span>Speed</span><b>${esc(c.speed)}</b>` : ''}
         ${ms.length ? `<span>VRAM</span><b>${ms.map((m) => `${GB(m.gpuMB)} GB`).join(' + ')}</b>` : ''}
@@ -533,6 +577,7 @@ export class MissionControl {
       ${ms.length ? `<div class="mc-models">${ms.map((m) => `<div class="mc-mrow"><i class="mc-dot ${m.state === 'ready' ? 'ready' : m.state === 'starting' ? 'swapping' : 'sleep'}"></i><span>${esc(m.name)}</span><small>${esc(m.state)}</small>${m.state === 'ready' || m.state === 'starting' ? `<button class="btn sm" data-mc="unload" data-id="${esc(m.id)}">Unload</button>` : `<button class="btn sm" data-mc="load" data-id="${esc(m.id)}">Load</button>`}</div>`).join('')}</div>` : ''}
       ${remote.length ? `<div class="mc-models">${remote.map((r) => `<div class="mc-mrow"><i class="mc-dot ${r.inFlight ? 'busy' : st.key === 'offline' ? 'offline' : 'cloud'}"></i><span>${esc(r.name)}</span><small>${r.inFlight ? `${r.inFlight} in flight` : st.key === 'offline' ? 'offline' : 'ready'}</small></div>`).join('')}</div>` : ''}
       ${sched.length ? `<div class="mc-sub">Scheduled</div>${sched.map((s) => `<div class="sm">⏱ ${esc(s.name)} · ${s.running ? 'running now' : s.nextRun && s.active ? until(s.nextRun) : 'paused'}</div>`).join('')}` : ''}
+      ${c.director ? `<div class="mc-sub">Specialists</div><div class="mc-models">${this.stationConsoles(tel).filter((x) => x.provider === c.director).map((x) => { const s = this.status(x, tel); return `<button class="mc-ri" data-mc="inspect" data-id="${esc(x.id)}"><i class="mc-dot ${s.key}"></i><b>${esc(x.title)}</b><span class="mc-rs">${esc(s.label)}</span></button>`; }).join('')}</div>` : ''}
       <div class="mc-dact">
         ${c.chat && !c.partner ? `<button class="btn primary sm" data-mc="talk" data-id="${esc(c.id)}">Chat with ${esc(c.title)}</button>` : ''}
         ${c.tab ? `<button class="btn sm" data-mc="tab" data-id="${c.tab}">Open ${c.tab === 'image' ? 'Pictures' : c.tab === 'video' ? 'Video' : 'Voice'}</button>` : ''}
@@ -554,7 +599,7 @@ export class MissionControl {
       if (tool && tool.state === 'waiting') return { title: `${who} ▸ AWAITING ALLOW`, lines: wrap(tool.input, 6), tone: 'warn' };
       if (tool && tool.state === 'running') {
         if (tool.to === 'agent') return { title: `${who} → ${tool.target || tool.agent}`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
-        if (tool.to === 'spacex') return { title: `${who} → SPACEX [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
+        if (tool.to === 'spacex') return { title: `${who} → CLOUD FLIGHT [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
         if (tool.to === 'imaging') return { title: `${who} → IMAGING [${tool.target || ''}]`, lines: [...wrap(tool.input, 3), '', 'DRAWING…'], tone: 'img' };
         return { title: `SYSOPS ▶ ${String(tool.input).split('\n')[0].slice(0, 60)}`, lines: tail(tool.output || '', 6), tone: 'term', mono: true };
       }
@@ -669,7 +714,7 @@ export class MissionControl {
     const body = h(`<div class="mc-assign"><table class="mc-matrix"><thead><tr><th>Capability</th><th>Owner</th></tr></thead><tbody>
       ${CAPS.map(([k, l]) => `<tr><td>${esc(l)}</td><td><select data-cap="${k}">${owners.map(([v, n, off]) => `<option value="${esc(v)}"${this.state.assign[k] === v ? ' selected' : ''}${off && this.state.assign[k] !== v ? ' disabled' : ''}>${esc(n)}</option>`).join('')}</select></td></tr>`).join('')}
       </tbody></table>
-      <div class="mc-sub">FLIGHT escalates to SPACEX when…</div>
+      <div class="mc-sub">FLIGHT escalates to Claude when…</div>
       ${ESCALATE.map(([k, l]) => `<label class="mc-chk"><input type="checkbox" data-esc="${k}"${this.state.escalate.includes(k) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}
       <label>Default Claude model<select data-cd><option value="sonnet"${this.state.claudeDefault === 'sonnet' ? ' selected' : ''}>Sonnet (faster)</option><option value="opus"${this.state.claudeDefault === 'opus' ? ' selected' : ''}>Opus (strongest)</option></select></label>
       <p class="muted sm">FLIGHT reads this matrix with every message you send it from Mission Control, and hands off with its tools: Claude for web and hard reasoning, Imaging for pictures. Video and speech stay in their own tabs.</p></div>`);
@@ -765,7 +810,7 @@ export class MissionControl {
       },
       spacex: {
         tel: () => { const t = clone(base()); t.activity = [{ id: 'd4', kind: 'chat', model: 'qwen4-35b-a3b', who: 'Demo', detail: 'handed to Claude Opus 5.5' }, { id: 'd5', kind: 'handoff', model: 'claude-opus', who: 'Demo', detail: 'research' }]; for (const r of t.remote || []) if (r.id === 'claude-opus') r.inFlight = 1; return t; },
-        board: (now) => { const txt = 'Searching the web… reading 4 sources… The three most-cited home battery systems this year are compared below by usable capacity, warranty and price per kWh.'; return { title: 'FLIGHT → SPACEX [Claude Opus 5.5]', lines: wrap(txt.slice(0, Math.floor((now - t0) / 40)), 6), tone: 'up' }; },
+        board: (now) => { const txt = 'Searching the web… reading 4 sources… The three most-cited home battery systems this year are compared below by usable capacity, warranty and price per kWh.'; return { title: 'FLIGHT → CLOUD FLIGHT [Claude Opus 5.5]', lines: wrap(txt.slice(0, Math.floor((now - t0) / 40)), 6), tone: 'up' }; },
       },
       spill: { tel: () => { const t = clone(base()); t.gpu = { ...(t.gpu || {}), dedicatedMB: 65800, sharedMB: 9100, committedMB: 74000 }; t.guard = [{ at: Date.now(), kind: 'spill', text: 'qwen4-35b-a3b: generating with only 71% of its 38.5 GB in dedicated GPU memory; will reload it when idle' }]; t.reservedMB = 74000; return t; } },
       approve: { tel: () => base(), approval: { id: 'demo-approval', since: Date.now(), input: 'Remove-Item -Recurse .\\old-build', cwd: 'workspace\\wordcount', reasons: ['deletes files'], real: false } },
@@ -806,9 +851,9 @@ export class MissionControl {
     this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
   }
   bounds() {
-    const bo = this.roomRect('blueorigin'); let x2 = 656, y2 = Math.max(540, bo.y + bo.h + 16); // one 640-wide room; custom rooms widen it below
-    this.state.rooms.forEach((_, i) => { const r = this.roomRect(this.state.rooms[i].id); x2 = Math.max(x2, r.x + r.w + 16); y2 = Math.max(y2, r.y + r.h + 16); });
-    return { x: -16, y: -16, w: x2 + 32, h: y2 + 32 };
+    let x2 = ROOMS.caladan.w + 8, y2 = ROOMS.caladan.h + 8; // the shell, media wing included; custom rooms extend it below
+    this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); x2 = Math.max(x2, rr.x + rr.w + 8); y2 = Math.max(y2, rr.y + rr.h + 8); });
+    return { x: -8, y: -8, w: x2 + 8, h: y2 + 8 };
   }
   fit() {
     const cv = this.canvas; if (!cv) return; const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
@@ -820,12 +865,17 @@ export class MissionControl {
     const cv = this.canvas; if (!cv?.isConnected) return; const r = cv.parentElement.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1;
     cv.width = Math.max(1, Math.round(r.width * dpr)); cv.height = Math.max(1, Math.round(r.height * dpr)); cv.style.width = `${r.width}px`; cv.style.height = `${r.height}px`;
     if (!this.cam.fitted || this._lastW !== Math.round(r.width)) this.fit(); this._lastW = Math.round(r.width);
+    this.fitRoster();
   }
   // what is under a world point
   hit(p) {
+    for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider)) {
+      if (inR(p, { x: q.x - q.g / 2, y: q.y - q.g / 2, w: q.s + q.g, h: q.s + q.g })) return { kind: 'console', id: q.c.id };
+    }
     for (const c of this.consoles()) {
+      if (c.station) continue;
       const d = this.deskPos(c); if (!d) continue;
-      const r = c.elevated ? { x: d.x - 36, y: d.y - 20, w: 152, h: 148 } : { x: d.x - 6, y: d.y - 22, w: DESK.w + 12, h: 116 };
+      const r = c.elevated ? { x: d.x - 34, y: d.y - 32, w: 148, h: 156 } : { x: d.x - 6, y: d.y - 26, w: DESK.w + 12, h: 102 };
       if (inR(p, r)) return { kind: 'console', id: c.id };
     }
     if (inR(p, BOARD)) return { kind: 'board' };
@@ -866,54 +916,53 @@ export class MissionControl {
     ctx.imageSmoothingEnabled = false;
     starfield(ctx, this.bounds(), now);
     const tel = this.view();
-    const bayBusy = (p) => this.stationConsoles().some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
+    const ui = { fs: clamp(7.4 / this.cam.z, 8, 13.5), ss: clamp(6.4 / this.cam.z, 6.5, 11.5) }; // labels keep a readable size on screen
+    const stations = this.stationConsoles();
+    const bayBusy = (p) => stations.some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
     const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
-    const SX = this.roomRect('spacex'), BO = this.roomRect('blueorigin');
-    // uplinks: from outside the east wall into each zone's east edge (compact one-room layout, no lines across the floor)
-    conduit(ctx, [[656, 72], [656, 140], [624, 140]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
-    conduit(ctx, [[668, 420], [668, 358], [624, 358]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
+    // uplinks: short feeds from outside the shell, north for Claude and south for Gemini
+    conduit(ctx, [[DISH.x, -16], [DISH.x, 0]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
+    conduit(ctx, [[ORBIT.x, 496], [ORBIT.x, 480]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
     const cy = this.customTop() - 30;
     this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); const busy = this.consoles().some((c) => c.room === r.id && this.status(c, tel).key === 'busy'); conduit(ctx, [[320, 480], [320, cy], [rr.x + rr.w / 2, cy], [rr.x + rr.w / 2, rr.y]], busy, r.color || '#7cc4ff', now); });
-    // rooms: one shell (Caladan) plus custom rooms; the bays are zones inside it, drawn below without walls
+    // rooms: the shell (Caladan), the media wing inside it, and any custom rooms
     const art = artReady();
-    for (const id of ['caladan', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
-    // zones: floor tint + trim border with gaps at the doorways, no walls
-    for (const z of Object.values(ZONES)) {
-      ctx.fillStyle = z.tint; ctx.fillRect(z.x, z.y, z.w, z.h);
-      if (art && z.decal) spr(ctx, 'facilities', z.decal, z.x + z.w / 2 - 27, z.y + z.h - 46, 54);
-      zoneTrim(ctx, z);
-    }
-    // archway doorways between zones; vert turns the sprite a quarter turn for north-south walls
-    for (const d of DOORS) {
-      ctx.save(); ctx.translate(d.x, d.y); if (d.vert) ctx.rotate(Math.PI / 2);
-      spr(ctx, 'facilities', 'door_open', -22, -23, 44) || px(ctx, -22, -23, 44, 46, '#2b3550');
-      ctx.restore();
-    }
+    for (const id of ['caladan', 'media', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
+    // the wing's walls get a trim edge, and a doorway through the west one
+    const wing = ROOMS.media; ctx.strokeStyle = wing.trim; ctx.lineWidth = 1.5; ctx.strokeRect(wing.x - 4, wing.y - 4, wing.w + 8, wing.h + 8);
+    px(ctx, WING_DOOR.x - 8, WING_DOOR.y - 24, 16, 48, '#2a3045'); // the opening, with a post at each end
+    for (const jy of [-27, 23]) { px(ctx, WING_DOOR.x - 8, WING_DOOR.y + jy, 16, 4, wing.trim); }
+    ctx.save(); ctx.translate(WING_DOOR.x, WING_DOOR.y); ctx.rotate(-Math.PI / 2);
+    spr(ctx, 'props', 'door', -22, -11, 44, 22) || px(ctx, -22, -8, 44, 16, '#59627a'); // foreshortened to sit in the wall
+    ctx.restore();
     // facilities along the south side: charging pad, airlock, coffee machine
     spr(ctx, 'facilities', 'charge_pad', CHARGING.x, CHARGING.y, 42) || px(ctx, CHARGING.x, CHARGING.y, 42, 26, '#1a2a3a');
     spr(ctx, 'facilities', 'airlock', AIRLOCK.x, AIRLOCK.y, 50) || px(ctx, AIRLOCK.x, AIRLOCK.y, 50, 42, '#2b3550');
     spr(ctx, 'facilities', 'coffee', COFFEE.x, COFFEE.y, 42) || px(ctx, COFFEE.x, COFFEE.y, 42, 26, '#3a2a1a');
     // caladan furniture
-    if (art) { decor(ctx); spr(ctx, 'props', 'crate', SX.x + SX.w - 50, SX.y + SX.h - 42, 28); spr(ctx, 'props', 'fern', BO.x + BO.w - 46, BO.y + BO.h - 52, 30); } else platform(ctx, 232, 332, 176, 104);
-    bigBoard(ctx, BOARD, this.boardContent(), now, art);
-    powerCore(ctx, CORE, tel, this.spill(tel), now, art);
-    dish(ctx, SX.x + SX.w - 34, SX.y + 56, now, spaceBusy, art); orbit(ctx, BO.x + BO.w - 34, BO.y + 52, now, geminiOn, art);
+    const lead = CREW.find((c) => c.elevated); platform(ctx, lead.x - 34, lead.y - 8, 148, 126); // FLIGHT's raised dais
+    if (art) { decor(ctx); spr(ctx, 'props', 'crate', 450, 434, 28); spr(ctx, 'props', 'fern', 594, 424, 30); }
+    bigBoard(ctx, BOARD, this.boardContent(), now, art, ui.ss);
+    powerCore(ctx, CORE, tel, this.spill(tel), now, art, ui.ss);
+    dish(ctx, DISH.x, DISH.y, now, spaceBusy, art); orbit(ctx, ORBIT.x, ORBIT.y, now, geminiOn, art);
     // consoles
     for (const c of this.consoles()) {
+      if (c.station) continue;
       const d = this.deskPos(c); if (!d) continue;
       const st = this.status(c, tel);
       const sched = (tel?.schedules || []).some((s) => s.console === c.id && s.active && (s.running || (s.nextRun && s.nextRun - Date.now() < 10 * 60_000)));
-      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1);
+      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1, ui);
     }
+    // the specialists: one status light each, under their director
+    for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider, stations)) pip(ctx, q, this.status(q.c, tel).key, now);
     // dialogue connection lines between talking agents
     this.drawDialogueLines(ctx, tel, now);
     // room titles last, so they sit above everything
-    for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) { const r = this.roomRect(id); if (art) label(ctx, r.x + 12, r.y + 6, r.name, r.trim, 7); else label(ctx, r.x + 10, r.y + 5, r.name, '#9fb3d9', 7, true); }
-    for (const [p, P] of Object.entries(PARTNER)) {
-      const ps = this.partnerState(p, tel); if (!tel || ps === 'ready') continue;
-      const r = this.roomRect(P.room);
-      label(ctx, r.x + 12, r.y + 22, ps === 'signed-out' ? `SIGN IN NEEDED · run ${p === 'gemini' ? 'agy' : 'claude'} on the home PC` : `${P.label.toUpperCase()} OFFLINE`, '#ffb648', 6);
-    }
+    const title = (x, y, text, color) => (art ? label(ctx, x, y, text, color, ui.ss) : label(ctx, x, y, text, '#9fb3d9', ui.ss, true));
+    title(8, 8, ROOMS.caladan.name, ROOMS.caladan.trim);
+    ctx.font = `bold ${ui.ss}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
+    title(wing.x + (wing.w - ctx.measureText(wing.name).width) / 2, wing.y + 8, wing.name, wing.trim);
+    for (const r of this.state.rooms.map((x) => this.roomRect(x.id))) title(r.x + 12, r.y + 6, r.name, r.trim);
   }
   drawDialogueLines(ctx, tel, now) {
     const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
@@ -971,7 +1020,7 @@ function conduit(ctx, pts, active, color, now, off = false) {
     for (let k = 0; k < 3; k++) { let d = ((now / 12 + k * total / 3) % total); for (let i = 0; i < segs.length; i++) { if (d <= segs[i]) { const t = d / segs[i]; const x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t; px(ctx, x - 2, y - 2, 4, 4, color); px(ctx, x - 1, y - 1, 2, 2, '#fff'); break; } d -= segs[i]; } }
   }
 }
-function bigBoard(ctx, b, c, now, art) {
+function bigBoard(ctx, b, c, now, art, ss = 6) {
   if (art) { // brass frame with rivets, matching the sprite furniture
     px(ctx, b.x - 9, b.y - 9, b.w + 18, b.h + 18, '#1b1410'); px(ctx, b.x - 8, b.y - 8, b.w + 16, b.h + 16, '#8a6634');
     px(ctx, b.x - 8, b.y - 8, b.w + 16, 2, '#d9b36a'); px(ctx, b.x - 8, b.y - 8, 2, b.h + 16, '#c39a52'); px(ctx, b.x - 8, b.y + b.h + 6, b.w + 16, 2, '#4a3418'); px(ctx, b.x + b.w + 6, b.y - 8, 2, b.h + 16, '#5a4020');
@@ -993,10 +1042,12 @@ function bigBoard(ctx, b, c, now, art) {
   if (c.progress != null) { px(ctx, b.x + 5, b.y + b.h - 10, b.w - 10, 5, '#10283a'); px(ctx, b.x + 5, b.y + b.h - 10, Math.round((b.w - 10) * clamp(c.progress, 0, 100) / 100), 5, tone); }
   if (Math.floor(now / 500) % 2) px(ctx, b.x + b.w - 9, b.y + 5, 3, 5, tone); // cursor blink
   for (let y = b.y; y < b.y + b.h; y += 3) px(ctx, b.x, y, b.w, 1, 'rgba(0,0,0,.18)'); // scanlines
-  if (art) label(ctx, b.x + b.w / 2 - 24, b.y + b.h + 12, 'THE BIG BOARD', '#d9b36a', 6);
-  else label(ctx, b.x + b.w / 2 - 22, b.y + b.h + 8, 'THE BIG BOARD', '#7cc4ff', 6, true);
+  const name = 'THE BIG BOARD'; ctx.font = `bold ${ss}px ui-monospace, "Cascadia Mono", Consolas, monospace`;
+  const nx = b.x + (b.w - ctx.measureText(name).width) / 2;
+  if (art) label(ctx, nx, b.y + b.h + 12, name, '#d9b36a', ss);
+  else label(ctx, nx, b.y + b.h + 10, name, '#7cc4ff', ss, true);
 }
-function powerCore(ctx, r, tel, spill, now, art) {
+function powerCore(ctx, r, tel, spill, now, art, ss = 6) {
   const max = ((tel?.carveoutMB) || 65358) * 1.05; const budget = tel?.pools?.gpu || 60000; const res = tel?.reservedMB || 0;
   let bx, by, bw, bh;
   if (art) { // the reactor sprite on top, a slim gauge panel under it
@@ -1006,23 +1057,26 @@ function powerCore(ctx, r, tel, spill, now, art) {
     const g = ctx.createRadialGradient(r.x + r.w / 2, r.y + 46, 2, r.x + r.w / 2, r.y + 46, 34); g.addColorStop(0, hot ? '#ff5040' : '#5fd0ff'); g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g; ctx.fillRect(r.x - 10, r.y + 6, r.w + 20, 80); ctx.restore();
     px(ctx, r.x + 4, r.y + 96, r.w - 8, r.h - 96, '#151b28'); px(ctx, r.x + 4, r.y + 96, r.w - 8, 2, '#8a6634'); px(ctx, r.x + 6, r.y + r.h - 4, r.w - 12, 4, '#0b0f17');
-    bx = r.x + 12; by = r.y + 104; bw = r.w - 24; bh = r.h - 140;
+    bx = r.x + 12; by = r.y + 104; bw = r.w - 24; bh = r.h - 134;
   } else {
     px(ctx, r.x, r.y, r.w, r.h, '#151b28'); px(ctx, r.x, r.y, r.w, 2, '#3a4766'); px(ctx, r.x + 2, r.y + r.h - 4, r.w - 4, 4, '#0b0f17');
     for (let i = 0; i < 9; i++) { px(ctx, r.x + 4, r.y + 8 + i * 9, 10, 5, '#232c40'); px(ctx, r.x + 6, r.y + 9 + i * 9, 2, 2, (Math.floor(now / 300) + i) % 4 ? '#43d17a' : '#1d3b2a'); }
-    bx = r.x + 20; by = r.y + 8; bw = r.w - 26; bh = r.h - 40;
+    bx = r.x + 20; by = r.y + 8; bw = r.w - 26; bh = r.h - 38;
   }
   px(ctx, bx, by, bw, bh, '#0a0e16');
+  for (let y = 0; y < bh - 2; y += 3) px(ctx, bx + 2, by + bh - y - 2, bw - 4, 2, '#1b2a3e'); // unlit cells, so an empty gauge still reads as a gauge
   const pct = clamp(res / max, 0, 1); const col = spill ? (Math.floor(now / 300) % 2 ? '#ff4d4d' : '#ffb648') : res > budget ? '#ffb648' : '#43d17a';
   const fh = Math.round(bh * pct); for (let y = 0; y < fh; y += 3) px(ctx, bx + 2, by + bh - y - 2, bw - 4, 2, col);
   const ly = by + bh - Math.round(bh * (budget / max)); px(ctx, bx - 2, ly, bw + 4, 1, '#ffd36b');
   const cy = by + bh - Math.round(bh * ((tel?.carveoutMB || 65358) / max)); px(ctx, bx - 2, cy, bw + 4, 1, '#ff4d4d');
   if (tel?.gpu?.dedicatedMB != null) { const gy = by + bh - Math.round(bh * clamp(tel.gpu.dedicatedMB / max, 0, 1)); px(ctx, bx - 3, gy - 1, 3, 3, '#7cc4ff'); }
-  ctx.font = 'bold 6px ui-monospace, Consolas, monospace'; ctx.fillStyle = '#cfe0ff'; ctx.textBaseline = 'top';
-  const tx = r.x + (art ? 9 : 4);
-  ctx.fillText(`${GB(res)}`, tx, r.y + r.h - 28); ctx.fillStyle = '#7d8aa6'; ctx.fillText(`/${GB(budget)}G`, tx, r.y + r.h - 20);
+  const ts = Math.min(10, ss);
+  ctx.font = `bold ${ts}px ui-monospace, Consolas, monospace`; ctx.fillStyle = '#cfe0ff'; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  const tx = r.x + r.w / 2;
+  ctx.fillText(tel ? `${GB(res)}` : '--', tx, r.y + r.h - 2 * ts - 6); ctx.fillStyle = '#7d8aa6'; ctx.fillText(`/${GB(budget)}G`, tx, r.y + r.h - ts - 4);
+  ctx.textAlign = 'left';
   if (spill) { ctx.fillStyle = `rgba(255,77,77,${0.15 + 0.15 * Math.sin(now / 150)})`; ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8); }
-  label(ctx, r.x, r.y - 12, 'VRAM CORE', spill ? '#ff4d4d' : '#43d17a', 6);
+  label(ctx, r.x, r.y - ss - 4, 'VRAM CORE', spill ? '#ff4d4d' : '#43d17a', ss);
 }
 function dish(ctx, x, y, now, active, art) {
   if (art) {
@@ -1047,7 +1101,7 @@ function orbit(ctx, x, y, now, on, art) {
   const t = now / (on ? 900 : 4000); px(ctx, x + Math.cos(t) * 22 - 2, y + Math.sin(t) * 9 - 2 - Math.cos(t) * 6, 4, 4, on ? '#e6f2ff' : '#4a5670');
 }
 // a desk with an operator, seen from above and behind (everyone faces the Big Board)
-function consoleSprite(ctx, x, y, c, st, f, now, sched, seats) {
+function consoleSprite(ctx, x, y, c, st, f, now, sched, seats, ui) {
   const dim = st.key === 'sleep' || st.key === 'offline' || st.key === 'unknown';
   const glow = { busy: c.color, ready: '#43d17a', waiting: '#ffb648', swapping: '#ffb648', cloud: '#7cc4ff', sleep: '#26303f', offline: '#26303f', unknown: '#26303f' }[st.key] || '#43d17a';
   // desk
@@ -1070,16 +1124,47 @@ function consoleSprite(ctx, x, y, c, st, f, now, sched, seats) {
   }
   // bubbles and badges
   const bx = x + DESK.w - 8, by = y + DESK.h + 2;
-  if (st.key === 'busy' && (c.remote || c.chat)) { px(ctx, bx - 2, by - 10, 16, 9, '#eef3ff'); px(ctx, bx, by - 2, 3, 3, '#eef3ff'); for (let d = 0; d < 3; d++) px(ctx, bx + 1 + d * 4, by - 6, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
+  if (st.key === 'busy' && (c.director || c.remote || c.chat)) { px(ctx, bx - 2, by - 10, 16, 9, '#eef3ff'); px(ctx, bx, by - 2, 3, 3, '#eef3ff'); for (let d = 0; d < 3; d++) px(ctx, bx + 1 + d * 4, by - 6, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
   if (st.key === 'waiting') { px(ctx, bx - 1, by - 12, 12, 11, '#ffb648'); ctx.font = 'bold 8px ui-monospace, monospace'; ctx.fillStyle = '#1a1000'; ctx.textBaseline = 'top'; ctx.fillText('!', bx + 3, by - 11); }
   if (st.key === 'sleep' || st.key === 'swapping') { const z = (now / 60) % 18; ctx.font = 'bold 7px ui-monospace, monospace'; ctx.fillStyle = `rgba(200,210,240,${1 - z / 18})`; ctx.fillText(st.key === 'swapping' ? '⇅' : 'z', x + 56 + z / 3, y + DESK.h - 2 - z); }
   if (sched) { px(ctx, x - 4, y - 4, 9, 9, '#ffd36b'); px(ctx, x - 1, y - 2, 1, 4, '#3a2a00'); px(ctx, x - 1, y + 1, 3, 1, '#3a2a00'); }
   if (dim) { ctx.fillStyle = 'rgba(5,8,14,.45)'; ctx.fillRect(x - 2, y - 2, DESK.w + 4, DESK.h + 26); }
-  // nameplate
-  const w = label(ctx, x, y - 16, c.title, c.color, 7);
-  px(ctx, x + w + 5, y - 15, 5, 5, glow);
-  if (st.key === 'swapping' && c.chat) label(ctx, x, y - 30, st.label.toUpperCase(), '#ffb648', 6);
-  else if (st.key !== 'ready' && st.key !== 'cloud') { const text = c.station ? { busy: 'LIVE', waiting: 'ALLOW?' }[st.key] : st.label; if (text) { ctx.font = '6px ui-monospace, Consolas, monospace'; ctx.fillStyle = st.key === 'waiting' ? '#ffb648' : '#8d9bb8'; ctx.fillText(text, x + w + 13, y - 15); } }
+  nameplate(ctx, x, y, c, st, ui, { led: (lx, ly, s) => px(ctx, lx, ly, Math.round(s), Math.round(s), glow), crown: null });
+}
+// title (with its status light) centred over a desk, and a status word above it when there is something to say.
+// Sizes come from the zoom (ui), shrinking only when a long title would not fit its slot.
+function nameplate(ctx, x, y, c, st, ui, icons) {
+  const mono = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
+  const cx = x + DESK.w / 2, slot = c.custom ? 92 : 128;
+  const led = ui.fs * 0.75, crown = c.id === 'flight' && icons.crown ? ui.fs + 3 : 0;
+  let size = ui.fs; ctx.font = `bold ${size}px ${mono}`;
+  const wide = ctx.measureText(c.title).width, room = slot - crown - led - 10;
+  if (wide > room) size *= room / wide;
+  ctx.font = `bold ${size}px ${mono}`;
+  const w = Math.ceil(ctx.measureText(c.title).width);
+  const left = cx - (crown + w + 6 + 4 + led) / 2;
+  const ty = y - (c.elevated ? 14 : 8) - size - 2;
+  if (crown) icons.crown(left, ty - 1, ui.fs);
+  label(ctx, left + crown + 3, ty, c.title, c.color, size);
+  icons.led(left + crown + w + 10, ty + (size - led) / 2, led);
+  if (st.key === 'ready' || st.key === 'cloud') return;
+  const text = (st.key === 'swapping' ? (st.label === 'Loading' ? 'Loading' : 'Swapping') : st.label).toUpperCase();
+  let ss = ui.ss; ctx.font = `${ss}px ${mono}`; ctx.textBaseline = 'top';
+  let tw = ctx.measureText(text).width;
+  if (tw > slot - 6) { ss *= (slot - 6) / tw; ctx.font = `${ss}px ${mono}`; tw = slot - 6; }
+  const sy = ty - ss - 5;
+  px(ctx, cx - tw / 2 - 3, sy - 2, Math.ceil(tw) + 6, Math.ceil(ss) + 3, 'rgba(6,9,16,.82)');
+  ctx.fillStyle = st.key === 'waiting' || st.key === 'swapping' ? '#ffb648' : '#aab6cf'; ctx.fillText(text, cx - tw / 2, sy);
+}
+// a specialist's status light, with a dark ring; busy and waiting ones blink
+const PIP_COLOR = { ready: '#43d17a', cloud: '#7cc4ff', busy: '#f2c14e', waiting: '#ff8c1a', swapping: '#ff9f43', sleep: '#56627c', offline: '#8a4a4a', unknown: '#56627c' };
+function pip(ctx, q, key, now) {
+  const color = PIP_COLOR[key] || PIP_COLOR.unknown;
+  const lit = key === 'busy' || key === 'waiting' ? Math.floor(now / (key === 'waiting' ? 300 : 500)) % 2 : 1;
+  px(ctx, q.x - 1, q.y - 1, q.s + 2, q.s + 2, '#05070c');
+  px(ctx, q.x, q.y, q.s, q.s, color);
+  if (!lit) px(ctx, q.x, q.y, q.s, q.s, 'rgba(5,7,12,.5)');
+  px(ctx, q.x + 1, q.y + 1, 2, 2, 'rgba(255,255,255,.65)');
 }
 // ------------------------------------------------------------------ sprite art (assets/mission/*.png, sliced into ATLAS)
 // The code-drawn shapes above stay as the fallback while the atlases load or if they fail.
@@ -1121,21 +1206,10 @@ function roomArt(ctx, r) {
   px(ctx, r.x - 5, r.y - 5, r.w + 10, 1, 'rgba(255,255,255,.08)');
 }
 function decor(ctx) {
-  spr(ctx, 'props', 'door', 548, 2, 36);
-  spr(ctx, 'props', 'fern', 6, 414, 40); spr(ctx, 'props', 'fern', 594, 414, 40);
-  spr(ctx, 'props', 'crate', 106, 404, 38); spr(ctx, 'props', 'table', 486, 398, 46);
+  spr(ctx, 'props', 'table', 9, 58, 44);
+  spr(ctx, 'props', 'fern', 3, 412, 40);
 }
-// thin trim border around a zone, skipping the doorway gaps (gap ranges are world coordinates along each wall)
-function zoneTrim(ctx, z) {
-  const g = z.gaps || {}; const on = (side, v) => (g[side] || []).some(([a, b]) => v > a - 6 && v < b + 6);
-  ctx.fillStyle = z.trim;
-  const seg = (x0, x1, y0, y1) => { if (x1 > x0 && y1 > y0) px(ctx, x0, y0, x1 - x0, y1 - y0, z.trim); };
-  for (let y = z.y; y < z.y + z.h; y += 8) if (!on('w', y + 4)) seg(z.x, z.x + 1.5, y, Math.min(y + 8, z.y + z.h));
-  for (let y = z.y; y < z.y + z.h; y += 8) if (!on('e', y + 4)) seg(z.x + z.w - 1.5, z.x + z.w, y, Math.min(y + 8, z.y + z.h));
-  for (let x = z.x; x < z.x + z.w; x += 8) if (!on('t', x + 4)) seg(x, Math.min(x + 8, z.x + z.w), z.y, z.y + 1.5);
-  for (let x = z.x; x < z.x + z.w; x += 8) if (!on('b', x + 4)) seg(x, Math.min(x + 8, z.x + z.w), z.y + z.h - 1.5, z.y + z.h);
-}
-const OP_ROW = { flight: 0, blackops: 1, sysops: 2, imaging: 3, video: 4, comms: 5, spacex: 6, blueorigin: 7 };
+const OP_ROW = { flight: 0, blackops: 1, sysops: 2, imaging: 3, video: 4, comms: 5, 'cloud-flight': 6, 'gemini-flight': 7 };
 const OP_TONE = ['#d4a53a', '#a0222a', '#5a9a4a', '#8a5ac8', '#ff8f3a', '#2ab8c8', '#d8dce0', '#2a5ac8'];
 function rgb(hex) { const n = parseInt(String(hex || '#999999').replace('#', '').slice(0, 6).padEnd(6, '9'), 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 // custom consoles get the operator whose uniform is nearest their color
@@ -1148,7 +1222,7 @@ function opRow(c) {
 }
 function themeFor(color) { const [r, g, b] = rgb(color || '#2a3a4a'); return b > r + 20 && b > g ? 'b' : Math.max(r, g, b) - Math.min(r, g, b) < 40 ? 's' : 'c'; }
 // a sprite desk with its operator(s); frames: 0 idle, 1 typing, 2 thinking, 3 asleep
-function consoleArt(ctx, x, y, c, st, f, now, sched, seats) {
+function consoleArt(ctx, x, y, c, st, f, now, sched, seats, ui) {
   const off = st.key === 'offline' || st.key === 'unknown';
   const dim = off || st.key === 'sleep';
   const led = { waiting: 'led_yellow', swapping: 'led_yellow', sleep: 'led_gray', offline: 'led_gray', unknown: 'led_gray' }[st.key] || 'led_green';
@@ -1175,24 +1249,11 @@ function consoleArt(ctx, x, y, c, st, f, now, sched, seats) {
   });
   ctx.restore();
   const [hx, hy] = seat[seat.length - 1]; const top = hy - OPH;
-  if (st.key === 'busy' && (c.remote || c.chat)) { const bx = hx + 9, by = top - 4; spr(ctx, 'icons', 'bubble', bx, by, 16); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
+  if (st.key === 'busy' && (c.director || c.remote || c.chat)) { const bx = hx + 9, by = top - 4; spr(ctx, 'icons', 'bubble', bx, by, 16); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#334' : '#99a'); }
   if (st.key === 'waiting') spr(ctx, 'icons', 'shield', hx + 6, top - 16 + Math.sin(now / 200) * 2, 14);
   if (st.key === 'swapping') spr(ctx, 'icons', 'hourglass', hx + 10, top - 8 + Math.sin(now / 300), 9);
   if (sched) spr(ctx, 'icons', 'calendar', x - 9, y - 2, 12);
-  // nameplate
-  const ny = c.elevated ? y - 18 : y - 16;
-  if (c.id === 'flight') spr(ctx, 'icons', 'crown', x - 16, ny - 2, 12);
-  const w = label(ctx, x, ny, c.title, c.color, 7);
-  spr(ctx, 'icons', led, x + w + 5, ny - 1, 9);
-  if (st.key === 'swapping' && c.chat) label(ctx, x, ny - 14, st.label.toUpperCase(), '#ffb648', 6);
-  else if (st.key !== 'ready' && st.key !== 'cloud') {
-    // bay desks sit closer together, so they get a short word (the bay banner says when the partner is offline)
-    const text = c.station ? { busy: 'LIVE', waiting: 'ALLOW?' }[st.key] : st.label;
-    if (!text) return;
-    ctx.font = '6px ui-monospace, Consolas, monospace'; ctx.textBaseline = 'top';
-    const tw = Math.ceil(ctx.measureText(text).width); px(ctx, x + w + 15, ny - 1, tw + 4, 9, 'rgba(6,9,16,.78)');
-    ctx.fillStyle = st.key === 'waiting' ? '#ffb648' : '#aab6cf'; ctx.fillText(text, x + w + 17, ny + 1);
-  }
+  nameplate(ctx, x, y, c, st, ui, { led: (lx, ly, s) => spr(ctx, 'icons', led, lx, ly, s, s), crown: (lx, ly, s) => spr(ctx, 'icons', 'crown', lx, ly, s) });
 }
 function fakeTel() {
   const m = (id, name, alias, gpu, state = 'stopped', kind = 'chat') => ({ id, name, aliases: [alias], gpuMB: gpu, ramMB: 0, state, kind });
