@@ -5,6 +5,7 @@
 import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
+import { mountUsageMeters } from './usage-meter.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 
 const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
@@ -135,6 +136,7 @@ export class AssistantView {
     this.chatId = null; this.busy = null; this.attach = [];
     this.listeners = []; // (reply, event, chat) for every streamed chat event; Mission Control listens
     this.mission = new MissionControl(this);
+    mountUsageMeters(this); // Claude / Gemini budget tanks in Mission Control's top bar
     this.gallery = []; this.jobs = new Map();
     this.imgSrc = null; this.vidSrc = null; this.voiceClip = null;
     this.chatPane = 'conv';
