@@ -1,13 +1,15 @@
 // Mission Control: the AI system drawn as a top-down pixel-art control room.
 // Local models sit at consoles in "Caladan" (the home PC); Claude and Gemini are partner bays
 // connected by uplinks. Live state comes from the gateway's /api/telemetry plus the chat this page
-// is streaming. Custom rooms, consoles and routing rules are kept on this device (localStorage);
+// is streaming. Custom rooms, consoles and routing rules are shared by the household (kept on the home PC,
+// with a copy on each device); panel layout and the selected agent are this device's own;
 // scheduled tasks live on the home PC so they run with every browser closed.
 import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
 
 const KEY = 'hearth:mission';
+const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
 const GB = (mb) => (mb / 1000).toFixed(mb >= 10000 ? 0 : 1);
@@ -84,7 +86,39 @@ export class MissionControl {
     return { rooms: s.rooms || [], consoles: s.consoles || [], assign, escalate: s.escalate || ['web', 'research', 'asked'],
       claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, rosterOpen: s.rosterOpen !== false, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
   }
-  save() { put(KEY, JSON.stringify(this.state)); }
+  save() { put(KEY, JSON.stringify(this.state)); if (this.sharedSig() !== this.sentSig) this.pushShared(); }
+
+  // ------------------------------------------------------------ shared with the household (rooms, consoles, routing)
+  sharedSig() { return JSON.stringify(SHARED.map((k) => this.state[k])); }
+  async pushShared(retry = true) {
+    if (!this.ai.url || this.srev === undefined) return; // not pulled yet: the first pull merges, then shares
+    const sig = this.sharedSig();
+    try {
+      const r = await this.ai.api('/api/household/state/mission', { method: 'PUT', body: { value: Object.fromEntries(SHARED.map((k) => [k, this.state[k]])), base: this.srev } });
+      this.srev = r.rev; this.sentSig = sig; put(`${KEY}:rev`, String(r.rev));
+    } catch (e) {
+      if (e.status === 409 && retry) { this.srev = e.body?.current?.rev ?? null; return this.pushShared(false); } // the newest edit (this one) wins
+    }
+  }
+  async pullShared() {
+    let r; try { r = await this.ai.api('/api/household/state/mission'); } catch { return; }
+    const first = this.srev === undefined && !get(`${KEY}:rev`);
+    if (this.srev === undefined) this.srev = Number(get(`${KEY}:rev`)) || null;
+    if (r.rev && r.rev === this.srev) { this.sentSig ??= this.sharedSig(); return; }
+    if (!r.value) { this.srev = null; return this.pushShared(); } // nobody has shared yet: this device's become the household's
+    const v = r.value; const before = this.sharedSig();
+    const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.some((y) => y.id === x.id))];
+    // joining for the first time: keep this device's own rooms and consoles too
+    this.state.rooms = first ? union(v.rooms, this.state.rooms) : v.rooms || [];
+    this.state.consoles = first ? union(v.consoles, this.state.consoles) : v.consoles || [];
+    if (v.assign) this.state.assign = { ...DEFAULT_ASSIGN, ...v.assign };
+    if (v.escalate) this.state.escalate = v.escalate;
+    if (v.claudeDefault) this.state.claudeDefault = v.claudeDefault;
+    this.srev = r.rev; put(`${KEY}:rev`, String(r.rev)); put(KEY, JSON.stringify(this.state));
+    this.sentSig = this.sharedSig();
+    if (first && this.sentSig !== JSON.stringify(SHARED.map((k) => v[k] ?? this.state[k]))) { this.sentSig = null; this.pushShared(); }
+    if (this.sharedSig() !== before && this.body?.querySelector('.mc')) this.render(this.body);
+  }
 
   // ------------------------------------------------------------ consoles (built-in + custom)
   consoles() {
@@ -624,7 +658,7 @@ export class MissionControl {
         <p class="muted sm">Terminal and hand-offs work only with the home-PC models your account may use (${esc(term.filter((x) => !x.startsWith('local-')).join(', ') || 'none')}).</p>
       </div>
       <div class="mc-sub">Backup</div><div class="ai-row"><button class="btn sm" data-export>Export JSON</button><button class="btn sm" data-import>Import JSON…</button></div>
-      <p class="muted sm">Rooms, consoles and routing are saved on this device. Export to copy them to the other device.</p></div>`);
+      <p class="muted sm">Rooms, consoles and routing are shared: every device in the household sees the same. Export keeps a copy as a file.</p></div>`);
     const paintRooms = () => {
       body.querySelector('.mc-rooms').innerHTML = this.state.rooms.map((r) => `<div class="mc-room"><i style="background:${esc(r.color)}"></i><b>${esc(r.name)}</b><span class="muted sm">${this.state.consoles.filter((c) => c.room === r.id).length} console(s)</span><span class="mc-sp"></span><button class="btn sm danger" data-delroom="${r.id}">Remove</button></div>`).join('') || '<p class="muted sm">Only the built-in rooms so far. Add one to give new consoles a home.</p>';
       body.querySelector('[data-f=room]').innerHTML = this.state.rooms.map((r) => `<option value="${r.id}"${ed?.room === r.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('') || '<option value="">Add a room first</option>';

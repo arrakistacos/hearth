@@ -956,3 +956,8 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .ai-msgs.unpinned .ai-latest { display: inline-flex; }
 .ai-msgs.fresh .ai-latest { border-color: var(--accent); color: var(--accent); }
 .ai-msgs.fresh .ai-latest::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+/* shared chats: who wrote a message, and a chat that is answering right now (on any device) */
+.ai-by { font-size: 11px; color: var(--text3); text-align: right; margin: 0 6px 2px; }
+.ai-livedot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; animation: ai-live 1.4s ease-in-out infinite; }
+@keyframes ai-live { 50% { opacity: .35; } }

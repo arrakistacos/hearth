@@ -7,12 +7,31 @@ import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 
-const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal', key: 'hearth:aiKey' };
+const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
 const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
 const SOURCE_OF = { image: 'pictures', video: 'video', speech: 'voice' };
 const MAX_CHATS = 60;
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+// this device, so a reply it started can be told apart from one followed from another device
+const DEVICE = get(K.dev) || (() => { const d = Math.random().toString(36).slice(2, 10); put(K.dev, d); return d; })();
+// what a chat looks like on the home PC: no per-device or in-flight bits
+const wireChat = (c) => JSON.parse(JSON.stringify(c, (k, v) => (['answering', 'dirty', 'rev', 'local', 'share'].includes(k) ? undefined : k === 'status' ? '' : v)));
+// a cheap fingerprint of what a chat says, to see whether it changed since it was last shared
+const sigOf = (c) => JSON.stringify([c.title, c.model, c.projectId || '', c.mission || '', c.messages.map((m) => [m.role, m.at, (m.content || '').length, (m.reasoning || '').length, (m.parts || []).length, m.live ? 1 : 0, m.runId || '', m.error || '', m.stopped ? 1 : 0, (m.images || []).length])]);
+// Two copies of one chat changed on different devices: keep every message from both. Where both have the same
+// message, keep the finished, fuller one. Title, model and project come from the copy changed last.
+function mergeChat(server, local) {
+  const key = (m, i) => `${m.role}:${m.at ?? `i${i}`}`;
+  const size = (m) => (m.content || '').length + (m.reasoning || '').length + (m.parts || []).length * 50;
+  const pick = (a, b) => (!!a.live !== !!b.live ? (a.live ? b : a) : size(b) > size(a) ? b : a);
+  const mine = new Map(local.messages.map((m, i) => [key(m, i), m]));
+  const seen = new Set();
+  const messages = server.messages.map((m, i) => { const k = key(m, i); seen.add(k); return mine.has(k) ? pick(m, mine.get(k)) : m; });
+  const extra = local.messages.filter((m, i) => !seen.has(key(m, i)));
+  const newer = (local.updated || 0) > (server.updated || 0) ? local : server;
+  return { ...server, title: newer.title, model: newer.model, projectId: newer.projectId, messages: [...messages, ...extra], updated: Math.max(server.updated || 0, local.updated || 0), rev: server.rev };
+}
 const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
 const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
@@ -105,6 +124,12 @@ export class AssistantView {
     this.tab = get(K.tab) || 'chat';
     this.models = []; this.serverUp = null; this.skills = null;
     this.chats = (() => { try { return JSON.parse(get(K.chats) || '[]'); } catch { return []; } })();
+    // the household's shared chats: what this device last pulled (clock) and last pushed (fingerprints)
+    this.clock = Number(get(K.clock)) || 0;
+    this.sent = new Map(this.chats.filter((c) => c.rev != null && !c.dirty).map((c) => [c.id, sigOf(c)]));
+    this.pushQ = new Set();
+    setInterval(() => { if (this.visible && document.visibilityState === 'visible') this.sync(); }, 5000);
+    document.addEventListener('visibilitychange', () => { if (this.visible && document.visibilityState === 'visible') this.sync(); });
     this.chatId = null; this.busy = null; this.attach = [];
     this.listeners = []; // (reply, event, chat) for every streamed chat event; Mission Control listens
     this.mission = new MissionControl(this);
@@ -180,7 +205,7 @@ export class AssistantView {
     }
     if (raw && r.ok) return r;
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(j.error || `AI server answered ${r.status}`), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error(j.error || `AI server answered ${r.status}`), { status: r.status, body: j });
     return j;
   }
   async loadModels() {
@@ -208,7 +233,7 @@ export class AssistantView {
     if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
     this.loadModels().then(() => {
       if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
-      if (this.conn === 'ok') { this.art.warnExpiring(); this.resumeLive(); this.loadAutonomy(); }
+      if (this.conn === 'ok') { this.art.warnExpiring(); this.sync(); this.loadAutonomy(); }
     });
   }
   hide() { this.visible = false; this.mission.stop(); }
@@ -275,8 +300,8 @@ export class AssistantView {
       'code-save': () => this.saveCode(t.closest('pre')),
       setup: () => this.setup(),
       new: () => { this.chatId = null; this.renderChat(); this.el.querySelector('.ai-comp textarea')?.focus(); },
-      open: () => { this.chatId = id; this.renderChat(); },
-      'del-chat': async () => { e.stopPropagation(); if (await confirmBox('Delete this chat from this device?', 'Delete', true)) { this.chats = this.chats.filter((c) => c.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } },
+      open: () => { if (this.busy && !this.busy.mine && this.busy.chatId !== id) this.detach(); this.chatId = id; this.renderChat(); this.resumeLive(); },
+      'del-chat': async () => { e.stopPropagation(); this.deleteChat(id); },
       send: () => this.send(),
       stop: () => this.stopRun(),
       autonomy: () => this.autonomyBox(),
@@ -309,19 +334,126 @@ export class AssistantView {
 
   // ------------------------------------------------------------ chat
   chat() { return this.chats.find((c) => c.id === this.chatId) || null; }
+  // keep this device's copy, and share every chat that changed here (a reply streaming here is shared when
+  // it starts and when it ends, not word by word)
   save() {
+    this.keepLocal();
+    for (const c of this.chats) if (this.shared(c) && this.busy?.chatId !== c.id && this.sent.get(c.id) !== sigOf(c)) this.share(c);
+  }
+  keepLocal() {
     this.chats.sort((a, b) => b.updated - a.updated); this.chats = this.chats.slice(0, MAX_CHATS);
     if (put(K.chats, JSON.stringify(this.chats))) return;
-    // over the browser's storage quota: keep the text, drop attached pictures from older chats
+    // over the browser's storage quota: keep the text, drop attached pictures from older chats (the home PC keeps them)
     for (const c of this.chats.slice(1)) for (const m of c.messages) delete m.images;
     if (!put(K.chats, JSON.stringify(this.chats))) toast("This device's storage is full; delete some old chats", 'err');
   }
+
+  // ------------------------------------------------------------ the household's shared chats
+  // Chats live on the home PC, the same for every device and both accounts. This device keeps a copy (offline,
+  // fast start), pulls what changed every few seconds while the AI tab is open, and pushes what changes here.
+  // Chats from before sharing existed stay on their device until that device's person chooses to share them.
+  shared(c) { return !!c && !c.local && (c.rev != null || !!c.share); }
+  share(c) {
+    if (!this.shared(c)) return;
+    this.pushQ.add(c.id); clearTimeout(this._pushT);
+    this._pushT = setTimeout(() => this.flush(), 300);
+  }
+  async flush() {
+    if (this._flushing) return;
+    this._flushing = true;
+    try {
+      while (this.pushQ.size) {
+        const [id] = this.pushQ; this.pushQ.delete(id);
+        const c = this.chats.find((x) => x.id === id); if (c && this.shared(c)) await this.pushChat(c);
+      }
+    } finally { this._flushing = false; }
+  }
+  async pushChat(c, retry = true) {
+    const sig = sigOf(c);
+    try {
+      const r = await this.api(`/api/household/chats/${c.id}`, { method: 'PUT', body: { chat: wireChat(c), base: c.rev ?? null } });
+      c.rev = r.rev; delete c.dirty; delete c.share; this.sent.set(c.id, sig); this.keepLocal();
+    } catch (e) {
+      if (e.status === 409 && e.body?.current && retry) { // changed on another device meanwhile: merge, then share that
+        const m = mergeChat(e.body.current, c); Object.assign(c, m);
+        if (sigOf(c) === sigOf(e.body.current)) { delete c.dirty; delete c.share; this.sent.set(c.id, sigOf(c)); this.keepLocal(); return; } // nothing new here
+        if (this.chatId === c.id && this.busy?.chatId !== c.id) this.paintMsgs();
+        return this.pushChat(c, false);
+      }
+      if (e.status === 410) { this.dropChat(c.id); return; } // deleted on another device
+      c.dirty = true; this.keepLocal(); // offline or refused: tried again at the next sync
+      if (e.status === 413) toast(e.message, 'err');
+    }
+  }
+  dropChat(id) {
+    if (this.busy?.chatId === id) return;
+    this.chats = this.chats.filter((c) => c.id !== id); this.sent.delete(id);
+    if (this.chatId === id) { this.chatId = null; if (this.tab === 'chat') this.renderChat(); }
+    this.keepLocal(); this.paintList();
+  }
+  async deleteChat(id) {
+    const c = this.chats.find((x) => x.id === id); if (!c) return;
+    const everywhere = this.shared(c);
+    if (!(await confirmBox(everywhere ? 'Delete this chat for everyone, on every device? Its artifacts stay in Artifacts until they expire.' : 'Delete this chat from this device? Its artifacts stay in Artifacts until they expire.', 'Delete', true))) return;
+    if (this.busy?.chatId === id) this.busy.mine ? this.stopRun() : this.detach();
+    this.chats = this.chats.filter((x) => x.id !== id); this.sent.delete(id); this.pushQ.delete(id);
+    if (this.chatId === id) this.chatId = null;
+    this.keepLocal(); this.renderChat();
+    if (everywhere) this.api(`/api/household/chats/${id}`, { method: 'DELETE' }).catch((e) => toast(`Deleted here, but not yet on the home PC: ${e.message}`, 'err'));
+  }
+  // pull what changed on the home PC since the last pull
+  async sync() {
+    if (this._syncing || !this.url || !this.app.fb) return;
+    this._syncing = true;
+    try {
+      let r = await this.api(`/api/household/chats?since=${this.clock}`);
+      if (r.clock < this.clock) { this.clock = 0; r = await this.api('/api/household/chats?since=0'); } // the home PC's store was reset
+      let list = false, open = false;
+      for (const sc of r.chats) {
+        const i = this.chats.findIndex((c) => c.id === sc.id); const lc = this.chats[i];
+        if (lc && this.busy?.chatId === lc.id) continue; // a reply is streaming into it here: ours is newer; merged when it ends
+        if (lc && lc.rev === sc.rev) continue;
+        let next = sc;
+        if (lc && (lc.dirty || (!this.shared(lc) && !lc.local))) { next = mergeChat(sc, lc); next.dirty = true; } // changed here too
+        else if (lc?.local) continue; // kept on this device only; a shared chat can't have its id
+        if (lc && sigOf(lc) === sigOf(next) && !next.dirty) { lc.rev = sc.rev; this.sent.set(lc.id, sigOf(lc)); continue; }
+        if (i >= 0) this.chats[i] = next; else this.chats.push(next);
+        if (!next.dirty) this.sent.set(next.id, sigOf(next)); else this.share(next);
+        list = true; if (next.id === this.chatId) open = true;
+      }
+      for (const id of r.deleted) if (this.chats.some((c) => c.id === id && !c.local)) { this.dropChat(id); list = true; }
+      this.clock = r.clock; put(K.clock, String(r.clock));
+      if (list) { this.keepLocal(); this.paintList(); }
+      if (open && this.tab === 'chat') { this.paintMsgs(); this.paintBusy(); }
+      if (open && this.tab === 'mission') this.mission.openChat?.();
+      for (const c of this.chats) if (c.dirty && this.shared(c)) this.share(c); // what failed to send earlier
+      this.resumeLive();
+      this.askShare();
+      this.mission.pullShared();
+    } catch { /* offline: this device's copy still works; next try in a few seconds */ } finally { this._syncing = false; }
+  }
+  // once per device: chats made before sharing existed stay here until this device's person decides
+  askShare() {
+    const old = this.chats.filter((c) => c.rev == null && !c.local && !c.share);
+    if (!old.length || get(K.asked) || this._asking) return;
+    this._asking = true;
+    const body = h(`<div><p>Chats are now shared: everyone in the household sees the same chats on every device.</p>
+      <p>This device has <b>${old.length}</b> chat${old.length === 1 ? '' : 's'} from before. Share ${old.length === 1 ? 'it' : 'them'} too, or keep ${old.length === 1 ? 'it' : 'them'} on this device only? You can change this per chat later (⋯ on a chat).</p></div>`);
+    const done = (shareThem) => { put(K.asked, '1'); this._asking = false; for (const c of old) { if (shareThem) c.share = true; else c.local = true; } this.save(); this.paintList(); };
+    modal('Share this device\'s chats?', body, { actions: [{ label: 'Keep on this device', action: () => done(false) }, { label: 'Share them', primary: true, action: () => done(true) }] });
+  }
+  // stop following a reply that is running for another device (it keeps running there and on the home PC)
+  detach() {
+    const b = this.busy; if (!b || b.mine) return;
+    b.detached = true; b.ctl.abort();
+  }
+
   renderChat() {
     const body = this.el.querySelector('.ai-body'); if (this.tab !== 'chat' || !body) return;
     const keepDraft = body.querySelector('.ai-comp textarea')?.value || '';
     body.innerHTML = `<div class="ai-chat">
       <aside class="ai-list"><button class="btn primary block" data-act="new">＋ New chat</button><div class="ai-chats"></div>
-        <p class="muted sm">Chats are saved on this device only; what they make is kept as artifacts on the home PC and in Google Drive.</p></aside>
+        <p class="muted sm">Chats are shared: everyone in the household sees them on every device. What they make is kept as artifacts on the home PC and in Google Drive.</p></aside>
       <section class="ai-conv">
         <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button>
           <div class="seg ai-cseg"><button data-act="chat-pane" data-id="conv">Chat</button><button data-act="chat-pane" data-id="files">Artifacts<span class="ai-acount"></span></button></div>
@@ -372,7 +504,8 @@ export class AssistantView {
       { label: 'Move to project…', action: () => this.art.pickProject(r.right - 220, r.bottom + 4, c.projectId || '', move) },
       { label: 'Artifacts', action: () => { this.chatId = id; this.chatPane = 'files'; this.renderChat(); } },
       { sep: true },
-      { label: 'Delete chat', danger: true, action: async () => { if (await confirmBox('Delete this chat from this device? Its artifacts stay in Artifacts until they expire.', 'Delete', true)) { this.chats = this.chats.filter((x) => x.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } } },
+      ...(c.local ? [{ label: 'Share with the household', action: () => { delete c.local; c.share = true; this.save(); this.paintList(); toast('Shared: it shows on every device now', 'ok'); } }] : []),
+      { label: 'Delete chat', danger: true, action: () => this.deleteChat(id) },
     ]);
   }
   // keep every artifacts list on screen current
@@ -399,7 +532,7 @@ export class AssistantView {
   renderFiles() {
     const body = this.el.querySelector('.ai-body');
     body.innerHTML = `<div class="ai-files"><div class="art-bar">
-        <div class="seg"><button data-act="files-scope" data-id="mine">Mine</button><button data-act="files-scope" data-id="household">Household</button></div>
+        <div class="seg"><button data-act="files-scope" data-id="household">Everyone's</button><button data-act="files-scope" data-id="mine">Mine</button></div>
         <select data-files-project aria-label="Project"></select>
         <div class="seg art-st"><button data-act="files-status" data-id="all">All</button><button data-act="files-status" data-id="soon">Expiring</button><button data-act="files-status" data-id="kept">Kept</button><button data-act="files-status" data-id="marked">Deleting</button></div>
         <span class="art-sp"></span>
@@ -452,7 +585,7 @@ export class AssistantView {
   paintList() {
     const box = this.el.querySelector('.ai-chats'); if (!box) return;
     const row = (c) => `<div class="ai-ci${c.id === this.chatId ? ' on' : ''}" data-act="open" data-id="${c.id}" role="button" tabindex="0">
-      <span>${esc(c.title || 'New chat')}</span><button class="icon-btn" data-act="chat-more" data-id="${c.id}" title="Project, artifacts, delete" aria-label="Chat options">⋯</button></div>`;
+      <span>${c.messages.at(-1)?.live ? '<i class="ai-livedot" title="Answering now"></i>' : ''}${c.local ? '<span title="On this device only">🔒 </span>' : ''}${esc(c.title || 'New chat')}${c.by && c.by !== this.me?.name ? ` <span class="muted sm">· ${esc(c.by.split(' ')[0])}</span>` : ''}</span><button class="icon-btn" data-act="chat-more" data-id="${c.id}" title="Project, artifacts, delete" aria-label="Chat options">⋯</button></div>`;
     if (!this.chats.length) { box.innerHTML = '<p class="muted sm">No chats yet.</p>'; return; }
     // chats in a project are grouped under it; the rest follow
     const known = new Set(this.art.projects.map((p) => p.id));
@@ -463,7 +596,7 @@ export class AssistantView {
       + (groups.has('') ? `${keys.length ? '<div class="ai-pgh">No project</div>' : ''}${groups.get('').map(row).join('')}` : '');
   }
   msgHTML(m, i) {
-    if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
+    if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${m.by && this.me?.name && m.by !== this.me.name ? `<div class="ai-by">${esc(m.by.split(' ')[0])}</div>` : ''}${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
     const mod = this.model(m.model); const name = mod?.name || m.model || '';
     const think = m.reasoning ? `<details class="ai-think"${m.content ? '' : ' open data-o'}><summary>Thinking</summary><div>${esc(m.reasoning).replace(/\n/g, '<br>')}</div></details>` : '';
     const st = m.stats ? [m.stats.tokensPerSecond && `${m.stats.tokensPerSecond} tok/s`, m.stats.seconds && fmtSecs(m.stats.seconds)].filter(Boolean).join(' · ') : '';
@@ -541,18 +674,20 @@ export class AssistantView {
     this.attach.push(await shrinkImage(f, 1536)); this.paintAttach();
   }
   async send() {
+    if (this.busy && !this.busy.mine) this.detach(); // watching a reply from another device: let it run there
     if (this.busy) return toast('Wait for the current answer, or press Stop');
     const ta = this.el.querySelector('.ai-comp textarea'); const sel = this.el.querySelector('[data-model]');
     const text = ta.value.trim(); if (!text && !this.attach.length) return;
     let chat = this.chat();
-    if (!chat) { chat = { id: uid(), title: '', model: sel.value, messages: [], updated: Date.now() }; this.chats.unshift(chat); this.chatId = chat.id; }
+    if (!chat) { chat = { id: uid(), title: '', model: sel.value, messages: [], updated: Date.now(), share: true, by: this.me?.name || '' }; this.chats.unshift(chat); this.chatId = chat.id; }
     chat.model = sel.value; put(K.model, sel.value);
-    chat.messages.push({ role: 'user', content: text, ...(this.attach.length ? { images: this.attach } : {}), at: Date.now() });
+    chat.messages.push({ role: 'user', content: text, ...(this.attach.length ? { images: this.attach } : {}), at: Date.now(), ...(this.me?.name ? { by: this.me.name } : {}) });
     if (!chat.title) chat.title = (text || 'Picture').replace(/\s+/g, ' ').slice(0, 60);
     ta.value = ''; this.grow(ta); this.attach = []; this.paintAttach();
     await this.run(chat);
   }
   retry() {
+    if (this.busy && !this.busy.mine) this.detach();
     const chat = this.chat(); if (!chat || this.busy) return;
     while (chat.messages.length && chat.messages[chat.messages.length - 1].role === 'assistant') chat.messages.pop();
     if (!chat.messages.length) return;
@@ -562,9 +697,9 @@ export class AssistantView {
   async run(chat) {
     const extra = chat.mission ? this.mission.extraFor(chat) : null;
     const terminal = extra?.body && 'terminal' in extra.body ? extra.body.terminal : this.termOn(chat.model);
-    const reply = { role: 'assistant', content: '', reasoning: '', model: chat.model, at: Date.now(), status: '', ...(terminal || this.model(chat.model)?.station || /^(claude|gemini):/.test(chat.model) ? { parts: [] } : {}) };
+    const reply = { role: 'assistant', content: '', reasoning: '', model: chat.model, at: Date.now(), dev: DEVICE, status: '', ...(terminal || this.model(chat.model)?.station || /^(claude|gemini):/.test(chat.model) ? { parts: [] } : {}) };
     chat.messages.push(reply); chat.updated = Date.now();
-    const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id };
+    const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id, mine: true };
     this.save(); this.paintList(); this.paintMsgs(false, true); this.paintBusy();
     const wire = chat.messages.slice(0, -1).filter((m) => m.role === 'user' || (m.content && !m.error)).map((m) => ({
       role: m.role,
@@ -591,7 +726,7 @@ export class AssistantView {
             let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
             if (ev.seq) { if (ev.seq <= seq) continue; seq = ev.seq; }
             fails = 0;
-            if (ev.type === 'run') { reply.runId = ev.id; reply.live = true; this.save(); }
+            if (ev.type === 'run') { const fresh = reply.runId !== ev.id; reply.runId = ev.id; reply.live = true; this.keepLocal(); if (fresh && this.busy?.mine && this.busy.reply === reply) this.pushChat(chat); }
             else if (ev.type === 'run-end') ended = true;
             else { if (reply.status === LOST) reply.status = ''; try { this.onEvent(reply, ev); } catch { } }
           }
@@ -603,7 +738,7 @@ export class AssistantView {
         await read(first ? await start() : await this.api(`/api/chat/runs/${reply.runId}?after=${seq}`, { signal: ctl.signal, raw: true }));
         if (ended || !reply.runId) break; // finished (or an old gateway without runs)
       } catch (e) {
-        if (e.name === 'AbortError') { reply.stopped = true; break; }
+        if (e.name === 'AbortError') { if (!this.busy?.detached) reply.stopped = true; break; }
         if (!reply.runId || e.status === 404 || e.status === 401 || e.status === 403) { reply.error = reply.runId && e.status === 404 ? "This reply was cut short: the home PC's AI service restarted. Press Retry to ask again." : e.message; break; }
       }
       // fails goes back to 0 whenever an event arrives, so this is 30 tries in a row with nothing
@@ -611,6 +746,9 @@ export class AssistantView {
       first = false;
       reply.status = LOST; this.paintLast();
       await waitToRetry(Math.min(1000 * 2 ** Math.min(fails, 4), 15_000), ctl.signal);
+    }
+    if (this.busy?.detached && this.busy.reply === reply) { // stopped watching; it carries on elsewhere
+      this.busy = null; reply.status = ''; if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); } this.paintList(); return;
     }
     if (ended || reply.error || reply.stopped) delete reply.live;
     for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
@@ -656,7 +794,8 @@ export class AssistantView {
   // a reply that was still running when this page was closed or reloaded: fetch it again from the start
   resumeLive() {
     if (this.busy) return;
-    const chat = this.chats.find((c) => c.messages.at(-1)?.live && c.messages.at(-1)?.runId);
+    const live = (c) => c.messages.at(-1)?.live && c.messages.at(-1)?.runId;
+    const chat = this.chats.find((c) => c.id === this.chatId && live(c)) || this.chats.find((c) => live(c) && c.messages.at(-1).dev === DEVICE);
     if (!chat) return;
     const reply = chat.messages.at(-1);
     Object.assign(reply, { content: '', reasoning: '', status: LOST, ...(reply.parts ? { parts: [] } : {}) }); delete reply.error;
@@ -742,7 +881,7 @@ export class AssistantView {
     const kind = this.el.querySelector('.ai-form')?.dataset.kind;
     const items = this.gallery.filter((g) => g.kind === kind); // only results the PC couldn't keep as artifacts
     const pending = [...this.jobs.values()].filter((j) => j.kind === kind);
-    const kept = this.art.items.filter((a) => a.mine && a.source === SOURCE_OF[kind]).slice(0, 30);
+    const kept = this.art.items.filter((a) => a.source === SOURCE_OF[kind]).slice(0, 30);
     const html = [...pending.map((j) => `<div class="ai-card pending"><div class="ai-ph"><span class="ai-status">${esc(j.status)}<i class="ai-dots"></i></span><span class="muted sm" data-elapsed="${j.t0}"></span></div><p>${esc(j.prompt)}</p></div>`),
       ...items.map((g) => `<div class="ai-card">${g.kind === 'image' ? `<a href="${g.url}" target="_blank" rel="noopener"><img src="${g.url}" alt="${esc(g.prompt)}"></a>` : g.kind === 'video' ? `<video src="${g.url}" controls playsinline loop></video>` : `<audio src="${g.url}" controls></audio>`}
         <p>${esc(g.prompt)}</p><div class="ai-acts"><a class="linkbtn" href="${g.url}" download="${esc(g.name)}">Save</a><button class="linkbtn" data-act="drop-media" data-id="${g.id}">Remove</button><span class="muted sm">Not kept on the PC · ${esc(g.note || '')}</span></div></div>`)].join('');

@@ -46,7 +46,7 @@ async function toPng(blob) {
 export class ArtifactStore {
   constructor(ai) {
     this.ai = ai; this.items = []; this.projects = []; this.info = null; this.expiring = [];
-    this.fns = new Set(); this.blobs = new Map(); this.filter = { scope: 'mine', project: '*', status: 'all' };
+    this.fns = new Set(); this.blobs = new Map(); this.filter = { scope: 'household', project: '*', status: 'all' };
   }
   on(fn) { this.fns.add(fn); }
   changed() { for (const f of this.fns) { try { f(); } catch (e) { console.warn(e); } } }
@@ -58,7 +58,7 @@ export class ArtifactStore {
   }
   get(id) { return this.items.find((a) => a.id === id); }
   full(a) { return this.ai.url + a.url; }
-  forChat(id) { return this.items.filter((a) => a.chatId === id && a.mine); }
+  forChat(id) { return this.items.filter((a) => a.chatId === id); }
   project(id) { return this.projects.find((p) => p.id === id); }
   projectName(id) { return id ? this.project(id)?.name || 'Project' : 'Unsorted'; }
   upsert(...as) { for (const a of as) { if (!a) continue; const i = this.items.findIndex((x) => x.id === a.id); if (i >= 0) this.items[i] = a; else this.items.unshift(a); } this.changed(); }
@@ -184,8 +184,7 @@ export class ArtifactStore {
     const [cls, label] = status(a); const u = esc(this.full(a));
     const pv = a.kind === 'image' ? `<img loading="lazy" src="${u}" alt="">` : a.kind === 'video' ? `<video preload="metadata" muted playsinline src="${u}#t=0.1"></video><span class="art-play">▶</span>`
       : a.kind === 'text' ? `<pre>${esc((a.preview || '').slice(0, 280))}</pre>` : `<span class="art-ic">${ICON[a.kind] || ICON.file}</span>`;
-    const acts = !a.mine ? `<button class="btn sm" data-act="art-share" data-id="${a.id}">Share</button>`
-      : a.deleteMarked ? `<button class="btn sm" data-act="art-undo" data-id="${a.id}">Undo delete</button>`
+    const acts = a.deleteMarked ? `<button class="btn sm" data-act="art-undo" data-id="${a.id}">Undo delete</button>`
         : `<button class="btn sm" data-act="art-share" data-id="${a.id}">Share</button><button class="btn sm${a.keep ? ' on' : ''}" data-act="art-keep" data-id="${a.id}">${a.keep ? 'Kept ✓' : 'Keep'}</button><button class="icon-btn art-more" data-act="art-more" data-id="${a.id}" title="More" aria-label="More">⋯</button>`;
     return `<div class="art${a.deleteMarked ? ' gone' : ''}" data-aid="${a.id}">
       <button class="art-pv k-${a.kind}" data-act="art-open" data-id="${a.id}" aria-label="Open ${esc(a.name)}">${pv}</button>
@@ -225,8 +224,8 @@ export class ArtifactStore {
       <div class="art-vacts">
         <button class="btn primary" data-va="share">Share…</button><button class="btn" data-va="copy">${a.kind === 'image' ? 'Copy picture' : a.kind === 'text' ? 'Copy text' : 'Copy link'}</button>
         <button class="btn" data-va="download">Download</button>${a.driveUrl ? '<button class="btn" data-va="drive">Open in Drive</button>' : ''}<button class="btn" data-va="link">Copy link</button>
-        ${a.mine ? `<button class="btn" data-va="keep">${a.keep ? 'Stop keeping' : 'Keep'}</button><button class="btn" data-va="move">Move to project…</button>
-        <button class="btn ${a.deleteMarked ? '' : 'danger'}" data-va="${a.deleteMarked ? 'undo' : 'delete'}">${a.deleteMarked ? 'Undo delete' : 'Delete'}</button>` : ''}</div></div>`);
+        ${`<button class="btn" data-va="keep">${a.keep ? 'Stop keeping' : 'Keep'}</button><button class="btn" data-va="move">Move to project…</button>
+        <button class="btn ${a.deleteMarked ? '' : 'danger'}" data-va="${a.deleteMarked ? 'undo' : 'delete'}">${a.deleteMarked ? 'Undo delete' : 'Delete'}</button>`}</div></div>`);
     const m = modal(a.name, body, { wide: true });
     if (a.kind === 'text') this.blob(a).p.then((b) => b.text()).then((t) => { const pre = body.querySelector('.art-text'); if (pre) pre.textContent = t.length > 200_000 ? `${t.slice(0, 200_000)}\n…` : t; }, (e) => { const pre = body.querySelector('.art-text'); if (pre) pre.textContent = e.message; });
     body.addEventListener('click', (e) => {
