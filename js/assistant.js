@@ -8,7 +8,12 @@ import { MissionControl } from './mission.js';
 import { mountUsageMeters } from './usage-meter.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
-import { toggleFullscreen, exitFullscreen, paintFullscreenButton } from './fullscreen.js';
+// full screen is optional: loaded on its own, so if its file can't be fetched (a flaky connection, a blocker
+// extension) only the full-screen button is missing, not the whole app (2026-12-09)
+const SCREEN = import('./ai-screen.js').catch((e) => { console.warn('full screen unavailable:', e.message); return null; });
+const toggleFullscreen = () => SCREEN.then((m) => m?.toggleFullscreen());
+const exitFullscreen = () => SCREEN.then((m) => m?.exitFullscreen());
+const paintFullscreenButton = (b) => SCREEN.then((m) => { if (m) m.paintFullscreenButton(b); else b?.remove(); });
 
 const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
 const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];

@@ -61,10 +61,12 @@ async function page(r) {
   }
 }
 async function networkFirst(r) { try { return await put(r, await fetch(r)); } catch { return (await caches.match(r)) || Response.error(); } }
-async function cacheFirst(r) { return (await caches.match(r)) || put(r, await fetch(r)); }
+// a fetch that failed outright (a blip on a phone connection) is tried once more before the page gets an error
+const fetchRetry = (r) => fetch(r).catch(() => new Promise((ok) => setTimeout(ok, 800)).then(() => fetch(r.url, { cache: 'no-store', credentials: 'same-origin' })));
+async function cacheFirst(r) { return (await caches.match(r)) || put(r, await fetchRetry(r)); }
 async function stamped(r, u) {
   const hit = await caches.match(r); if (hit) return hit;
-  const res = await put(r, await fetch(r));
+  const res = await put(r, await fetchRetry(r));
   // drop older stamps of the same file
   const c = await caches.open(CACHE);
   for (const k of await c.keys()) { const ku = new URL(k.url); if (ku.pathname === u.pathname && ku.search !== u.search) c.delete(k); }
