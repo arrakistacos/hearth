@@ -56,7 +56,7 @@ function tank(g, x, y, w, h, left, colors, blink) {
 
 const live = (w) => (!w ? null : w.resetsAt && Date.now() > w.resetsAt ? { used: 0 } : w);
 
-export function drawMeter(canvas, who, u, tick = 0) {
+export function drawMeter(canvas, who, u, tick = 0, preferred = false) {
   const g = canvas.getContext('2d'); g.imageSmoothingEnabled = false; g.clearRect(0, 0, W, H);
   const level = u?.level || 'unknown';
   const five = live(u?.five), week = live(u?.week);
@@ -64,6 +64,7 @@ export function drawMeter(canvas, who, u, tick = 0) {
   const blinkOn = tick % 2 === 1;
   crest(g, who, 1, 2, level === 'unknown' || (level === 'out' && blinkOn));
   if (level === 'out' && !blinkOn) for (let i = 0; i < 10; i++) { px(g, 2 + i, 3 + i, C.out[1]); px(g, 11 - i, 3 + i, C.out[1]); } // red X: at its limit
+  if (preferred) { px(g, 2, 15, '#9dff8a', 10, 1); px(g, 4, 14, '#38b84c', 6, 1); } // gets the next shared job (check, research)
   text(g, '5H', 15, 2, C.label); text(g, 'WK', 15, 9, C.label);
   tank(g, 24, 2, 32, 5, five ? 1 - five.used : null, colors, level !== 'ok' && blinkOn ? level : '');
   tank(g, 24, 11, 32, 2, week ? 1 - week.used : null, colors, '');
@@ -104,8 +105,8 @@ export function createMeters() {
   for (const [who, c] of Object.entries(cv)) { c.width = W; c.height = H; c.setAttribute('aria-label', `${who} budget`); el.append(c); }
   const pop = document.createElement('div'); pop.className = 'um-pop'; pop.hidden = true; el.append(pop);
   let data = null, tick = 0, sig = '';
-  const paint = () => { for (const who of ['claude', 'gemini']) drawMeter(cv[who], who, data?.[who], tick); if (!pop.hidden) fill(); };
-  const fill = () => { pop.innerHTML = `<p>${details('claude', data?.claude)}</p><p>${details('gemini', data?.gemini)}</p><p>Tanks show what is left. At the yellow notch (80% used) agents switch to other models for most jobs; at the red notch (95%) they stop using it until it resets.</p>`; };
+  const paint = () => { for (const who of ['claude', 'gemini']) drawMeter(cv[who], who, data?.[who], tick, data?.prefer === who); if (!pop.hidden) fill(); };
+  const fill = () => { pop.innerHTML = `<p>${details('claude', data?.claude)}</p><p>${details('gemini', data?.gemini)}</p><p>${data?.prefer && data.prefer !== 'none' ? `Next check or research → <b>${data.prefer === 'claude' ? 'Claude' : 'Gemini'}</b> (green mark: more left). ` : data?.prefer === 'none' ? 'Both at their limit: FLIGHT does checks and research itself. ' : ''}Pictures → ${data?.pictures === 'local' ? '<b>local model</b> (Gemini is dry)' : 'Nano Banana until Gemini runs dry, then the local model'}. Code → Claude.</p><p>Tanks show what is left. FLIGHT alternates Claude and Gemini so both drain evenly. At the yellow notch (80% used) a provider is kept for what only it can do; at the red notch (95%) it is skipped until it resets (pictures then go to the local model).</p>`; };
   el.addEventListener('click', (e) => { if (pop.contains(e.target)) return; pop.hidden = !pop.hidden; paint(); });
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } });
   el.set = (u) => { const s = JSON.stringify(u || null); if (s !== sig) { sig = s; data = u; paint(); } };
