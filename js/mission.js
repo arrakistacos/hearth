@@ -53,15 +53,29 @@ const ESCALATE = [
 
 // ------------------------------------------------------------------ world geometry (world pixels; one tile = 16)
 const T = 16;
+// One open-plan room with zones. Gemini spec 2026-12-08.
 const ROOMS = {
-  caladan: { x: 0, y: 0, w: 640, h: 480, name: 'CALADAN · MISSION CONTROL', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
-  spacex: { x: 752, y: 40, w: 276, h: 220, name: 'SPACEX BAY · CLAUDE', floor: ['#22262d', '#272c34'], wall: '#101215', trim: '#6b7380', theme: 's' },
-  blueorigin: { x: 752, y: 300, w: 276, h: 220, name: 'BLUE ORIGIN BAY · GEMINI', floor: ['#0f2340', '#12284a'], wall: '#07111f', trim: '#2f6fb8', theme: 'b' },
+  caladan: { x: 0, y: 0, w: 720, h: 480, name: 'MISSION CONTROL', floor: ['#1a2132', '#1d2537'], wall: '#0c111c', trim: '#2b3550', theme: 'c' },
 };
-const BOARD = { x: 168, y: 26, w: 304, h: 96 };
-const CORE = { x: 26, y: 150, w: 56, h: 250 };
+// Zones within the main room (drawn as floor tint + trim border, no walls)
+const ZONES = {
+  mcc: { x: 16, y: 80, w: 320, h: 384, name: 'MCC', trim: '#4a5a7a', floor: 'rgba(26,33,50,0.3)' },
+  spacex: { x: 368, y: 80, w: 160, h: 184, name: 'SPACEX', trim: '#6b7380', floor: 'rgba(34,38,45,0.3)' },
+  blueorigin: { x: 368, y: 280, w: 160, h: 184, name: 'BLUE ORIGIN', trim: '#2f6fb8', floor: 'rgba(15,35,64,0.3)' },
+};
+// Doors (gaps in zone borders)
+const DOORS = {
+  mccSpacex: { x: 336, y: 128, w: 32, h: 48 },
+  mccBlueorigin: { x: 336, y: 320, w: 32, h: 48 },
+};
+// Facilities
+const COFFEE = { x: 80, y: 200, w: 24, h: 32 };
+const CHARGING = { x: 240, y: 200, w: 24, h: 32 };
+const HALLWAY = { x: 16, y: 40, w: 512, h: 32 };
+const BOARD = { x: 168, y: 8, w: 304, h: 28 };
+const CORE = { x: 8, y: 80, w: 40, h: 384 };
 const DESK = { w: 80, h: 34 };
-const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 560 };
+const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 520 };
 const TILE = 40; // floor and wall tiles, in world pixels
 const OPW = 34, OPH = 45; // a seated operator, in world pixels
 
@@ -150,8 +164,9 @@ export class MissionControl {
     return id === 'spacex' ? sx : { ...ROOMS.blueorigin, y: sx.y + sx.h + 40, h: Math.max(220, 60 + rows('gemini') * 104) };
   }
   customTop() { const b = this.bayRect('blueorigin'); return Math.max(CUSTOM_ROOM.top, b.y + b.h + 60); }
+  bayRect(id) { return ZONES[id] || ROOMS[id] || null; }
   roomRect(id) {
-    if (id === 'spacex' || id === 'blueorigin') return this.bayRect(id);
+    if (ZONES[id]) return ZONES[id];
     if (ROOMS[id]) return ROOMS[id];
     const i = this.state.rooms.findIndex((r) => r.id === id); if (i < 0) return null;
     const r = this.state.rooms[i];
@@ -159,7 +174,7 @@ export class MissionControl {
       name: r.name.toUpperCase(), floor: shade2(r.color || '#2a3a4a'), wall: '#0b0f17', trim: r.color || '#3a5a7a', custom: true, theme: themeFor(r.color) };
   }
   deskPos(c) {
-    if (c.station) { const r = this.roomRect(c.room); return { x: r.x + 14 + (c.slot % 2) * 96, y: r.y + 62 + Math.floor(c.slot / 2) * 104 }; }
+    if (c.station) { const r = this.roomRect(c.room); if (!r) return null; return { x: r.x + 14 + (c.slot % 2) * 96, y: r.y + 62 + Math.floor(c.slot / 2) * 104 }; }
     if (!c.custom) return { x: c.x, y: c.y };
     const r = this.roomRect(c.room); if (!r) return null;
     const idx = this.state.consoles.filter((x) => x.room === c.room).indexOf(this.state.consoles.find((x) => x.id === c.id));
@@ -797,7 +812,8 @@ export class MissionControl {
     this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
   }
   bounds() {
-    const bo = this.roomRect('blueorigin'); let x2 = 1048, y2 = Math.max(540, bo.y + bo.h + 16);
+    // one open-plan room: 720x480 main area, plus custom rooms below
+    let x2 = 740, y2 = 520;
     this.state.rooms.forEach((_, i) => { const r = this.roomRect(this.state.rooms[i].id); x2 = Math.max(x2, r.x + r.w + 16); y2 = Math.max(y2, r.y + r.h + 16); });
     return { x: -16, y: -16, w: x2 + 32, h: y2 + 32 };
   }
@@ -857,28 +873,28 @@ export class MissionControl {
     ctx.imageSmoothingEnabled = false;
     starfield(ctx, this.bounds(), now);
     const tel = this.view();
-    const bayBusy = (p) => this.stationConsoles().some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
-    const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
-    const SX = this.roomRect('spacex'), BO = this.roomRect('blueorigin');
-    // uplinks
-    conduit(ctx, [[640, 120], [692, 120], [692, SX.y + 80], [SX.x, SX.y + 80]], spaceBusy, '#e8edf2', now, this.partnerState('claude', tel) !== 'ready');
-    conduit(ctx, [[640, 380], [716, 380], [716, BO.y + 80], [BO.x, BO.y + 80]], geminiOn && bayBusy('gemini'), '#4da3ff', now, !geminiOn);
-    const cy = this.customTop() - 30;
-    this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); const busy = this.consoles().some((c) => c.room === r.id && this.status(c, tel).key === 'busy'); conduit(ctx, [[320, 480], [320, cy], [rr.x + rr.w / 2, cy], [rr.x + rr.w / 2, rr.y]], busy, r.color || '#7cc4ff', now); });
-    // rooms
-    const art = artReady();
-    for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
-    // caladan furniture
-    if (art) { decor(ctx); spr(ctx, 'props', 'crate', SX.x + SX.w - 50, SX.y + SX.h - 42, 28); spr(ctx, 'props', 'fern', BO.x + BO.w - 46, BO.y + BO.h - 52, 30); } else platform(ctx, 232, 332, 176, 104);
-    bigBoard(ctx, BOARD, this.boardContent(), now, art);
-    powerCore(ctx, CORE, tel, this.spill(tel), now, art);
-    dish(ctx, SX.x + SX.w - 34, SX.y + 56, now, spaceBusy, art); orbit(ctx, BO.x + BO.w - 34, BO.y + 52, now, geminiOn, art);
-    // consoles
-    for (const c of this.consoles()) {
-      const d = this.deskPos(c); if (!d) continue;
-      const st = this.status(c, tel);
-      const sched = (tel?.schedules || []).some((s) => s.console === c.id && s.active && (s.running || (s.nextRun && s.nextRun - Date.now() < 10 * 60_000)));
-      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1);
+    // one open-plan room with zones (Gemini spec)
+    for (const id of ['caladan', ...this.state.rooms.map((r) => r.id)]) { const r = this.roomRect(id); if (r) room(ctx, r, art, now, f); }
+    // zones (floor tint + trim border, no walls)
+    for (const [id, z] of Object.entries(ZONES)) {
+      const active = this.partnerState(id === 'spacex' ? 'claude' : id, tel) === 'ready';
+      ctx.fillStyle = z.floor; ctx.fillRect(z.x, z.y, z.w, z.h);
+      ctx.lineWidth = 1; ctx.strokeStyle = active ? z.trim : (z.trim + '66');
+      ctx.strokeRect(z.x + 0.5, z.y + 0.5, z.w - 1, z.h - 1);
+      if (art) label(ctx, z.x + 6, z.y + 4, z.name, z.trim, 6);
+      else label(ctx, z.x + 6, z.y + 4, z.name, active ? z.trim : '#5a6a7a', 6);
+    }
+    // doors (gaps in zone borders)
+    for (const d of Object.values(DOORS)) { ctx.fillStyle = '#0a0e18'; ctx.fillRect(d.x, d.y, d.w, d.h); }
+    // facilities
+    if (art) {
+      px(ctx, COFFEE.x, COFFEE.y, COFFEE.w, COFFEE.h, '#3a2a1a');
+      px(ctx, COFFEE.x + 4, COFFEE.y + 4, 16, 8, '#1a1a1a');
+      px(ctx, COFFEE.x + 8, COFFEE.y + 16, 8, 8, '#8b4513');
+      label(ctx, COFFEE.x, COFFEE.y - 8, '?', '#cfe0ff', 8);
+      px(ctx, CHARGING.x, CHARGING.y, CHARGING.w, CHARGING.h, '#1a2a3a');
+      px(ctx, CHARGING.x + 8, CHARGING.y + 8, 8, 16, '#4a9eff');
+      label(ctx, CHARGING.x, CHARGING.y - 8, '?', '#4a9eff', 8);
     }
     // dialogue connection lines between talking agents
     this.drawDialogueLines(ctx, tel, now);
