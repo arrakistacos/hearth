@@ -7,7 +7,7 @@ import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 
-const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', term: 'hearth:aiTerminal', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
+const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
 const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
 const SOURCE_OF = { image: 'pictures', video: 'video', speech: 'voice' };
 const MAX_CHATS = 60;
@@ -124,6 +124,8 @@ export class AssistantView {
     this.tab = get(K.tab) || 'chat';
     this.models = []; this.serverUp = null; this.skills = null;
     this.chats = (() => { try { return JSON.parse(get(K.chats) || '[]'); } catch { return []; } })();
+    // rename migration: saved chats may still say blackbox (now blackops)
+    for (const c of this.chats) { if (c.mission === 'blackbox') c.mission = 'blackops'; if (c.model === 'blackbox') c.model = 'blackops'; }
     // the household's shared chats: what this device last pulled (clock) and last pushed (fingerprints)
     this.clock = Number(get(K.clock)) || 0;
     this.sent = new Map(this.chats.filter((c) => c.rev != null && !c.dirty).map((c) => [c.id, sigOf(c)]));
@@ -148,7 +150,6 @@ export class AssistantView {
     el.addEventListener('input', (e) => { if (e.target.matches('.ai-comp textarea')) this.grow(e.target); });
     el.addEventListener('change', (e) => {
       if (e.target.matches('[data-model]')) { put(K.model, e.target.value); this.paintModelNote(); }
-      if (e.target.matches('[data-term]')) put(K.term, e.target.checked ? '1' : '0');
       if (e.target.matches('[data-files-project]')) { this.art.filter.project = e.target.value; this.paintFiles(); }
     });
     // remember which command cards are open, so redraws while a reply streams don't fold them
@@ -217,7 +218,9 @@ export class AssistantView {
   model(id) { return this.models.find((m) => m.id === id); }
   // models that may use the home PC's terminal for this person (set on the gateway)
   canTerm(id) { return !!this.me?.terminal?.includes(id); }
-  termOn(id) { return this.canTerm(id) && get(K.term) !== '0'; }
+  // Terminal tools are on by default for every built-in agent (the gateway still gates risky steps behind Allow);
+  // only custom consoles have a per-console permission (set in the console editor).
+  termOn(id) { return this.canTerm(id); }
 
   // ------------------------------------------------------------ shell
   show() {
@@ -457,7 +460,7 @@ export class AssistantView {
       <section class="ai-conv">
         <div class="ai-bar"><button class="btn sm ai-back" data-act="new">‹ Chats</button>
           <div class="seg ai-cseg"><button data-act="chat-pane" data-id="conv">Chat</button><button data-act="chat-pane" data-id="files">Artifacts<span class="ai-acount"></span></button></div>
-          <select data-model aria-label="Model"></select><label class="ai-term hidden" title="Lets this model run commands and edit files on the home PC. Everyday steps run straight away; deleting, settings, ports, uploads and installs ask you first."><input type="checkbox" data-term> Terminal</label><button class="btn sm ai-auto hidden" data-act="autonomy" title="How much SYSOPS asks you before it acts on the home PC"></button><span class="ai-mnote muted sm"></span></div>
+          <select data-model aria-label="Model"></select><button class="btn sm ai-auto hidden" data-act="autonomy" title="How much SYSOPS asks you before it acts on the home PC"></button><span class="ai-mnote muted sm"></span></div>
         <div class="ai-msgs"></div>
         <div class="ai-cfiles"></div>
         <div class="ai-comp"><div class="ai-att"></div>
@@ -578,8 +581,6 @@ export class AssistantView {
     const m = this.model(sel.value); if (!m) { n.textContent = ''; return; }
     const state = m.provider !== 'local' ? '' : m.state === 'ready' ? ' Loaded.' : m.state === 'starting' ? ' Loading…' : ' Not loaded: the first answer waits about a minute while it loads.';
     n.textContent = `${m.description || ''}${state}`;
-    const tl = this.el.querySelector('.ai-term');
-    if (tl) { tl.classList.toggle('hidden', !this.canTerm(m.id)); tl.querySelector('input').checked = get(K.term) !== '0'; }
     this.paintAutonomy(!this.canTerm(m.id));
   }
   paintList() {
@@ -764,8 +765,7 @@ export class AssistantView {
   paintAutonomy(hide) {
     const b = this.el.querySelector('.ai-auto'); if (!b) return;
     const a = this.autonomy; const lv = a?.levels?.[a.level];
-    const tl = this.el.querySelector('.ai-term');
-    b.classList.toggle('hidden', !lv || !a.allowed || (hide ?? tl?.classList.contains('hidden')));
+    b.classList.toggle('hidden', !lv || !a.allowed || !!hide);
     if (lv) { b.textContent = `${AUTO_ICON[a.level]} ${lv.name}`; b.classList.toggle('warn', a.level >= 2); }
   }
   autonomyBox() {

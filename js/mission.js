@@ -21,10 +21,10 @@ const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStar
 // alias: which llama-swap model(s) back the console (matched by alias, so file names can change)
 const CREW = [
   { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 280, y: 350, elevated: true },
-  { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKBOX)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 128, y: 172 },
+  { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKOPS)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 128, y: 172 },
   { id: 'imaging', title: 'IMAGING', name: 'Imaging', role: 'Pictures: Qwen-Image (best, edits) and Z-Image Turbo (fast)', alias: ['local-image', 'local-image-fast'], tab: 'image', speed: '~4 min best · ~1 min fast', color: '#b98cff', hair: '#6b3b1f', room: 'caladan', x: 296, y: 172 },
   { id: 'video', title: 'VIDEO', name: 'Motion', role: 'Video with sound: LTX-2.5', alias: ['local-video'], tab: 'video', speed: '2 s clip: ~2 min · HD ~3 min', color: '#ff9f43', hair: '#c9a26b', room: 'caladan', x: 464, y: 172 },
-  { id: 'blackbox', title: 'BLACKBOX', name: 'Blackbox', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 128, y: 282 },
+  { id: 'blackops', title: 'BLACKOPS', name: 'Blackops', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 128, y: 282 },
   { id: 'comms', title: 'COMMS', name: 'Comms', role: 'Speech: Chatterbox (23 languages) and Qwen3-TTS (voice cloning). No speech-to-text model is installed yet.', alias: ['local-tts', 'local-tts-clone'], tab: 'speech', speed: 'not timed yet', color: '#4fc3f7', hair: '#2a1a10', room: 'caladan', x: 464, y: 282 },
 ];
 // The partner bays: one console per Claude/Gemini station the gateway reports (its tasks, plus every
@@ -39,13 +39,13 @@ const BASE_STATIONS = {
   gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images']],
 };
 const KIND_LABEL = { task: 'Task', connector: 'Connector (MCP server)', plugin: 'Plugin', skill: 'Skill' };
-// ids from before the bays were split per task (saved agents, assignments, schedules, chats)
-const OLD_IDS = { spacex: 'cx-research', blueorigin: 'gm-research', 'spacex:sonnet': 'cx-research', 'spacex:opus': 'cx-oneshot' };
+// ids from before the bays were split per task (saved agents, assignments, schedules, chats); blackbox was renamed blackops
+const OLD_IDS = { spacex: 'cx-research', blueorigin: 'gm-research', 'spacex:sonnet': 'cx-research', 'spacex:opus': 'cx-oneshot', blackbox: 'blackops' };
 const CAPS = [
   ['chat', 'Everyday chat and planning'], ['coding', 'Coding and the terminal'], ['research', 'Research that needs the web'],
   ['reasoning', 'Very hard reasoning'], ['image', 'Making pictures'], ['edit', 'Editing pictures'], ['video', 'Video'], ['speech', 'Speech'], ['uncensored', 'Uncensored chat'],
 ];
-const DEFAULT_ASSIGN = { chat: 'flight', coding: 'flight', research: 'cx-research', reasoning: 'cx-oneshot', image: 'imaging', edit: 'imaging', video: 'video', speech: 'comms', uncensored: 'blackbox' };
+const DEFAULT_ASSIGN = { chat: 'flight', coding: 'flight', research: 'cx-research', reasoning: 'cx-oneshot', image: 'imaging', edit: 'imaging', video: 'video', speech: 'comms', uncensored: 'blackops' };
 const ESCALATE = [
   ['web', 'It needs current information from the web'], ['research', 'It is deep research or a long report'],
   ['hard', 'It is very hard reasoning, math or code review'], ['asked', 'The person asks for Claude'],
@@ -111,7 +111,7 @@ export class MissionControl {
     // joining for the first time: keep this device's own rooms and consoles too
     this.state.rooms = first ? union(v.rooms, this.state.rooms) : v.rooms || [];
     this.state.consoles = first ? union(v.consoles, this.state.consoles) : v.consoles || [];
-    if (v.assign) this.state.assign = { ...DEFAULT_ASSIGN, ...v.assign };
+    if (v.assign) { this.state.assign = { ...DEFAULT_ASSIGN, ...v.assign }; for (const k in this.state.assign) this.state.assign[k] = OLD_IDS[this.state.assign[k]] || this.state.assign[k]; }
     if (v.escalate) this.state.escalate = v.escalate;
     if (v.claudeDefault) this.state.claudeDefault = v.claudeDefault;
     this.srev = r.rev; put(`${KEY}:rev`, String(r.rev)); put(KEY, JSON.stringify(this.state));
@@ -252,7 +252,7 @@ export class MissionControl {
           <div class="mc-vram" title="Fast GPU memory: what the router has reserved for loaded models, out of its 60 GB budget. The red line is the 65 GB edge; past it models spill into slow shared memory.">
             <span class="mc-k">VRAM</span><div class="mc-bar"><i class="mc-res"></i><i class="mc-live"></i><b class="mc-cliff"></b></div><span class="mc-v">–</span></div>
           <span class="mc-pill mc-net">–</span><span class="mc-pill mc-who">–</span>
-          <label class="mc-pill mc-termpill" title="Lets FLIGHT and BLACKBOX run commands and edit files on the home PC. Everyday steps run straight away; risky ones wait for Allow."><input type="checkbox" data-term> Terminal</label>
+
           <span class="mc-alert hidden"></span>
           <span class="mc-sp"></span>
           <button class="mc-pill mc-ghost" data-mc="fit" title="Fit the whole facility">Fit</button>
@@ -332,8 +332,6 @@ export class MissionControl {
     net.title = ok ? 'Reaching the home PC privately over Tailscale; the gateway checked your Google sign-in.' : (this.telErr || this.ai.conn || '');
     const who = b.querySelector('.mc-who'); const me = this.ai.me;
     who.textContent = me?.name ? `◉ ${me.name.split(' ')[0]}` : '◉ signed in'; who.title = 'Signed in with Google; the gateway lets in the household\'s two accounts.';
-    const tp = b.querySelector('.mc-termpill'); const anyTerm = !!(tel?.terminal?.length || this.ai.me?.terminal?.length);
-    tp.classList.toggle('hidden', !anyTerm); tp.querySelector('input').checked = get('hearth:aiTerminal') !== '0';
     const al = b.querySelector('.mc-alert'); const sp = this.spill(tel);
     al.classList.toggle('hidden', !sp);
     if (sp) al.innerHTML = `⚠ ${esc(sp)} <button class="linkbtn" data-mc="unload-pick">Unload model</button> <button class="linkbtn" data-mc="flush">Flush VRAM</button>`;
@@ -623,7 +621,7 @@ export class MissionControl {
 
   // ------------------------------------------------------------ assignments
   showAssign() {
-    const owners = [['flight', 'FLIGHT · Qwen4'], ['blackbox', 'BLACKBOX · abliterated'], ['imaging', 'IMAGING'], ['video', 'VIDEO'], ['comms', 'COMMS'],
+    const owners = [['flight', 'FLIGHT · Qwen4'], ['blackops', 'BLACKOPS · abliterated'], ['imaging', 'IMAGING'], ['video', 'VIDEO'], ['comms', 'COMMS'],
       ...this.stationConsoles().map((c) => [c.id, `${c.title} · ${c.name}${c.chat ? '' : ' (offline)'}`, !c.chat]), ...this.state.consoles.map((c) => [c.id, `${c.title} · custom`])];
     const body = h(`<div class="mc-assign"><table class="mc-matrix"><thead><tr><th>Capability</th><th>Owner</th></tr></thead><tbody>
       ${CAPS.map(([k, l]) => `<tr><td>${esc(l)}</td><td><select data-cap="${k}">${owners.map(([v, n, off]) => `<option value="${esc(v)}"${this.state.assign[k] === v ? ' selected' : ''}${off && this.state.assign[k] !== v ? ' disabled' : ''}>${esc(n)}</option>`).join('')}</select></td></tr>`).join('')}
@@ -1044,7 +1042,7 @@ function decor(ctx) {
   spr(ctx, 'props', 'fern', 6, 414, 40); spr(ctx, 'props', 'fern', 594, 414, 40);
   spr(ctx, 'props', 'crate', 106, 404, 38); spr(ctx, 'props', 'table', 486, 398, 46);
 }
-const OP_ROW = { flight: 0, blackbox: 1, sysops: 2, imaging: 3, video: 4, comms: 5, spacex: 6, blueorigin: 7 };
+const OP_ROW = { flight: 0, blackops: 1, sysops: 2, imaging: 3, video: 4, comms: 5, spacex: 6, blueorigin: 7 };
 const OP_TONE = ['#d4a53a', '#a0222a', '#5a9a4a', '#8a5ac8', '#ff8f3a', '#2ab8c8', '#d8dce0', '#2a5ac8'];
 function rgb(hex) { const n = parseInt(String(hex || '#999999').replace('#', '').slice(0, 6).padEnd(6, '9'), 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 // custom consoles get the operator whose uniform is nearest their color

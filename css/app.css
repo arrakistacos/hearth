@@ -710,9 +710,7 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
   .ai-msg.user .ai-bubble { max-width: 92%; }
   .ai-mrow { grid-template-columns: 1fr auto; } .ai-mrow .btn { grid-column: 2; }
 }
-/* AI: terminal steps (commands the local models run on the home PC) */
-.ai-term { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text2); cursor: pointer; user-select: none; }
-/* SYSOPS autonomy: button beside Terminal, and the slider */
+/* SYSOPS autonomy: button beside the model picker, and the slider */
 .ai-auto { white-space: nowrap; }
 .ai-auto.warn { border-color: var(--warning); color: var(--warning); }
 .ai-autobox input[type=range] { width: 100%; margin: 14px 0 4px; accent-color: var(--accent); }
@@ -752,7 +750,6 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .mc-pill { display: inline-flex; align-items: center; gap: 5px; background: #0b0f17; border: 1px solid #232c40; color: #b8c6e0; border-radius: 99px; padding: 4px 10px; font: inherit; white-space: nowrap; }
 .mc-pill.ok { color: #43d17a; } .mc-pill.warn { color: #ffb648; } .mc-pill.bad { color: #ff6b6b; }
 .mc-ghost { cursor: pointer; } .mc-ghost:hover, .mc-ghost.on { border-color: #7cc4ff; color: #e6f2ff; }
-.mc-termpill { cursor: pointer; } .mc-termpill input { margin: 0; }
 .mc-alert { color: #ffd0d0; background: #3a0f12; border: 1px solid #ff4d4d; border-radius: 6px; padding: 4px 8px; animation: mcPulse 1.2s infinite; }
 .mc-alert .linkbtn { color: #ffb648; font-size: 12px; }
 @keyframes mcPulse { 50% { box-shadow: 0 0 0 3px rgba(255, 77, 77, .25); } }
@@ -941,7 +938,7 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
   .md-cb .linkbtn { font-size: 12.5px; padding: 2px 4px; }
   .art-acts .btn { padding: 7px 6px; }
 }
-.ai-conv.show-files .ai-mnote, .ai-conv.show-files .ai-term, .ai-conv.show-files [data-model] { display: none; }
+.ai-conv.show-files .ai-mnote, .ai-conv.show-files [data-model] { display: none; }
 @media (pointer: coarse) { .ai-acts .linkbtn { padding: 6px 4px; } }
 .art .chip.warn, .art-view .chip.warn, .art-wi .chip.warn { color: #222; background: var(--warning); border-color: var(--warning); }
 
