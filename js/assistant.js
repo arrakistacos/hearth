@@ -17,6 +17,22 @@ const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 
 const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
 const AUTO_ICON = ['🔒', '🛡️', '⚡', '🚀']; // SYSOPS autonomy levels 0-3
+// the "↓ Latest" button at the foot of a message box, shown while its reader has scrolled up
+const LATEST = '<div class="ai-latest-wrap"><button type="button" class="ai-latest" aria-label="Jump to the latest message">↓ Latest</button></div>';
+// Make element a look like b, changing only what differs, so the nodes the reader is looking at stay put.
+// A <details> keeps the open state its reader chose; otherwise it follows the markup (data-o marks "open").
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) { a.replaceWith(b); return; }
+  if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  if (a.isEqualNode(b)) return;
+  const det = a.nodeName === 'DETAILS';
+  if (det && !a._user && a.hasAttribute('data-o') !== b.hasAttribute('data-o')) a.open = b.hasAttribute('data-o');
+  for (const { name, value } of [...b.attributes]) if (!(det && name === 'open') && a.getAttribute(name) !== value) a.setAttribute(name, value);
+  for (const { name } of [...a.attributes]) if (!(det && name === 'open') && !b.hasAttribute(name)) a.removeAttribute(name);
+  const ak = [...a.childNodes]; const bk = [...b.childNodes];
+  bk.forEach((n, i) => (i < ak.length ? morph(ak[i], n) : a.append(n)));
+  for (let i = bk.length; i < ak.length; i++) ak[i].remove();
+}
 // a reply whose connection dropped: shown while the app reconnects to it
 const LOST = 'Connection to the home PC lost; reconnecting…';
 // wait before reconnecting, but try at once when the phone comes back (screen on, back online)
@@ -112,7 +128,24 @@ export class AssistantView {
     });
     // remember which command cards are open, so redraws while a reply streams don't fold them
     this.openTools = new Set();
-    el.addEventListener('toggle', (e) => { const id = e.target.dataset?.tool; if (id) e.target.open ? this.openTools.add(id) : this.openTools.delete(id); }, true);
+    // (a click on the summary, not the toggle event: redraws open and close these too, and that isn't the person)
+    el.addEventListener('click', (e) => {
+      const d = e.target.closest?.('summary')?.parentElement; if (d?.tagName !== 'DETAILS') return;
+      d._user = true; // a section the person opened or closed stays that way while the reply streams
+      const id = d.dataset.tool; if (id) d.open ? this.openTools.delete(id) : this.openTools.add(id); // d.open is still the old state here
+    }, true);
+    // Following the reply: a message box is "pinned" while its reader is at the bottom. Pinned, it follows the
+    // stream; scrolled up, nothing moves under the reader's finger and a "↓ Latest" button appears.
+    // (scroll doesn't bubble, so these are caught in the capture phase; Mission Control's box is inside el too)
+    el.addEventListener('scroll', (e) => {
+      const box = e.target; if (!box.classList?.contains('ai-msgs')) return;
+      this.setPin(box, box.scrollHeight - box.scrollTop - box.clientHeight < 80);
+    }, true);
+    el.addEventListener('wheel', (e) => { const box = e.target.closest?.('.ai-msgs'); if (box && e.deltaY < 0 && box.scrollHeight > box.clientHeight) this.setPin(box, false); }, { capture: true, passive: true });
+    el.addEventListener('touchstart', (e) => { const box = e.target.closest?.('.ai-msgs'); if (box) box._touch = true; }, { capture: true, passive: true });
+    const lift = (e) => { const box = e.target.closest?.('.ai-msgs'); if (box) box._touch = false; };
+    el.addEventListener('touchend', lift, { capture: true, passive: true }); el.addEventListener('touchcancel', lift, { capture: true, passive: true });
+    el.addEventListener('click', (e) => { const b = e.target.closest?.('.ai-latest'); if (!b) return; e.stopPropagation(); this.toBottom(b.closest('.ai-msgs')); }, true);
     setInterval(() => { if (this.visible && this.tab === 'models') this.loadModels().then(() => this.paintModels()); }, 5000);
   }
 
@@ -432,7 +465,7 @@ export class AssistantView {
   msgHTML(m, i) {
     if (m.role === 'user') return `<div class="ai-msg user" data-i="${i}">${(m.images || []).map((u) => `<img class="ai-thumb" src="${esc(u)}" alt="">`).join('')}<div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br>')}</div></div>`;
     const mod = this.model(m.model); const name = mod?.name || m.model || '';
-    const think = m.reasoning ? `<details class="ai-think"${m.content ? '' : ' open'}><summary>Thinking</summary><div>${esc(m.reasoning).replace(/\n/g, '<br>')}</div></details>` : '';
+    const think = m.reasoning ? `<details class="ai-think"${m.content ? '' : ' open data-o'}><summary>Thinking</summary><div>${esc(m.reasoning).replace(/\n/g, '<br>')}</div></details>` : '';
     const st = m.stats ? [m.stats.tokensPerSecond && `${m.stats.tokensPerSecond} tok/s`, m.stats.seconds && fmtSecs(m.stats.seconds)].filter(Boolean).join(' · ') : '';
     const live = this.busy && this.busy.reply === m;
     return `<div class="ai-msg bot" data-i="${i}"><div class="ai-who">${esc(name)}${st ? ` <span class="muted">· ${esc(st)}</span>` : ''}</div>${think}
@@ -458,31 +491,38 @@ export class AssistantView {
     const img = p.image || (art?.kind === 'image' ? this.art.full(art) : '');
     const pic = img ? (art ? `<button class="ai-tool-imgb" data-act="art-open" data-id="${art.id}" aria-label="Open the picture"><img class="ai-tool-img" src="${esc(img)}" alt=""></button>` : `<img class="ai-tool-img" src="${esc(img)}" alt="">`) : '';
     return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm"${p.trusted ? ` title="Ran without asking because SYSOPS autonomy is ${esc(p.trusted)}. It would have asked: ${esc((p.risks || []).join('; '))}"` : ''}>${esc(st + stx)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
-      ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
+      ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open data-o' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
   }
   async answerTool(id, allow) {
     const p = this.busy?.reply.parts?.find((x) => x.id === id); if (!p || p.answering) return;
     p.answering = true; this.paintLast();
     try { await this.api('/api/approve', { method: 'POST', body: { id, allow } }); } catch (e) { toast(e.message, 'err'); p.answering = false; this.paintLast(); }
   }
-  paintMsgs(keepScroll) {
+  // stick: go to the bottom even if the reader had scrolled up (a new message of theirs)
+  paintMsgs(keepScroll, stick) {
     const box = this.el.querySelector('.ai-msgs'); if (!box) return;
     if (keepScroll && (this.busy || !box.querySelector('.ai-tool'))) return; // only redrawn for pictures kept as artifacts
     const c = this.chat(); const top = box.scrollTop;
-    box.innerHTML = c ? c.messages.map((m, i) => this.msgHTML(m, i)).join('') : `<div class="ai-hello"><div class="big">✦</div><p>Ask Claude or the private models on the home PC. Pick one above; you can switch any time.</p></div>`;
-    box.scrollTop = keepScroll ? top : box.scrollHeight;
+    const stay = keepScroll || (!stick && box.dataset.chat === (c?.id || '') && box.classList.contains('unpinned')); // same chat, reader scrolled up
+    box.innerHTML = c ? c.messages.map((m, i) => this.msgHTML(m, i)).join('') + LATEST : `<div class="ai-hello"><div class="big">✦</div><p>Ask Claude or the private models on the home PC. Pick one above; you can switch any time.</p></div>`;
+    box.dataset.chat = c?.id || '';
+    if (stay) box.scrollTop = top; else this.toBottom(box);
   }
+  setPin(box, on) { if (!box) return; box.classList.toggle('unpinned', !on); if (on) box.classList.remove('fresh'); }
+  toBottom(box) { if (!box) return; box.scrollTop = box.scrollHeight; this.setPin(box, true); }
   // Redraw the streaming reply at most ~15 times a second. A timer, not requestAnimationFrame:
   // rAF stops in background tabs and hidden panes, which left the reply stuck on "Working".
+  // The message is updated in place (only what changed), so text being read or a section being tapped survives.
   paintLast() {
     if (this._paint) return;
     this._paint = setTimeout(() => {
       this._paint = null;
       const c = this.chat(); const box = this.el.querySelector('.ai-msgs'); if (!c || !box || this.busy?.chatId !== c.id) return;
       const i = c.messages.length - 1; const el = box.querySelector(`.ai-msg[data-i="${i}"]`); if (!el) return this.paintMsgs();
-      const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-      el.outerHTML = this.msgHTML(c.messages[i], i);
-      if (near) box.scrollTop = box.scrollHeight;
+      const tmp = document.createElement('div'); tmp.innerHTML = this.msgHTML(c.messages[i], i);
+      morph(el, tmp.firstElementChild);
+      if (box.classList.contains('unpinned')) box.classList.add('fresh');
+      else if (!box._touch) box.scrollTop = box.scrollHeight;
     }, 66);
   }
   paintAttach() {
@@ -525,7 +565,7 @@ export class AssistantView {
     const reply = { role: 'assistant', content: '', reasoning: '', model: chat.model, at: Date.now(), status: '', ...(terminal || this.model(chat.model)?.station || /^(claude|gemini):/.test(chat.model) ? { parts: [] } : {}) };
     chat.messages.push(reply); chat.updated = Date.now();
     const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id };
-    this.save(); this.paintList(); this.paintMsgs(); this.paintBusy();
+    this.save(); this.paintList(); this.paintMsgs(false, true); this.paintBusy();
     const wire = chat.messages.slice(0, -1).filter((m) => m.role === 'user' || (m.content && !m.error)).map((m) => ({
       role: m.role,
       content: m.images?.length ? [...m.images.map((u) => ({ type: 'image_url', image_url: { url: u } })), { type: 'text', text: m.content }] : m.parts?.length ? this.withSteps(m) : m.content,

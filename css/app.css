@@ -947,3 +947,12 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 
 /* "A new version of Hearth is ready" */
 .update-bar { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 14px; max-width: calc(100vw - 24px); }
+
+/* "↓ Latest": a pill at the foot of a chat while its reader has scrolled up (sticky inside the scrolling box,
+   so it works in the Chat tab and in Mission Control without knowing their layout) */
+.ai-latest-wrap { position: sticky; bottom: 0; height: 0; margin-top: -16px; flex: none; display: flex; justify-content: center; pointer-events: none; z-index: 2; }
+.ai-latest { position: absolute; bottom: 10px; display: none; align-items: center; gap: 6px; pointer-events: auto; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line2); background: var(--panel); color: var(--text, inherit); font: inherit; font-size: 13px; font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,.3); cursor: pointer; }
+.ai-latest:hover { border-color: var(--accent); }
+.ai-msgs.unpinned .ai-latest { display: inline-flex; }
+.ai-msgs.fresh .ai-latest { border-color: var(--accent); color: var(--accent); }
+.ai-msgs.fresh .ai-latest::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
