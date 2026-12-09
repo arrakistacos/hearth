@@ -801,8 +801,9 @@ export class AssistantView {
     const p = m.progress; if (!p || Date.now() - p.at > 20_000) return '';
     const what = { reading: 'reading the conversation', thinking: 'thinking', writing: 'writing' }[p.phase] || p.phase;
     const bits = [what, p.tokens ? `${p.tokens.toLocaleString()} tokens` : '', p.tps != null ? `${p.tps} tok/s` : '', p.secs != null ? fmtSecs(p.secs) : ''].filter(Boolean).join(' · ');
-    const flag = p.health === 'quiet' ? `no new token for ${fmtSecs(p.idle)}` : p.health === 'long' ? 'long think: cut off and told to act at 6,000 tokens' : p.health === 'stalled' ? 'stuck: recovering' : '';
-    const cls = p.health === 'quiet' || p.health === 'stalled' ? 'bad' : p.health === 'long' ? 'warn' : 'ok';
+    const flag = p.health === 'quiet' ? `no new token for ${fmtSecs(p.idle)}` : p.health === 'long' ? 'long think: cut off and told to act at 6,000 tokens'
+      : p.health === 'circling' ? 'reading in circles: told to write notes and act' : p.health === 'stalled' ? 'stuck: recovering' : '';
+    const cls = p.health === 'quiet' || p.health === 'stalled' ? 'bad' : p.health === 'long' || p.health === 'circling' ? 'warn' : 'ok';
     return `<div class="ai-pulse ${cls}"><i></i><span>${esc(bits)}${flag ? ` <b>· ${esc(flag)}</b>` : ''}</span><button class="linkbtn" data-act="nudge" title="Seems stuck? The home PC cuts its current step and asks it to say where it is and carry on">Nudge</button></div>`;
   }
   stopRun() {
