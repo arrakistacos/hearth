@@ -16,6 +16,17 @@ const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch {
 const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
 const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
+// a reply whose connection dropped: shown while the app reconnects to it
+const LOST = 'Connection to the home PC lost; reconnecting…';
+// wait before reconnecting, but try at once when the phone comes back (screen on, back online)
+function waitToRetry(ms, signal) {
+  return new Promise((done) => {
+    const finish = () => { clearTimeout(t); document.removeEventListener('visibilitychange', vis); window.removeEventListener('online', finish); signal?.removeEventListener('abort', finish); done(); };
+    const vis = () => { if (document.visibilityState === 'visible') finish(); };
+    const t = setTimeout(finish, ms);
+    document.addEventListener('visibilitychange', vis); window.addEventListener('online', finish); signal?.addEventListener('abort', finish);
+  });
+}
 function pickFile(accept) { return new Promise((res) => { const i = h(`<input type="file" accept="${accept}" style="position:fixed;left:-999px">`); document.body.append(i); i.onchange = () => { res(i.files[0] || null); i.remove(); }; i.click(); }); }
 
 // ------------------------------------------------------------------ markdown (escaped first, so model output can't inject HTML)
@@ -135,7 +146,7 @@ export class AssistantView {
     }
     if (raw && r.ok) return r;
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `AI server answered ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(j.error || `AI server answered ${r.status}`), { status: r.status });
     return j;
   }
   async loadModels() {
@@ -163,7 +174,7 @@ export class AssistantView {
     if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
     this.loadModels().then(() => {
       if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
-      if (this.conn === 'ok') this.art.warnExpiring();
+      if (this.conn === 'ok') { this.art.warnExpiring(); this.resumeLive(); }
     });
   }
   hide() { this.visible = false; this.mission.stop(); }
@@ -233,7 +244,7 @@ export class AssistantView {
       open: () => { this.chatId = id; this.renderChat(); },
       'del-chat': async () => { e.stopPropagation(); if (await confirmBox('Delete this chat from this device?', 'Delete', true)) { this.chats = this.chats.filter((c) => c.id !== id); if (this.chatId === id) this.chatId = null; this.save(); this.renderChat(); } },
       send: () => this.send(),
-      stop: () => this.busy?.ctl.abort(),
+      stop: () => this.stopRun(),
       attach: () => this.addAttachment(),
       'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
       copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) copyText(m.content).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
@@ -515,9 +526,15 @@ export class AssistantView {
       role: m.role,
       content: m.images?.length ? [...m.images.map((u) => ({ type: 'image_url', image_url: { url: u } })), { type: 'text', text: m.content }] : m.parts?.length ? this.withSteps(m) : m.content,
     }));
-    try {
-      const r = await this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...Object.fromEntries(Object.entries(extra?.body || {}).filter(([k]) => k !== 'terminal')),
-        chat: { id: chat.id, title: chat.title, projectId: chat.projectId || '' } }, signal: ctl.signal, raw: true });
+    const start = () => this.api('/api/chat', { method: 'POST', body: { model: chat.model, messages: extra?.system ? [{ role: 'system', content: extra.system }, ...wire] : wire, terminal, ...Object.fromEntries(Object.entries(extra?.body || {}).filter(([k]) => k !== 'terminal')),
+      chat: { id: chat.id, title: chat.title, projectId: chat.projectId || '' } }, signal: ctl.signal, raw: true });
+    await this.follow(chat, reply, ctl, start);
+  }
+  // The reply runs on the home PC whether or not this phone is listening. Read its events; if the connection
+  // drops (screen locked, app switched, signal lost), reconnect and pick up after the last event we saw.
+  async follow(chat, reply, ctl, start) {
+    let seq = 0, ended = false, fails = 0;
+    const read = async (r) => {
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
       for (;;) {
@@ -525,13 +542,54 @@ export class AssistantView {
         buf += value; let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
           const evt = buf.slice(0, i); buf = buf.slice(i + 2);
-          for (const line of evt.split('\n')) if (line.startsWith('data: ')) { try { this.onEvent(reply, JSON.parse(line.slice(6))); } catch { } }
+          for (const line of evt.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+            if (ev.seq) { if (ev.seq <= seq) continue; seq = ev.seq; }
+            fails = 0;
+            if (ev.type === 'run') { reply.runId = ev.id; reply.live = true; this.save(); }
+            else if (ev.type === 'run-end') ended = true;
+            else { if (reply.status === LOST) reply.status = ''; try { this.onEvent(reply, ev); } catch { } }
+          }
         }
       }
-    } catch (e) { if (e.name === 'AbortError') reply.stopped = true; else reply.error = e.message; }
+    };
+    for (let first = !!start; ;) {
+      try {
+        await read(first ? await start() : await this.api(`/api/chat/runs/${reply.runId}?after=${seq}`, { signal: ctl.signal, raw: true }));
+        if (ended || !reply.runId) break; // finished (or an old gateway without runs)
+      } catch (e) {
+        if (e.name === 'AbortError') { reply.stopped = true; break; }
+        if (!reply.runId || e.status === 404 || e.status === 401 || e.status === 403) { reply.error = reply.runId && e.status === 404 ? "This reply was cut short: the home PC's AI service restarted. Press Retry to ask again." : e.message; break; }
+      }
+      // fails goes back to 0 whenever an event arrives, so this is 30 tries in a row with nothing
+      if (++fails > 30) { reply.error = 'Lost the connection to the home PC. The answer may still finish there: open this chat again in a few minutes.'; break; }
+      first = false;
+      reply.status = LOST; this.paintLast();
+      await waitToRetry(Math.min(1000 * 2 ** Math.min(fails, 4), 15_000), ctl.signal);
+    }
+    if (ended || reply.error || reply.stopped) delete reply.live;
     for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
-    reply.status = ''; this.busy = null; chat.updated = Date.now();
+    if (reply.status === LOST || ended || reply.error || reply.stopped) reply.status = '';
+    this.busy = null; chat.updated = Date.now();
     this.save(); if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
+  }
+  stopRun() {
+    const b = this.busy; if (!b) return;
+    const id = b.reply.runId;
+    b.ctl.abort();
+    if (id) this.api(`/api/chat/runs/${id}/stop`, { method: 'POST', body: {} }).catch(() => { });
+  }
+  // a reply that was still running when this page was closed or reloaded: fetch it again from the start
+  resumeLive() {
+    if (this.busy) return;
+    const chat = this.chats.find((c) => c.messages.at(-1)?.live && c.messages.at(-1)?.runId);
+    if (!chat) return;
+    const reply = chat.messages.at(-1);
+    Object.assign(reply, { content: '', reasoning: '', status: LOST, ...(reply.parts ? { parts: [] } : {}) }); delete reply.error;
+    const ctl = new AbortController(); this.busy = { ctl, reply, chatId: chat.id };
+    if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
+    this.follow(chat, reply, ctl, null);
   }
   // earlier replies go back to the model with a short record of the commands they ran
   withSteps(m) {
