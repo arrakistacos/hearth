@@ -70,7 +70,7 @@ export class MissionControl {
   constructor(ai) {
     this.ai = ai;
     this.state = this.load();
-    this.tel = null; this.telErr = '';
+    this.tel = null; this.telErr = ''; this.dialogues = [];
     this.cam = { x: 0, y: 0, z: 1, fitted: false };
     this.board = { lines: [], title: '', image: null, progress: null };
     this.history = [];
@@ -260,6 +260,7 @@ export class MissionControl {
           <button class="mc-pill mc-ghost mc-sidetoggle" data-mc="side" title="Show or hide the command panel">${this.state.sidebar ? '⇥' : '⇤'}</button>
         </div>
         <div class="mc-world"><canvas></canvas>
+          <div class="mc-dlg hidden"></div>
           <div class="mc-approve hidden"></div>
           <div class="mc-demo hidden">
             <b>DEMO</b>
@@ -307,7 +308,8 @@ export class MissionControl {
   async poll() {
     if (!this.visible) return;
     try { this.tel = await this.ai.api('/api/telemetry'); this.telErr = ''; } catch (e) { this.telErr = e.message; }
-    this.paintHud(); this.paintSide(); this.inspectRefresh();
+    try { const d = await this.ai.api('/api/dialogues'); this.dialogues = d.dialogues || []; } catch (e) { this.dialogues = []; }
+    this.paintHud(); this.paintSide(); this.paintDialogues(); this.inspectRefresh();
   }
 
   // ------------------------------------------------------------ HUD
@@ -395,6 +397,38 @@ export class MissionControl {
       return `<button class="mc-ri" data-mc="inspect" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rt">${esc(ticker)}</span></button>`;
     }).join('');
     this.paintBusy();
+  }
+
+  // ------------------------------------------------------------ dialogue bubbles
+  paintDialogues() {
+    const el = this.body?.querySelector('.mc-dlg'); if (!el) return;
+    const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
+    if (!ds.length) { el.classList.add('hidden'); this._activeDlg = []; return; }
+    el.classList.remove('hidden');
+    this._activeDlg = ds.map((d) => this._dlgAnchors(d));
+    el.innerHTML = ds.map((d, i) => {
+      const last = d.log?.[d.log.length - 1]; if (!last) return '';
+      const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
+      const fromName = from?.title || d.fromTitle || String(d.from || '').toUpperCase().slice(0, 12);
+      const toName = to?.title || d.toTitle || String(d.to || '').toUpperCase().slice(0, 12);
+      const isQuestion = /(\?|ask|question|need|can you|could you|please|help|review)/i.test(last.text || '');
+      const emoji = isQuestion ? '❓' : '💬';
+      const text = String(last.text || '').slice(0, 120);
+      return `<div class="mc-dlg-bubble" data-dlg="${esc(d.id)}" data-idx="${i}">
+        <div class="mc-dlg-head"><span class="mc-dlg-from">${esc(fromName)}</span><span class="mc-dlg-arrow">→</span><span class="mc-dlg-to">${esc(toName)}</span><span class="mc-dlg-emoji">${emoji}</span></div>
+        <div class="mc-dlg-text">${esc(text)}</div>
+        <div class="mc-dlg-meta">${d.turns || 0} turn${(d.turns || 0) === 1 ? '' : 's'}</div>
+      </div>`;
+    }).join('');
+  }
+  _resolveAgent(id) {
+    const mapped = OLD_IDS[id] || id;
+    return this.con(mapped) || this.consoles().find((c) => c.id === mapped || c.modelId === id);
+  }
+  _dlgAnchors(d) {
+    const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
+    const dp = (c) => c ? this.deskPos(c) : null;
+    return { from: dp(from), to: dp(to), color: from?.color || '#e8edf2' };
   }
 
   // ------------------------------------------------------------ approval banner
@@ -846,12 +880,36 @@ export class MissionControl {
       const sched = (tel?.schedules || []).some((s) => s.console === c.id && s.active && (s.running || (s.nextRun && s.nextRun - Date.now() < 10 * 60_000)));
       (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1);
     }
+    // dialogue connection lines between talking agents
+    this.drawDialogueLines(ctx, tel, now);
     // room titles last, so they sit above everything
     for (const id of ['caladan', 'spacex', 'blueorigin', ...this.state.rooms.map((r) => r.id)]) { const r = this.roomRect(id); if (art) label(ctx, r.x + 12, r.y + 6, r.name, r.trim, 7); else label(ctx, r.x + 10, r.y + 5, r.name, '#9fb3d9', 7, true); }
     for (const [p, P] of Object.entries(PARTNER)) {
       const ps = this.partnerState(p, tel); if (!tel || ps === 'ready') continue;
       const r = this.roomRect(P.room);
       label(ctx, r.x + 12, r.y + 22, ps === 'signed-out' ? `SIGN IN NEEDED · run ${p === 'gemini' ? 'agy' : 'claude'} on the home PC` : `${P.label.toUpperCase()} OFFLINE`, '#ffb648', 6);
+    }
+  }
+  drawDialogueLines(ctx, tel, now) {
+    const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
+    for (const d of ds) {
+      const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
+      if (!from || !to) continue;
+      const pf = this.deskPos(from), pt = this.deskPos(to);
+      if (!pf || !pt) continue;
+      // draw a dashed line from desk to desk with a traveling packet
+      const mx = (pf.x + pt.x) / 2, my = Math.min(pf.y, pt.y) - 30;
+      ctx.lineWidth = 1.5; ctx.strokeStyle = `${from.color || '#e8edf2'}66`;
+      ctx.setLineDash([4, 4]); ctx.lineDashOffset = -now / 60;
+      ctx.beginPath(); ctx.moveTo(pf.x + 40, pf.y - 10); ctx.quadraticCurveTo(mx, my, pt.x + 40, pt.y - 10); ctx.stroke();
+      ctx.setLineDash([]);
+      // traveling packet
+      const t = (now % 2000) / 2000;
+      const t2 = 1 - t;
+      const bx = t2 * t2 * (pf.x + 40) + 2 * t2 * t * mx + t * t * (pt.x + 40);
+      const by = t2 * t2 * (pf.y - 10) + 2 * t2 * t * my + t * t * (pt.y - 10);
+      px(ctx, bx - 2, by - 2, 4, 4, from.color || '#e8edf2');
+      px(ctx, bx - 1, by - 1, 2, 2, '#fff');
     }
   }
 }

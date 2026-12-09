@@ -771,6 +771,14 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .mc-demo button { background: #141b29; color: #cfe0ff; border: 1px solid #2b3550; border-radius: 4px; padding: 3px 7px; font: inherit; cursor: pointer; }
 .mc-demo button:hover { border-color: #7cc4ff; }
 .mc-drawer { position: absolute; top: 10px; right: 10px; bottom: 10px; width: min(330px, calc(100% - 20px)); overflow-y: auto; background: rgba(10, 13, 22, .97); border: 1px solid #2b3550; border-radius: 8px; padding: 10px 12px; color: #dfe7f7; z-index: 2; font-size: 13px; }
+/* dialogue bubbles */
+.mc-dlg { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; gap: 8px; overflow-x: auto; z-index: 2; pointer-events: none; padding: 4px 0; }
+.mc-dlg-bubble { pointer-events: auto; flex: 0 0 auto; max-width: 220px; background: rgba(10, 14, 24, .92); border: 1px solid #2b3550; border-radius: 8px; padding: 6px 9px; font: 11px/1.35 ui-monospace, Consolas, monospace; color: #dfe7f7; cursor: pointer; transition: border-color .2s; }
+.mc-dlg-bubble:hover { border-color: #7cc4ff; }
+.mc-dlg-head { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; font-weight: 700; font-size: 10px; letter-spacing: .04em; }
+.mc-dlg-from { color: #7cc4ff; } .mc-dlg-to { color: #e8edf2; } .mc-dlg-arrow { color: #5a6a8a; } .mc-dlg-emoji { margin-left: auto; font-size: 12px; }
+.mc-dlg-text { color: #b0bdd4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-dlg-meta { color: #5a6a8a; font-size: 9px; margin-top: 2px; }
 .mc-dh { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; } .mc-dh b { font: 700 15px ui-monospace, Consolas, monospace; letter-spacing: .05em; } .mc-dh .icon-btn { margin-left: auto; }
 .mc-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 8px 0; font-size: 12.5px; } .mc-kv span { color: #8d9bb8; } .mc-kv b { font-weight: 600; } .mc-wrap { word-break: break-word; }
 .mc-models { display: grid; gap: 4px; margin: 8px 0; }
