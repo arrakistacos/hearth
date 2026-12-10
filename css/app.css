@@ -783,10 +783,12 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .mc-demo button:hover { border-color: #7cc4ff; }
 .mc-drawer { position: absolute; top: 10px; right: 10px; bottom: 10px; width: min(330px, calc(100% - 20px)); overflow-y: auto; background: rgba(10, 13, 22, .97); border: 1px solid #2b3550; border-radius: 8px; padding: 10px 12px; color: #dfe7f7; z-index: 2; font-size: 13px; }
 /* dialogue bubbles */
-.mc-dlg { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; gap: 8px; overflow-x: auto; z-index: 2; pointer-events: none; padding: 4px 0; }
+.mc-dlg { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; gap: 8px; overflow-x: auto; z-index: 2; pointer-events: none; padding: 4px 0; touch-action: pan-x; }
 .mc-dlg-bubble { pointer-events: auto; flex: 0 0 auto; max-width: 220px; background: rgba(10, 14, 24, .92); border: 1px solid #2b3550; border-radius: 8px; padding: 6px 9px; font: 11px/1.35 ui-monospace, Consolas, monospace; color: #dfe7f7; cursor: pointer; transition: border-color .2s; }
 .mc-dlg-bubble:hover { border-color: #7cc4ff; }
-.mc-dlg-head { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; font-weight: 700; font-size: 10px; letter-spacing: .04em; }
+.mc-dlg-head { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; font-weight: 700; font-size: 10px; letter-spacing: .04em; cursor: grab; touch-action: none; }
+.mc-dlg-bubble.dragging, .mc-talk.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.mc-dlg.dragging .mc-dlg-bubble { cursor: grabbing; }
 .mc-dlg-from { color: #7cc4ff; } .mc-dlg-to { color: #e8edf2; } .mc-dlg-arrow { color: #5a6a8a; } .mc-dlg-emoji { margin-left: auto; font-size: 12px; }
 .mc-dlg-text { color: #b0bdd4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mc-dlg-meta { color: #5a6a8a; font-size: 9px; margin-top: 2px; }
@@ -989,7 +991,8 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 
 /* ---------- Mission Control: the conversation popup (agents talking) ---------- */
 .mc-talk { position: absolute; left: 8px; bottom: 8px; width: min(440px, calc(100% - 16px)); max-height: calc(100% - 16px); height: 420px; display: flex; flex-direction: column; z-index: 4; background: rgba(10, 14, 24, .97); border: 2px solid #3a4660; border-radius: 4px; box-shadow: 0 0 0 2px #05070c, 0 8px 30px rgba(0,0,0,.6); color: #dfe7f7; font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
-.mc-talk-h { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 2px solid #232c40; }
+.mc-talk-h { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 2px solid #232c40; cursor: grab; touch-action: none; }
+.mc-talk-h .icon-btn { cursor: pointer; touch-action: auto; }
 .mc-talk-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .04em; }
 .mc-talk-st { color: #8d9bb8; font-size: 11px; white-space: nowrap; } .mc-talk-st.live { color: #43d17a; }
 .mc-talk-h .icon-btn { color: #cfe0ff; min-width: 32px; min-height: 32px; }

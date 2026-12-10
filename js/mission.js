@@ -105,7 +105,8 @@ export class MissionControl {
     let s = {}; try { s = JSON.parse(get(KEY) || '{}'); } catch { /* fresh */ }
     const assign = { ...DEFAULT_ASSIGN, ...(s.assign || {}) }; for (const k in assign) assign[k] = OLD_IDS[assign[k]] || assign[k];
     return { rooms: s.rooms || [], consoles: s.consoles || [], assign, escalate: s.escalate || ['web', 'research', 'asked'],
-      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, rosterOpen: s.rosterOpen !== false, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
+      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, rosterOpen: s.rosterOpen !== false,
+      dlgPos: s.dlgPos || null, talkPos: s.talkPos || null, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
   }
   save() { put(KEY, JSON.stringify(this.state)); if (this.sharedSig() !== this.sentSig) this.pushShared(); }
 
@@ -423,6 +424,9 @@ export class MissionControl {
     const foot = root.querySelector('.mc-talk-f');
     followScroll(root.querySelector('.mc-talk-b'), (pinned) => foot.classList.toggle('hidden', pinned));
     root.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.mc-dlg-bubble')) { e.preventDefault(); e.target.click(); } });
+    // the dialogue bubbles and the open conversation can be dragged out of the way; the spot is remembered on this device
+    this._makeDraggable(root.querySelector('.mc-dlg'), (e) => e.pointerType !== 'touch' || !!e.target.closest('.mc-dlg-head'), 'dlgPos');
+    this._makeDraggable(root.querySelector('.mc-talk'), (e) => !!e.target.closest('.mc-talk-h') && !e.target.closest('button'), 'talkPos');
     this.canvas = root.querySelector('canvas');
     this.setupCanvas();
     if (this.talk) this.openTalk(this.talk.id);
@@ -574,6 +578,59 @@ export class MissionControl {
     }).join('');
     // only redrawn when it changed, so a tap isn't lost to a repaint
     if (html !== this._dlgHTML || !el.firstChild) { el.innerHTML = html; this._dlgHTML = html; }
+    this._applyPos(el, 'dlgPos'); // after the bubbles exist, so the saved spot sizes against the real strip
+  }
+
+  // Dragging for the dialogue strip and the conversation popup: a press that moves more than a few pixels
+  // drags the panel; a plain press stays a click/tap. The spot is kept as a fraction of the free space,
+  // so it survives resizes, and re-clamped into view on the next render.
+  _makeDraggable(el, isHandle, key) {
+    if (!el) return;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!isHandle(e)) return;
+      const world = el.parentElement; if (!world) return;
+      if (e.pointerType === 'mouse') e.preventDefault();
+      const r0 = el.getBoundingClientRect(), w0 = world.getBoundingClientRect();
+      const sx = e.clientX, sy = e.clientY, ox = r0.left - w0.left, oy = r0.top - w0.top;
+      const pid = e.pointerId; let moved = false;
+      const move = (ev) => {
+        if (ev.pointerId !== pid) return;
+        const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        if (!moved) {
+          if (Math.hypot(dx, dy) < 6) return;
+          moved = true; try { el.setPointerCapture(pid); } catch { /* old browser */ } el.classList.add('dragging');
+          // a strip wider than the room has no free space to move in: cap it at 70% of the world;
+          // then lock the size in px, since the drag releases the edge anchors that sized it
+          if (el.classList.contains('mc-dlg')) el.style.maxWidth = `${Math.round(world.clientWidth * 0.7)}px`;
+          if (!el.style.width && el.offsetWidth > 0 && el.offsetHeight > 0) { el.style.width = `${el.offsetWidth}px`; el.style.height = `${el.offsetHeight}px`; }
+        }
+        el.style.left = `${Math.round(clamp(ox + dx, 0, Math.max(0, world.clientWidth - el.offsetWidth)))}px`;
+        el.style.top = `${Math.round(clamp(oy + dy, 0, Math.max(0, world.clientHeight - el.offsetHeight)))}px`;
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+      };
+      const up = (ev) => {
+        if (ev.pointerId !== pid) return;
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+        el.classList.remove('dragging');
+        if (!moved) return;
+        this._dlgDragEnd = Date.now(); // the click that follows the drag must not count as "open the conversation"
+        const fx = (parseFloat(el.style.left) || 0) / Math.max(1, world.clientWidth - el.offsetWidth);
+        const fy = (parseFloat(el.style.top) || 0) / Math.max(1, world.clientHeight - el.offsetHeight);
+        this.state[key] = { fx: clamp(fx, 0, 1), fy: clamp(fy, 0, 1) }; this.save();
+      };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    });
+  }
+  _applyPos(el, key) {
+    const p = this.state[key]; if (!el?.parentElement || !p || el.classList.contains('hidden')) return;
+    const fx = Number(p.fx), fy = Number(p.fy); if (!Number.isFinite(fx) || !Number.isFinite(fy)) return;
+    const world = el.parentElement;
+    if (el.classList.contains('mc-dlg') && el.offsetWidth > world.clientWidth * 0.7) el.style.maxWidth = `${Math.round(world.clientWidth * 0.7)}px`;
+    if (!el.style.width) { el.style.width = `${el.offsetWidth}px`; el.style.height = `${el.offsetHeight}px`; } // the saved spot releases the edge anchors that sized it
+    el.style.left = `${Math.round(clamp(fx, 0, 1) * Math.max(0, world.clientWidth - el.offsetWidth))}px`;
+    el.style.top = `${Math.round(clamp(fy, 0, 1) * Math.max(0, world.clientHeight - el.offsetHeight))}px`;
+    el.style.right = 'auto'; el.style.bottom = 'auto';
   }
 
   // ------------------------------------------------------------ the conversation popup
@@ -581,6 +638,7 @@ export class MissionControl {
     const el = this.body?.querySelector('.mc-talk'); if (!el) return;
     if (this.talk?.id !== id) this.talk = { id, remote: null };
     el.classList.remove('hidden');
+    this._applyPos(el, 'talkPos');
     const box = el.querySelector('.mc-talk-b'); box.innerHTML = '';
     this.paintTalk(); box._toBottom();
     this.fetchTalk();
@@ -669,7 +727,7 @@ export class MissionControl {
       'sched-for': () => { this.closeDrawer(); this.showScheduler({ console: id }); },
       'edit-con': () => { this.closeDrawer(); this.showBuilder(id); },
       board: () => this.showBoard(),
-      dlg: () => this.openTalk(id),
+      dlg: () => { if (Date.now() - (this._dlgDragEnd || 0) < 300) return; this.openTalk(id); },
       'talk-x': () => this.closeTalk(),
       'talk-latest': () => this.body.querySelector('.mc-talk-b')._toBottom(),
     };
@@ -1008,6 +1066,9 @@ export class MissionControl {
     cv.width = Math.max(1, Math.round(r.width * dpr)); cv.height = Math.max(1, Math.round(r.height * dpr)); cv.style.width = `${r.width}px`; cv.style.height = `${r.height}px`;
     if (!this.cam.fitted || this._lastW !== Math.round(r.width)) this.fit(); this._lastW = Math.round(r.width);
     this.fitRoster();
+    // keep a dragged dialogue strip / conversation popup inside the (possibly smaller) world
+    this._applyPos(this.body?.querySelector('.mc-dlg'), 'dlgPos');
+    this._applyPos(this.body?.querySelector('.mc-talk'), 'talkPos');
   }
   // what is under a world point
   hit(p) {
