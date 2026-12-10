@@ -6,6 +6,7 @@ import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox, showMenu } from './ui.js';
 import { MissionControl } from './mission.js';
 import { mountUsageMeters } from './usage-meter.js';
+import { mountOwnershipSlider } from './ownership-slider.js';
 import { ArtifactStore, extFor, slug, copyText } from './artifacts.js';
 import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
 // full screen is optional: loaded on its own, so if its file can't be fetched (a flaky connection, a blocker
@@ -147,6 +148,7 @@ export class AssistantView {
     this.listeners = []; // (reply, event, chat) for every streamed chat event; Mission Control listens
     this.mission = new MissionControl(this);
     mountUsageMeters(this); // Claude / Gemini budget tanks in Mission Control's top bar
+    mountOwnershipSlider(this); // the local ownership slider pill, next to the tanks
     this.gallery = []; this.jobs = new Map();
     this.imgSrc = null; this.vidSrc = null; this.voiceClip = null;
     this.chatPane = 'conv';
