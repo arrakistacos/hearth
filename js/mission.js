@@ -41,7 +41,7 @@ const PARTNER = {
 // the specialists shown before the first telemetry arrives
 const BASE_STATIONS = {
   claude: [['coding', 'CODING', 'Coding'], ['research', 'RESEARCH', 'Deep research'], ['prototype', 'PROTOTYPE', 'Prototyping'], ['oneshot', 'ONE-SHOT', 'Complex one-shot']],
-  gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images']],
+  gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images'], ['neon', 'NEON', 'Coding']],
 };
 const KIND_LABEL = { task: 'Task', connector: 'Connector (MCP server)', plugin: 'Plugin', skill: 'Skill' };
 // ids from before the bays were split per task (saved agents, assignments, schedules, chats); blackbox was renamed blackops
@@ -628,7 +628,7 @@ export class MissionControl {
       <div class="mc-kv"><span>Status</span><b>${esc(st.label)}</b>${st.detail ? `<span>Now</span><b class="mc-wrap">${esc(st.detail)}</b>` : ''}
         ${c.speed ? `<span>Speed</span><b>${esc(c.speed)}</b>` : ''}
         ${ms.length ? `<span>VRAM</span><b>${ms.map((m) => `${GB(m.gpuMB)} GB`).join(' + ')}</b>` : ''}
-        ${c.station ? `<span>Kind</span><b>${esc(KIND_LABEL[c.station.kind] || 'Task')}</b>${c.station.model ? `<span>Model</span><b>Claude ${esc(c.station.model[0].toUpperCase() + c.station.model.slice(1))}</b>` : ''}<span>Tools</span><b>${esc(c.station.work ? (this.view()?.claudeWork ? 'files and commands in the workspace; risky steps wait for Allow' : 'none for this account (no terminal access)') : c.station.images ? 'draws pictures into its own folder' : c.provider === 'claude' ? 'web search and web pages' : 'Google Search')}</b>` : ''}
+        ${c.station ? `<span>Kind</span><b>${esc(KIND_LABEL[c.station.kind] || 'Task')}</b>${c.station.model ? `<span>Model</span><b>${c.provider === 'gemini' ? 'Gemini' : 'Claude'} ${esc(c.station.model[0].toUpperCase() + c.station.model.slice(1))}</b>` : ''}<span>Tools</span><b>${esc(c.station.work ? (this.view()?.claudeWork ? 'files and commands in the workspace; risky steps wait for Allow' : 'none for this account (no terminal access)') : c.station.images ? 'draws pictures into its own folder' : c.station.id === 'neon' ? 'none: FLIGHT/SYSOPS proxy and apply its changes' : c.provider === 'claude' ? 'web search and web pages' : 'Google Search')}</b>` : ''}
         ${c.custom ? `<span>Backed by</span><b>${esc(c.model)}</b><span>Tools</span><b>${[c.perms?.terminal && 'terminal', c.perms?.delegate && 'hand-offs'].filter(Boolean).join(', ') || 'none'}</b>` : ''}
         ${owns.length ? `<span>Owns</span><b>${esc(owns.join(', '))}</b>` : ''}</div>
       ${ms.length ? `<div class="mc-models">${ms.map((m) => `<div class="mc-mrow"><i class="mc-dot ${m.state === 'ready' ? 'ready' : m.state === 'starting' ? 'swapping' : 'sleep'}"></i><span>${esc(m.name)}</span><small>${esc(m.state)}</small>${m.state === 'ready' || m.state === 'starting' ? `<button class="btn sm" data-mc="unload" data-id="${esc(m.id)}">Unload</button>` : `<button class="btn sm" data-mc="load" data-id="${esc(m.id)}">Load</button>`}</div>`).join('')}</div>` : ''}
