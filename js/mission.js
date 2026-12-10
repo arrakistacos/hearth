@@ -83,6 +83,14 @@ const TILE = 40; // floor and wall tiles, in world pixels
 const OPW = 34, OPH = 45; // a seated operator, in world pixels
 const WALK_SPEED = 26; // world pixels per second for an agent strolling around
 const WALK_KEYS = ['ready', 'cloud', 'sleep']; // statuses whose agents get up and move
+// The walk cycle, in sprite pixels. The sheet's two walk frames show nearly the same step, so only
+// the body comes from the sheet and the two legs are drawn here, half a cycle apart.
+const STRIDE = 15, LIFT = 12, BOB = 6; // foot reach ahead/behind, swing foot height, body rise
+// per operator row: [where the body ends (fraction of height), trouser color, boot color, hands hang below the cut]
+const WALK_LOOK = [
+  [0.69, '#7a5a3a', '#8a5030', true], [0.81, '#55505e', '#6a6474', false], [0.72, '#47694f', '#8a5030', true], [0.81, '#664684', '#7a4c70', false],
+  [0.70, '#43546e', '#945632', true], [0.70, '#3f9aa6', '#5c5c66', true], [0.69, '#e4e6ea', '#aab0bc', true], [0.70, '#2a5cb4', '#4a4684', true],
+];
 
 // ------------------------------------------------------------------ view
 export class MissionControl {
@@ -320,14 +328,21 @@ export class MissionControl {
   wanderPos(c, s, dt) {
     if (s.x == null) { const d = this.deskPos(c); s.x = d.x + 37; s.y = d.y + 34; s.dir = 1; }
     const pose = s.mode === 'walk' || s.mode === 'back' ? 'walk' : s.plan.pose;
-    return { x: s.x, y: s.y, dir: s.dir || 1, pose, chat: s.mode === 'act' && s.plan.kind === 'chat' };
+    // the steps follow the distance covered, not the clock, so planted feet don't slide
+    if (pose === 'walk' && s.px != null) s.travel = (s.travel || 0) + Math.min(5, Math.hypot(s.x - s.px, s.y - s.py));
+    s.px = s.x; s.py = s.y;
+    return { travel: s.travel || 0, x: s.x, y: s.y, dir: s.dir || 1, pose, chat: s.mode === 'act' && s.plan.kind === 'chat' };
   }
   drawWanderer(ctx, c, w, now, f) {
     const row = opRow(c);
-    const col = w.pose === 'walk' ? (Math.floor(now / 160) % 2) : w.pose === 'coffee' ? 3 : w.pose === 'water' ? 4 : 2;
+    const col = w.pose === 'walk' ? 0 : w.pose === 'coffee' ? 3 : w.pose === 'water' ? 4 : 2;
     const name = `p${row}_${col}`; const a = ATLAS.ops2?.[name]; if (!a) return;
     const h = 46, wd = h * a[2] / a[3], ax = a[4] * h / a[3];
-    const draw = () => spr(ctx, 'ops2', name, w.x - ax, w.y - h + 4, wd, h);
+    const phase = (w.travel / (4 * STRIDE * h / a[3])) % 1; // one cycle = a left step and a right step
+    const draw = w.pose === 'walk'
+      ? () => walker(ctx, row, name, a, w.x, w.y - h + 4, h, phase)
+      : () => spr(ctx, 'ops2', name, w.x - ax, w.y - h + 4, wd, h);
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(w.x, w.y + 3.5, 11, 3, 0, 0, Math.PI * 2); ctx.fill(); // contact shadow
     if (w.dir < 0) mirror(ctx, w.x, draw); else draw();
     if (w.chat) { const bx = w.x + 10, by = w.y - h - 10; spr(ctx, 'icons', 'bubble', bx, by, 16) || px(ctx, bx, by, 16, 12, '#e8edf2'); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#33405a' : '#9fb3d9'); }
   }
@@ -1421,6 +1436,36 @@ function spr(ctx, sheet, name, x, y, w, h, part) {
   ctx.drawImage(im, sx, sy, sw, sh, x, y, w, h); ctx.imageSmoothingEnabled = false; return true;
 }
 function mirror(ctx, cx, fn) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); fn(); ctx.restore(); }
+// a walking operator facing right: far leg, near leg, then the body on top, rising as the legs pass each other
+function walker(ctx, row, name, a, cx, top, h, phase) {
+  const [cut, trouser, boot, hands] = WALK_LOOK[row] || WALK_LOOK[0];
+  const k = h / a[3]; // world pixels per sprite pixel
+  const up = BOB * Math.abs(Math.sin(phase * Math.PI * 2)); // low when both feet are down, high mid-step
+  const hip = a[3] * Math.min(cut - 0.03, 0.70), ankle = a[3] - 7;
+  const bone = (ankle - hip + BOB + 0.5) / 2; // thigh and shin length
+  ctx.save(); ctx.translate(cx, top); ctx.scale(k, k);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const far of [true, false]) {
+    const q = (phase + (far ? 0.5 : 0)) % 1, t = (q - 0.5) * 2;
+    const planted = q < 0.5; // first half: on the floor, moving back under the body; second half: swinging forward
+    const fx = planted ? STRIDE * (1 - 4 * q) : -STRIDE * Math.cos(Math.PI * t);
+    const fy = ankle - (planted ? 0 : LIFT * Math.sin(Math.PI * t));
+    const hx = far ? 3 : -2, hy = hip - up, tx = hx + fx;
+    const dx = tx - hx, dy = fy - hy, len = Math.hypot(dx, dy), d = Math.min(len, bone * 2);
+    const bend = Math.sqrt(Math.max(0, bone * bone - d * d / 4));
+    const kx = hx + dx / 2 + dy / len * bend, ky = hy + dy / 2 - dx / len * bend; // knees bend forward
+    const leg = () => { ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(kx, ky); ctx.lineTo(tx, fy); ctx.stroke(); };
+    const shoe = () => { ctx.beginPath(); ctx.moveTo(tx - 2, fy + 1); ctx.lineTo(tx + 8, fy + 2); ctx.stroke(); };
+    ctx.strokeStyle = '#17101c'; ctx.lineWidth = 14; leg(); ctx.lineWidth = 13; shoe();
+    ctx.strokeStyle = trouser; ctx.lineWidth = 10; leg();
+    ctx.strokeStyle = boot; ctx.lineWidth = 9; shoe();
+    if (far) { ctx.strokeStyle = 'rgba(8,6,16,.42)'; ctx.lineWidth = 10; leg(); ctx.lineWidth = 9; shoe(); } // the far leg is in shade
+  }
+  ctx.restore();
+  const left = cx - a[4] * k, wd = a[2] * k, y = top - up * k;
+  spr(ctx, 'ops2', name, left, y, wd, h * cut, [0, 0, 1, cut]);
+  if (hands) for (const [x0, x1] of [[0, 0.19], [0.81, 1]]) spr(ctx, 'ops2', name, left + wd * x0, y + h * cut, wd * (x1 - x0), h * 0.08, [x0, cut, x1, cut + 0.08]);
+}
 const INSET = [0.012, 0.012, 0.988, 0.988]; // keeps tile edges off the atlas padding, so no seams
 function roomArt(ctx, r) {
   const t = r.theme || 's';
