@@ -419,7 +419,7 @@ export class MissionControl {
     root.addEventListener('click', (e) => this.click(e));
     root.addEventListener('keydown', (e) => { if (e.target.matches('.mc-comp textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); this.send(); } });
     root.addEventListener('input', (e) => { if (e.target.matches('.mc-comp textarea')) this.ai.grow(e.target); });
-    root.addEventListener('change', (e) => { if (e.target.matches('[data-mc-agent]')) { this.state.agent = e.target.value; this.save(); this.paintAgentNote(); } });
+    root.addEventListener('change', (e) => { if (e.target.matches('[data-mc-agent]')) { this.state.agent = e.target.value; this.save(); this.openChat(); } });
     const foot = root.querySelector('.mc-talk-f');
     followScroll(root.querySelector('.mc-talk-b'), (pinned) => foot.classList.toggle('hidden', pinned));
     root.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.mc-dlg-bubble')) { e.preventDefault(); e.target.click(); } });
@@ -484,18 +484,24 @@ export class MissionControl {
     const opts = this.consoles().filter((c) => c.chat && !c.partner).map((c) => `<option value="${esc(c.id)}">${esc(c.title)} · ${esc(c.name)}</option>`);
     sel.innerHTML = opts.join('');
     sel.value = this.con(this.state.agent)?.chat ? this.state.agent : 'flight';
+    if (sel.value !== this.state.agent) this.state.agent = sel.value; // keep state and the dropdown in step so the chat that opens matches the chosen console
   }
   paintAgentNote() {
     const ta = this.body?.querySelector('.mc-comp textarea'); const c = this.con(this.state.agent); if (!ta || !c) return;
     ta.placeholder = c.id === 'flight' ? 'Brief the Flight Director…' : `Message ${c.title}…`;
   }
-  openChat() { // show the latest Mission chat with the chosen console, or an empty one
-    const c = this.ai.chat();
-    if (!c || !c.mission) this.ai.chatId = this.ai.chats.find((x) => x.mission)?.id || null;
-    const cur = this.ai.chat(); if (cur?.mission && this.con(cur.mission)) { this.state.agent = this.con(cur.mission).id; const s = this.body.querySelector('[data-mc-agent]'); if (s) s.value = cur.mission; }
+  openChat(fresh) { // show the chosen console's most recent Mission chat, or an empty one (fresh: always start a new chat)
+    if (fresh) this.ai.chatId = null;
+    else {
+      const latest = this.ai.chats.find((x) => x.mission === this.state.agent); // chats are newest-first, so this is the chosen console's latest
+      const cur = this.ai.chat();
+      if (!cur || cur.id !== latest?.id) this.ai.chatId = latest?.id || null;
+    }
+    const now = this.ai.chat(); const s = this.body.querySelector('[data-mc-agent]');
+    if (s && now?.mission && this.con(now.mission)) s.value = now.mission;
     this.ai.paintMsgs(); this.ai.paintAttach(); this.paintBusy(); this.paintAgentNote();
     const box = this.body.querySelector('.mc-msgs');
-    if (box && !cur) box.innerHTML = '<div class="ai-hello"><div class="big">🛰</div><p>Mission Control is live. Brief FLIGHT here, or click any console in the room.</p></div>';
+    if (box && !now) box.innerHTML = '<div class="ai-hello"><div class="big">🛰</div><p>Mission Control is live. Brief FLIGHT here, or click any console in the room.</p></div>';
   }
   paintBusy() {
     const busy = !!this.ai.busy;
@@ -650,7 +656,7 @@ export class MissionControl {
       demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
       'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; this.fitRoster(); },
       'chat-t': () => { this.state.chatOpen = !this.state.chatOpen; this.save(); this.body.querySelector('.mc-chatbody').classList.toggle('hidden', !this.state.chatOpen); this.body.querySelector('.mc-chat-sec').classList.toggle('shut', !this.state.chatOpen); t.querySelector('i').textContent = this.state.chatOpen ? '▾' : '▸'; },
-      newchat: () => { this.ai.chatId = null; this.openChat(); this.body.querySelector('.mc-comp textarea').focus(); },
+      newchat: () => { this.openChat(true); this.body.querySelector('.mc-comp textarea').focus(); },
       send: () => this.send(),
       inspect: () => this.inspect(id),
       allow: () => this.answer(id, true), deny: () => this.answer(id, false),
@@ -658,7 +664,7 @@ export class MissionControl {
       'unload-pick': () => this.unloadPick(), flush: () => this.flush(),
       'drawer-x': () => this.closeDrawer(),
       load: () => this.modelAction(id, 'load'), unload: () => this.modelAction(id, 'unload'),
-      talk: () => { this.state.agent = id; this.save(); if (!this.state.sidebar) this.click({ target: this.body.querySelector('[data-mc=side]') }); this.fillAgents(); if (this.ai.chat()?.mission !== id) this.ai.chatId = null; this.openChat(); this.closeDrawer(); this.body.querySelector('.mc-comp textarea')?.focus(); },
+      talk: () => { this.state.agent = id; this.save(); if (!this.state.sidebar) this.click({ target: this.body.querySelector('[data-mc=side]') }); this.fillAgents(); this.openChat(); this.closeDrawer(); this.body.querySelector('.mc-comp textarea')?.focus(); },
       tab: () => this.ai.setTab(id),
       'sched-for': () => { this.closeDrawer(); this.showScheduler({ console: id }); },
       'edit-con': () => { this.closeDrawer(); this.showBuilder(id); },
