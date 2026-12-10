@@ -136,7 +136,7 @@ const FLOORS = { caladan: { x1: 16, y1: 52, x2: 428, y2: 468 }, media: { x1: 450
 // where to stand for coffee and for watering a plant (dir: which way the plant is)
 const SPOTS = {
   caladan: { coffee: [297, 426], plant: [56, 450], dir: -1 },
-  media: { plant: [580, 448], dir: 1 },
+  media: { plant: [586, 448], dir: 1 },
   business: { coffee: [872, 408], plant: [709, 450], dir: -1 },
 };
 // tool steps that are not terminal work, so they don't count as talking to SYSOPS
@@ -1804,7 +1804,7 @@ function pip(ctx, q, key, now) {
 }
 // ------------------------------------------------------------------ sprite art (assets/mission/*.png, sliced into ATLAS)
 // The code-drawn shapes above stay as the fallback while the atlases load or if they fail.
-const SHEETS = { ops: 'operators', ops2: 'operators2', props: 'props', tiles: 'tiles', icons: 'icons', facilities: 'facilities' };
+const SHEETS = { ops: 'operators', ops2: 'operators2', opsb: 'operators_back', props: 'props', tiles: 'tiles', icons: 'icons', facilities: 'facilities' };
 const ART = {};
 function loadArt() {
   if (ART.ops) return;
