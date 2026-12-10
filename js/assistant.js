@@ -21,6 +21,9 @@ const SOURCE_OF = { image: 'pictures', video: 'video', speech: 'voice' };
 const MAX_CHATS = 60;
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+// chats as saved in this browser: without the screenshots a running agent's steps carry as data URLs (about 1 MB each;
+// localStorage holds about 5 MB). They stay on screen while the page is open, and the files stay in the workspace.
+const forDisk = (chats) => JSON.stringify(chats, (k, v) => (k === 'image' && typeof v === 'string' && v.startsWith('data:') ? undefined : v));
 // this device, so a reply it started can be told apart from one followed from another device
 const DEVICE = get(K.dev) || (() => { const d = Math.random().toString(36).slice(2, 10); put(K.dev, d); return d; })();
 // what a chat looks like on the home PC: no per-device or in-flight bits
@@ -360,10 +363,12 @@ export class AssistantView {
   }
   keepLocal() {
     this.chats.sort((a, b) => b.updated - a.updated); this.chats = this.chats.slice(0, MAX_CHATS);
-    if (put(K.chats, JSON.stringify(this.chats))) return;
+    if (put(K.chats, forDisk(this.chats))) return;
     // over the browser's storage quota: keep the text, drop attached pictures from older chats (the home PC keeps them)
     for (const c of this.chats.slice(1)) for (const m of c.messages) delete m.images;
-    if (!put(K.chats, JSON.stringify(this.chats))) toast("This device's storage is full; delete some old chats", 'err');
+    if (put(K.chats, forDisk(this.chats))) return;
+    // warn once per page load, not on every save while a long reply streams
+    if (!this._fullWarned) { this._fullWarned = true; toast("This device's storage is full; delete some old chats", 'err'); }
   }
 
   // ------------------------------------------------------------ the household's shared chats
