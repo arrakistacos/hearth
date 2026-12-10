@@ -8,6 +8,7 @@ import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
 import { subchats, turnHTML, followScroll, paintTurns } from './dialogues.js';
+import { BIZ_DOOR, bizBounds, bizHit, createRegistry, drawBizDoor, drawBusiness, showIdeas, showStation } from './mission-business.js';
 
 const KEY = 'hearth:mission';
 const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
@@ -102,6 +103,8 @@ export class MissionControl {
     this.board = { lines: [], title: '', image: null, progress: null };
     this.history = [];
     this.sim = null;
+    this.scene = 'main'; // or 'business': the Business Building's interior
+    this.registry = createRegistry(ai);
     this.waitSince = new Map();
     this.lastTps = {};
     loadArt();
@@ -284,7 +287,7 @@ export class MissionControl {
         const md = this.deskPos(mate); s.t = [md.x + 21, md.y + 40];
       }
       else if (roll < 0.5 && !inMedia) { s.plan = { kind: 'coffee', pose: 'coffee', dur: 5000 }; s.t = [COFFEE.x + 8 + Math.random() * 20, COFFEE.y + 30]; s.chatMate = null; }
-      else if (roll < 0.78) { const fern = inMedia ? [600, 452] : [24, 452]; s.plan = { kind: 'plant', pose: 'water', dur: 6000 }; s.t = [fern[0] + Math.random() * 8 - 4, fern[1]]; s.chatMate = null; }
+      else if (roll < 0.78) { const fern = inMedia ? [600, 452] : [24, 452]; s.plan = { kind: 'plant', pose: 'water', dur: 6000, face: inMedia ? 1 : -1 }; s.t = [fern[0] + Math.random() * 8 - 4, fern[1]]; s.chatMate = null; }
       else { s.plan = { kind: 'stroll', pose: 'idle', dur: 0 }; s.t = this.strollPoint(c); s.chatMate = null; }
       s.mode = 'walk'; s.hops = 0;
       return this.wanderPos(c, s, dt);
@@ -299,7 +302,7 @@ export class MissionControl {
         } else {
           s.mode = 'act'; s.until = now + s.plan.dur;
           if (s.plan.kind === 'chat') { const md = this.deskPos(this.consoles().find((o) => o.id === s.chatMate)); s.dir = md && s.x > md.x + 37 ? -1 : 1; }
-          else s.dir = s.plan.kind === 'water' ? -1 : 1;
+          else s.dir = s.plan.pose === 'water' ? -(s.plan.face ?? 1) : 1;
         }
       } else { s.x += dx / dist * step; s.y += dy / dist * step; s.dir = dx < 0 ? -1 : 1; }
       return this.wanderPos(c, s, dt);
@@ -393,6 +396,7 @@ export class MissionControl {
 
           <span class="mc-alert hidden"></span>
           <span class="mc-sp"></span>
+          <button class="mc-pill mc-ghost" data-mc="scene" title="Go between Caladan and the Business Building">${this.scene === 'business' ? '◂ Caladan' : 'Business ▸'}</button>
           <button class="mc-pill mc-ghost" data-mc="fit" title="Fit the whole facility">Fit</button>
           <button class="mc-pill mc-ghost" data-mc="demo" title="Simulate scenarios (nothing real runs)">Demo</button>
           <button class="mc-pill mc-ghost mc-sidetoggle" data-mc="side" title="Show or hide the command panel">${this.state.sidebar ? '⇥' : '⇤'}</button>
@@ -460,6 +464,17 @@ export class MissionControl {
     try { this.tel = await this.ai.api('/api/telemetry'); this.telErr = ''; } catch (e) { this.telErr = e.message; }
     try { const d = await this.ai.api('/api/dialogues'); this.dialogues = d.dialogues || []; } catch (e) { this.dialogues = []; }
     this.paintHud(); this.paintSide(); this.paintDialogues(); this.inspectRefresh(); this.fetchTalk();
+    if (this.scene === 'business') this.registry.refresh();
+  }
+
+  // ------------------------------------------------------------ moving between buildings
+  setScene(scene) {
+    this.scene = scene;
+    if (scene === 'business') this.registry.refresh(true);
+    const btn = this.body?.querySelector('[data-mc=scene]'); if (btn) btn.textContent = scene === 'business' ? '◂ Caladan' : 'Business ▸';
+    this.body?.querySelector('.mc-tip')?.classList.add('hidden');
+    if (this.body?.querySelector('.mc-drawer')) this.closeDrawer();
+    this.fit();
   }
 
   // ------------------------------------------------------------ HUD
@@ -726,6 +741,7 @@ export class MissionControl {
     const acts = {
       side: () => { this.state.sidebar = !this.state.sidebar; this.save(); this.body.querySelector('.mc').classList.toggle('mc-collapsed', !this.state.sidebar); this.body.querySelector('.mc-expand').classList.toggle('hidden', this.state.sidebar); this.body.querySelector('.mc-sidetoggle').textContent = this.state.sidebar ? '⇥' : '⇤'; setTimeout(() => this.resize(), 260); },
       fit: () => this.fit(),
+      scene: () => this.setScene(this.scene === 'business' ? 'main' : 'business'),
       demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
       'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; this.fitRoster(); },
       'chat-t': () => { this.state.chatOpen = !this.state.chatOpen; this.save(); this.body.querySelector('.mc-chatbody').classList.toggle('hidden', !this.state.chatOpen); this.body.querySelector('.mc-chat-sec').classList.toggle('shut', !this.state.chatOpen); t.querySelector('i').textContent = this.state.chatOpen ? '▾' : '▸'; },
@@ -1066,6 +1082,7 @@ export class MissionControl {
     this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
   }
   bounds() {
+    if (this.scene === 'business') return bizBounds();
     let x2 = ROOMS.caladan.w + 8, y2 = ROOMS.caladan.h + 8; // the shell, media wing included; custom rooms extend it below
     this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); x2 = Math.max(x2, rr.x + rr.w + 8); y2 = Math.max(y2, rr.y + rr.h + 8); });
     return { x: -8, y: -8, w: x2 + 8, h: y2 + 8 };
@@ -1087,6 +1104,8 @@ export class MissionControl {
   }
   // what is under a world point
   hit(p) {
+    if (this.scene === 'business') return bizHit(p, inR, this.registry);
+    if (inR(p, BIZ_DOOR)) return { kind: 'biz-enter', tip: 'Business Building: click to go in' };
     for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider)) {
       if (inR(p, { x: q.x - q.g / 2, y: q.y - q.g / 2, w: q.s + q.g, h: q.s + q.g })) return { kind: 'console', id: q.c.id };
     }
@@ -1105,13 +1124,17 @@ export class MissionControl {
     if (t.kind === 'console') this.inspect(t.id);
     else if (t.kind === 'board') this.showBoard();
     else if (t.kind === 'core') this.coreInfo();
+    else if (t.kind === 'biz-enter') this.setScene('business');
+    else if (t.kind === 'biz-exit') this.setScene('main');
+    else if (t.kind === 'biz-ideas') showIdeas(this.registry);
+    else if (t.kind === 'biz-station') showStation(t.id, this.registry);
   }
   hover(p, e) {
     const t = this.hit(p); const tip = this.body.querySelector('.mc-tip');
     this.canvas.style.cursor = t ? 'pointer' : 'grab';
     if (!t) { tip.classList.add('hidden'); return; }
     const tel = this.view();
-    const text = t.kind === 'console' ? (() => { const c = this.con(t.id); const s = this.status(c, tel); return `${c.title} · ${s.label}${s.detail ? `\n${s.detail}` : ''}`; })()
+    const text = t.tip ? t.tip : t.kind === 'console' ?(() => { const c = this.con(t.id); const s = this.status(c, tel); return `${c.title} · ${s.label}${s.detail ? `\n${s.detail}` : ''}`; })()
       : t.kind === 'board' ? 'The Big Board: click to expand' : tel ? `VRAM core: ${GB(tel.reservedMB)} of ${GB(tel.pools?.gpu || 60000)} GB reserved${tel.gpu ? `, ${GB(tel.gpu.dedicatedMB)} GB in fast memory now` : ''}` : 'VRAM core';
     tip.textContent = text; tip.style.left = `${e.offsetX + 14}px`; tip.style.top = `${e.offsetY + 10}px`; tip.classList.remove('hidden');
   }
@@ -1135,6 +1158,8 @@ export class MissionControl {
     starfield(ctx, this.bounds(), now);
     const tel = this.view();
     const ui = { fs: clamp(7.4 / this.cam.z, 8, 13.5), ss: clamp(6.4 / this.cam.z, 6.5, 11.5) }; // labels keep a readable size on screen
+    const kit = { px, spr, label, roomArt, room };
+    if (this.scene === 'business') return drawBusiness(ctx, kit, { reg: this.registry, now, ss: ui.ss, art: artReady(), version: ART_VERSION });
     const stations = this.stationConsoles();
     const bayBusy = (p) => stations.some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
     const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
@@ -1156,6 +1181,7 @@ export class MissionControl {
     spr(ctx, 'facilities', 'charge_pad', CHARGING.x, CHARGING.y, 42) || px(ctx, CHARGING.x, CHARGING.y, 42, 26, '#1a2a3a');
     spr(ctx, 'facilities', 'airlock', AIRLOCK.x, AIRLOCK.y, 50) || px(ctx, AIRLOCK.x, AIRLOCK.y, 50, 42, '#2b3550');
     spr(ctx, 'facilities', 'coffee', COFFEE.x, COFFEE.y, 42) || px(ctx, COFFEE.x, COFFEE.y, 42, 26, '#3a2a1a');
+    drawBizDoor(ctx, kit, ui.ss, now); // west wall: into the Business Building
     // caladan furniture
     const lead = CREW.find((c) => c.elevated); platform(ctx, lead.x - 34, lead.y - 8, 148, 126); // FLIGHT's raised dais
     if (art) { decor(ctx); spr(ctx, 'props', 'crate', 450, 434, 28); spr(ctx, 'props', 'fern', 594, 424, 30); }
