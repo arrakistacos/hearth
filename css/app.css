@@ -724,6 +724,7 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 /* SYSOPS autonomy: button beside the model picker, and the slider */
 .ai-auto { white-space: nowrap; }
 .ai-auto.warn { border-color: var(--warning); color: var(--warning); }
+.ai-auto.danger { border-color: var(--critical); color: var(--critical); }
 .ai-autobox input[type=range] { width: 100%; margin: 14px 0 4px; accent-color: var(--accent); }
 .ai-autoticks { display: flex; justify-content: space-between; font-size: 18px; margin: 0 2px 12px; }
 .ai-autoname { display: block; font-size: 16px; margin-bottom: 4px; }

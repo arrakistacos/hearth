@@ -47,7 +47,7 @@ function mergeChat(server, local) {
 const fmtSecs = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
 const fileToDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 const b64ToBlob = (b64, type) => { const bin = atob(b64); const a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
-const AUTO_ICON = ['🔒', '🛡️', '⚡', '🚀']; // SYSOPS autonomy levels 0-3
+const AUTO_ICON = ['🔒', '🛡️', '⚡', '🚀', '🔓']; // SYSOPS autonomy levels 0-4 (4: Unrestricted, never asks)
 // the "↓ Latest" button at the foot of a message box, shown while its reader has scrolled up
 const LATEST = '<div class="ai-latest-wrap"><button type="button" class="ai-latest" aria-label="Jump to the latest message">↓ Latest</button></div>';
 // Make element a look like b, changing only what differs, so the nodes the reader is looking at stay put.
@@ -811,7 +811,7 @@ export class AssistantView {
     const b = this.el.querySelector('.ai-auto'); if (!b) return;
     const a = this.autonomy; const lv = a?.levels?.[a.level];
     b.classList.toggle('hidden', !lv || !a.allowed || !!hide);
-    if (lv) { b.textContent = `${AUTO_ICON[a.level]} ${lv.name}`; b.classList.toggle('warn', a.level >= 2); }
+    if (lv) { b.textContent = `${AUTO_ICON[a.level]} ${lv.name}`; b.classList.toggle('warn', a.level >= 2); b.classList.toggle('danger', a.level >= 4); }
   }
   autonomyBox() {
     const a = this.autonomy; if (!a) return this.loadAutonomy();
