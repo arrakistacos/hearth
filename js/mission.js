@@ -81,6 +81,8 @@ const DESK = { w: 80, h: 34 };
 const CUSTOM_ROOM = { w: 300, h: 260, gap: 40, top: 560 };
 const TILE = 40; // floor and wall tiles, in world pixels
 const OPW = 34, OPH = 45; // a seated operator, in world pixels
+const WALK_SPEED = 26; // world pixels per second for an agent strolling around
+const WALK_KEYS = ['ready', 'cloud', 'sleep']; // statuses whose agents get up and move
 
 // ------------------------------------------------------------------ view
 export class MissionControl {
@@ -251,6 +253,83 @@ export class MissionControl {
     return { key: 'sleep', label: ms.length ? 'Unloaded' : 'Not installed' };
   }
   view() { return this.sim?.tel ? this.sim.tel(this.tel) : this.tel; }
+
+  // ------------------------------------------------------------ idle wandering
+  // Idle agents leave their desk and do something: stroll, coffee at the machine,
+  // watering the ferns, or a quick chat with another idle agent. Busy agents stay put.
+  // Poses come from the ops2 sheet (row = opRow(c)): col 0/1 walk right, 2 idle, 3 coffee, 4 watering.
+  wanderStep(c, st, d, now) {
+    if (!d) return null;
+    const w = (this._wander ??= {}); const s = (w[c.id] ??= { mode: 'sit', next: now + 6000 + Math.random() * 20000, lastT: now });
+    const dt = Math.min(100, Math.max(0, now - (s.lastT || now))); s.lastT = now;
+    const desk = [d.x + 37, d.y + 34]; // the spot in front of the chair
+    if (!WALK_KEYS.includes(st.key)) { if (s.mode !== 'sit') { s.mode = 'sit'; s.x = s.y = null; } s.next = now + 8000 + Math.random() * 22000; s.chatMate = null; return null; } // working, loading or offline: back to the desk at once
+    if (s.mode === 'sit') {
+      if (now < s.next) return null;
+      const inMedia = d.x > 470; // the media wing has its own fern; the coffee machine and big fern are in Caladan
+      const others = this.consoles().filter((o) => o.id !== c.id && !o.station && !o.elevated && this.deskPos(o) && (this.deskPos(o).x > 470) === inMedia && WALK_KEYS.includes(this.status(o).key)); // chat partners stay on the agent's side of the wing door
+      const mate = others.length ? others[Math.floor(Math.random() * others.length)] : null;
+      const roll = Math.random();
+      if (roll < 0.24 && mate) {
+        s.plan = { kind: 'chat', pose: 'idle', dur: 7000 }; s.chatMate = mate.id;
+        const md = this.deskPos(mate); s.t = [md.x + 21, md.y + 40];
+      }
+      else if (roll < 0.5 && !inMedia) { s.plan = { kind: 'coffee', pose: 'coffee', dur: 5000 }; s.t = [COFFEE.x + 8 + Math.random() * 20, COFFEE.y + 30]; s.chatMate = null; }
+      else if (roll < 0.78) { const fern = inMedia ? [600, 452] : [24, 452]; s.plan = { kind: 'plant', pose: 'water', dur: 6000 }; s.t = [fern[0] + Math.random() * 8 - 4, fern[1]]; s.chatMate = null; }
+      else { s.plan = { kind: 'stroll', pose: 'idle', dur: 0 }; s.t = this.strollPoint(c); s.chatMate = null; }
+      s.mode = 'walk'; s.hops = 0;
+      return this.wanderPos(c, s, dt);
+    }
+    if (s.mode === 'walk') {
+      const step = WALK_SPEED * dt / 1000; const dx = s.t[0] - s.x, dy = s.t[1] - s.y; const dist = Math.hypot(dx, dy);
+      if (dist <= step) {
+        s.x = s.t[0]; s.y = s.t[1];
+        if (s.plan.kind === 'stroll') {
+          if ((s.hops = s.hops + 1) < 3) { s.t = this.strollPoint(c); return this.wanderPos(c, s, dt); }
+          s.mode = 'back'; s.t = desk; s.hops = 0;
+        } else {
+          s.mode = 'act'; s.until = now + s.plan.dur;
+          if (s.plan.kind === 'chat') { const md = this.deskPos(this.consoles().find((o) => o.id === s.chatMate)); s.dir = md && s.x > md.x + 37 ? -1 : 1; }
+          else s.dir = s.plan.kind === 'water' ? -1 : 1;
+        }
+      } else { s.x += dx / dist * step; s.y += dy / dist * step; s.dir = dx < 0 ? -1 : 1; }
+      return this.wanderPos(c, s, dt);
+    }
+    if (s.mode === 'act') {
+      if (now < s.until) return this.wanderPos(c, s, 0);
+      s.mode = 'back'; s.t = desk; s.chatMate = null;
+      return this.wanderPos(c, s, dt);
+    }
+    if (s.mode === 'back') {
+      const step = WALK_SPEED * dt / 1000; const dx = s.t[0] - s.x, dy = s.t[1] - s.y; const dist = Math.hypot(dx, dy);
+      if (dist <= step) { s.mode = 'sit'; s.next = now + 10000 + Math.random() * 30000; return null; }
+      s.x += dx / dist * step; s.y += dy / dist * step; s.dir = dx < 0 ? -1 : 1;
+      return this.wanderPos(c, s, dt);
+    }
+    // interrupted mid-walk (got work again): vanish from the room and reappear at the desk
+    if (s.x != null) s.x = s.y = null;
+    return null;
+  }
+  strollPoint(c) {
+    const d = c && this.deskPos(c);
+    const r = d && d.x > 470 ? this.roomRect('media') : this.roomRect('caladan'); // the media wing's agents stay inside the wing
+    const m = 46;
+    return [r.x + m + Math.random() * (r.w - 2 * m), r.y + m + 60 + Math.random() * (r.h - 2 * m - 60)];
+  }
+  wanderPos(c, s, dt) {
+    if (s.x == null) { const d = this.deskPos(c); s.x = d.x + 37; s.y = d.y + 34; s.dir = 1; }
+    const pose = s.mode === 'walk' || s.mode === 'back' ? 'walk' : s.plan.pose;
+    return { x: s.x, y: s.y, dir: s.dir || 1, pose, chat: s.mode === 'act' && s.plan.kind === 'chat' };
+  }
+  drawWanderer(ctx, c, w, now, f) {
+    const row = opRow(c);
+    const col = w.pose === 'walk' ? (Math.floor(now / 160) % 2) : w.pose === 'coffee' ? 3 : w.pose === 'water' ? 4 : 2;
+    const name = `p${row}_${col}`; const a = ATLAS.ops2?.[name]; if (!a) return;
+    const h = 46, wd = h * a[2] / a[3], ax = a[4] * h / a[3];
+    const draw = () => spr(ctx, 'ops2', name, w.x - ax, w.y - h + 4, wd, h);
+    if (w.dir < 0) mirror(ctx, w.x, draw); else draw();
+    if (w.chat) { const bx = w.x + 10, by = w.y - h - 10; spr(ctx, 'icons', 'bubble', bx, by, 16) || px(ctx, bx, by, 16, 12, '#e8edf2'); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#33405a' : '#9fb3d9'); }
+  }
 
   // ------------------------------------------------------------ chat hooks
   // extra fields the chat request gets when it comes from Mission Control
@@ -1007,8 +1086,11 @@ export class MissionControl {
       const d = this.deskPos(c); if (!d) continue;
       const st = this.status(c, tel);
       const sched = (tel?.schedules || []).some((s) => s.console === c.id && s.active && (s.running || (s.nextRun && s.nextRun - Date.now() < 10 * 60_000)));
-      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1, ui);
+      const away = art ? this.wanderStep(c, st, d, now) : null; // idle agents get up and wander
+      if (away) (this._drawAway ??= []).push([c, away]); // wanderers draw after the desks, below
+      (art ? consoleArt : consoleSprite)(ctx, d.x, d.y, c, st, f, now, sched, 1, ui, !!away);
     }
+    if (this._drawAway) { for (const [c, away] of this._drawAway) this.drawWanderer(ctx, c, away, now, f); this._drawAway = null; }
     // the specialists: one status light each, under their director
     for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider, stations)) pip(ctx, q, this.status(q.c, tel).key, now);
     // dialogue connection lines between talking agents
@@ -1254,7 +1336,7 @@ function pip(ctx, q, key, now) {
 }
 // ------------------------------------------------------------------ sprite art (assets/mission/*.png, sliced into ATLAS)
 // The code-drawn shapes above stay as the fallback while the atlases load or if they fail.
-const SHEETS = { ops: 'operators', props: 'props', tiles: 'tiles', icons: 'icons', facilities: 'facilities' };
+const SHEETS = { ops: 'operators', ops2: 'operators2', props: 'props', tiles: 'tiles', icons: 'icons', facilities: 'facilities' };
 const ART = {};
 function loadArt() {
   if (ART.ops) return;
@@ -1308,7 +1390,8 @@ function opRow(c) {
 }
 function themeFor(color) { const [r, g, b] = rgb(color || '#2a3a4a'); return b > r + 20 && b > g ? 'b' : Math.max(r, g, b) - Math.min(r, g, b) < 40 ? 's' : 'c'; }
 // a sprite desk with its operator(s); frames: 0 idle, 1 typing, 2 thinking, 3 asleep
-function consoleArt(ctx, x, y, c, st, f, now, sched, seats, ui) {
+// hideOp: the operator is out of the room wandering (drawn separately by drawWanderer)
+function consoleArt(ctx, x, y, c, st, f, now, sched, seats, ui, hideOp) {
   const off = st.key === 'offline' || st.key === 'unknown';
   const dim = off || st.key === 'sleep';
   const led = { waiting: 'led_yellow', swapping: 'led_yellow', sleep: 'led_gray', offline: 'led_gray', unknown: 'led_gray' }[st.key] || 'led_green';
@@ -1323,7 +1406,7 @@ function consoleArt(ctx, x, y, c, st, f, now, sched, seats, ui) {
     const g = ctx.createRadialGradient(gx, gy, 2, gx, gy, 42); g.addColorStop(0, st.key === 'waiting' ? '#ffb648' : c.color); g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g; ctx.fillRect(gx - 42, gy - 42, 84, 84); ctx.restore();
   }
-  seat.forEach(([ox, oy], s) => {
+  if (!hideOp) seat.forEach(([ox, oy], s) => {
     let frame = 0, dy = 0;
     if (st.key === 'busy') { frame = 1; dy = (f + s) % 2 ? -1 : 0; }
     else if (st.key === 'waiting' || st.key === 'swapping') frame = 2;
