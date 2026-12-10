@@ -7,8 +7,8 @@
 import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
-import { subchats, turnHTML, followScroll, paintTurns } from './dialogues.js';
-import { BIZ_DOOR, bizBounds, bizHit, createRegistry, drawBizDoor, drawBusiness, showIdeas, showStation } from './mission-business.js';
+import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
+import { bizBounds, bizHit, bizRoom, createRegistry, drawBusiness, drawWalkway, showIdeas, showStation } from './mission-business.js';
 
 const KEY = 'hearth:mission';
 const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
@@ -44,6 +44,28 @@ const BASE_STATIONS = {
   claude: [['coding', 'CODING', 'Coding'], ['research', 'RESEARCH', 'Deep research'], ['prototype', 'PROTOTYPE', 'Prototyping'], ['oneshot', 'ONE-SHOT', 'Complex one-shot']],
   gemini: [['research', 'RESEARCH', 'Research'], ['images', 'IMAGES', 'Images'], ['neon', 'NEON', 'Coding']],
 };
+// Who each console is: how it behaves, what it is good at, and its main job. The person can edit these per
+// console ("Edit profile" in its inspector); they are added to the system prompt when Mission Control briefs it.
+const DEFAULT_PROFILES = {
+  flight: { personality: 'Direct, calm, decisive lead. Plans, delegates and verifies; never guesses.', skills: 'Planning and coordination\nDelegating to the cloud consoles\nTerminal operations on the home PC\nVisual QA (can see pictures)', assignment: 'Flight Director: run Mission Control, coordinate the crew, deploy and verify.' },
+  'cloud-flight': { personality: 'Thorough, careful senior engineer. Reasons things through and says when unsure.', skills: 'Coding and code review\nHard reasoning and analysis\nDeep web research', assignment: 'Claude Director: lead the Claude specialists on coding, research and the hardest problems.' },
+  'gemini-flight': { personality: 'Quick, curious and well-sourced. Checks current facts before answering.', skills: 'Google Search research\nPictures (Nano Banana)\nGoogle Drive, Docs, Sheets and Slides', assignment: 'Gemini Director: lead the Gemini specialists on research, pictures and Google files.' },
+  sysops: { personality: 'Precise and cautious. Reports exactly what ran and what it printed.', skills: 'PowerShell and terminal on the home PC\nFiles in the workspace\nChecking services and logs', assignment: 'Systems Ops: run terminal and file steps for FLIGHT and BLACKOPS; risky steps wait for Allow.' },
+  blackops: { personality: 'Blunt and unfiltered. Answers what the others refuse, without lecturing.', skills: 'Uncensored chat\nTerminal on the home PC', assignment: 'Uncensored local fallback for requests the other models turn down.' },
+  imaging: { personality: 'Visual and detail-minded.', skills: 'Making pictures (Qwen-Image, Z-Image Turbo)\nEditing pictures', assignment: 'Imaging: generate and edit pictures on the home PC.' },
+  video: { personality: 'Thinks in shots: motion, camera and sound.', skills: 'Video with sound (LTX-2.5)\nAnimating a still picture', assignment: 'Motion: generate short videos on the home PC.' },
+  comms: { personality: 'Clear and natural speaker.', skills: 'Text to speech in 23 languages\nVoice cloning', assignment: 'Comms: turn text into speech.' },
+  'cx-coding': { personality: 'Methodical engineer. Reads before editing and tests what it changes.', skills: 'Reading and editing code in the workspace\nRunning commands and tests', assignment: 'Coding in the workspace.' },
+  'cx-research': { personality: 'Patient and sceptical. Cites sources.', skills: 'Long web research\nWritten reports with sources', assignment: 'Deep research, written up as a report.' },
+  'cx-prototype': { personality: 'Practical builder. Gets something working first.', skills: 'Web pages, small apps and scripts', assignment: 'Build working prototypes in the workspace.' },
+  'cx-oneshot': { personality: 'Slow and careful; gets it right in one pass.', skills: 'Plans and analysis\nTricky reasoning\nReview and second opinions', assignment: 'Solve one hard problem carefully in a single go.' },
+  'cx-check': { personality: 'Sharp-eyed and brief.', skills: 'Looking at screenshots and art\nChecking them against a list', assignment: 'Fast visual QA (fallback for Gemini\'s check).' },
+  'gm-research': { personality: 'Fast and current. Cites sources.', skills: 'Google Search\nComparisons', assignment: 'Look up current information with Google Search.' },
+  'gm-images': { personality: 'Imaginative and faithful to the brief.', skills: 'Drawing and editing pictures (Nano Banana)', assignment: 'Draw and edit pictures.' },
+  'gm-neon': { personality: 'Concise engineer. Gives diffs and how to verify them.', skills: 'Designing, writing and reviewing code', assignment: 'Cloud coding assistant; FLIGHT or SYSOPS applies its changes.' },
+  'gm-check': { personality: 'Sharp-eyed and brief.', skills: 'Looking at screenshots and art\nChecking them against a list', assignment: 'Fast visual QA; ask first for any visual check.' },
+};
+const PROFILE_FIELDS = [['personality', 'Personality', 'How it talks and works'], ['skills', 'Skills', 'One per line, or separated by commas'], ['assignment', 'Main assignment', 'Its job in the crew']];
 const KIND_LABEL = { task: 'Task', connector: 'Connector (MCP server)', plugin: 'Plugin', skill: 'Skill' };
 // ids from before the bays were split per task (saved agents, assignments, schedules, chats); blackbox was renamed blackops
 const OLD_IDS = { spacex: 'cx-research', blueorigin: 'gm-research', 'spacex:sonnet': 'cx-research', 'spacex:opus': 'cx-oneshot', blackbox: 'blackops' };
@@ -84,6 +106,9 @@ const TILE = 40; // floor and wall tiles, in world pixels
 const OPW = 34, OPH = 45; // a seated operator, in world pixels
 const WALK_SPEED = 26; // world pixels per second for an agent strolling around
 const WALK_KEYS = ['ready', 'cloud', 'sleep']; // statuses whose agents get up and move
+// tool steps that are not terminal work, so they don't count as talking to SYSOPS
+const NOT_TERMINAL = ['ask_agent', 'create_image', 'view_image', 'next_chat'];
+const TERM_LINGER = 8000; // ms a SYSOPS link stays lit after its last step: most commands end between two polls
 // The walk cycle, in sprite pixels. The sheet's two walk frames show nearly the same step, so only
 // the body comes from the sheet and the two legs are drawn here, half a cycle apart.
 const STRIDE = 15, LIFT = 12, BOB = 6; // foot reach ahead/behind, swing foot height, body rise
@@ -103,12 +128,13 @@ export class MissionControl {
     this.board = { lines: [], title: '', image: null, progress: null };
     this.history = [];
     this.sim = null;
-    this.scene = 'main'; // or 'business': the Business Building's interior
     this.registry = createRegistry(ai);
     this.waitSince = new Map();
     this.lastTps = {};
     loadArt();
     this.talk = null; // the agent conversation open in the popup: { id, remote }
+    this.sub = null; // the agent conversation shown in the side panel instead of its chat: { id, remote }
+    this.fresh = false; // the person started a new chat and hasn't sent it yet
     ai.listeners.push((reply, ev, chat) => this.onChatEvent(reply, ev, chat));
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.talk && this.visible && !document.querySelector('.modal-bg, .menu, .pop')) this.closeTalk(); });
   }
@@ -116,7 +142,7 @@ export class MissionControl {
     let s = {}; try { s = JSON.parse(get(KEY) || '{}'); } catch { /* fresh */ }
     const assign = { ...DEFAULT_ASSIGN, ...(s.assign || {}) }; for (const k in assign) assign[k] = OLD_IDS[assign[k]] || assign[k];
     return { rooms: s.rooms || [], consoles: s.consoles || [], assign, escalate: s.escalate || ['web', 'research', 'asked'],
-      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, rosterOpen: s.rosterOpen !== false,
+      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, follow: s.follow !== false, profiles: s.profiles || {},
       dlgPos: s.dlgPos || null, talkPos: s.talkPos || null, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
   }
   save() { put(KEY, JSON.stringify(this.state)); if (this.sharedSig() !== this.sentSig) this.pushShared(); }
@@ -159,6 +185,16 @@ export class MissionControl {
     return [...CREW, ...this.stationConsoles(), ...custom];
   }
   con(id) { id = OLD_IDS[id] || id; return this.consoles().find((c) => c.id === id); }
+  // a console's personality, skills and main assignment: the person's edits over the defaults; consoles without
+  // defaults (new connectors, custom ones) start from their role line
+  profileOf(id) {
+    id = OLD_IDS[id] || id; const c = this.con(id);
+    return { personality: '', skills: '', assignment: (c?.custom ? c.prompt : c?.role) || '', ...DEFAULT_PROFILES[id], ...this.state.profiles[id] };
+  }
+  profileText(id) {
+    const p = this.profileOf(id); const flat = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean).join('; ');
+    return PROFILE_FIELDS.map(([k, l]) => (flat(p[k]) ? `${l}: ${flat(p[k])}` : '')).filter(Boolean).join('\n');
+  }
   partnerState(p, tel = this.view()) { const x = tel?.partners?.[p]; return typeof x === 'string' ? x : x?.state || (tel ? 'offline' : 'unknown'); }
   stationConsoles(tel = this.view()) {
     if (tel && this._st?.tel === tel) return this._st.list;
@@ -181,6 +217,7 @@ export class MissionControl {
   roomRect(id) {
     if (AREAS[id]) return AREAS[id];
     if (ROOMS[id]) return ROOMS[id];
+    if (id === 'business') return bizRoom();
     const i = this.state.rooms.findIndex((r) => r.id === id); if (i < 0) return null;
     const r = this.state.rooms[i];
     return { x: (i % 3) * (CUSTOM_ROOM.w + CUSTOM_ROOM.gap), y: this.customTop() + Math.floor(i / 3) * (CUSTOM_ROOM.h + CUSTOM_ROOM.gap), w: CUSTOM_ROOM.w, h: CUSTOM_ROOM.h,
@@ -362,15 +399,25 @@ export class MissionControl {
       const esc_ = this.state.escalate.map((k) => ESCALATE.find((e) => e[0] === k)?.[1]).filter(Boolean);
       lines.push(esc_.length ? `Hand work to CLAUDE FLIGHT's Claude specialists (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or GEMINI FLIGHT's ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the Claude or Gemini specialists when the person asks.');
       lines.push('Video and speech are made in the Video and Voice consoles; tell the person to use those tabs.');
+      // so FLIGHT hands work to the right console: the built-in crew's jobs, plus any the person has rewritten
+      const crew = this.consoles().filter((x) => x.id !== 'flight' && (DEFAULT_PROFILES[x.id] || this.state.profiles[x.id] || x.custom));
+      lines.push(`Your crew and their main assignments: ${crew.map((x) => `${x.title}: ${this.profileOf(x.id).assignment.replace(/\s+/g, ' ').slice(0, 160)}`).join(' | ')}`);
     }
     if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
+    const profile = this.profileText(c.id);
+    if (profile) lines.push(`Your console profile (behave and coordinate with the other AIs accordingly):\n${profile}`);
     const local = !c.station && !String(chat.model).startsWith('claude');
     const perms = c.custom ? c.perms || {} : { terminal: true, delegate: true };
     return { system: lines.join('\n'), body: local ? { agent: c.custom ? undefined : c.id, delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
   }
   onChatEvent(reply, ev, chat) {
-    // the open conversation keeps up with the reply as it streams (redrawn at most every 100 ms)
-    if (this.talk && !this._talkT && ['dialogue', 'tool', 'tool_output', 'done', 'error'].includes(ev.type)) this._talkT = setTimeout(() => { this._talkT = null; this.paintTalk(); }, 100);
+    // the open conversations keep up with the reply as it streams (redrawn at most every 100 ms)
+    if (!this._talkT && ['dialogue', 'tool', 'tool_output', 'done', 'error'].includes(ev.type)) this._talkT = setTimeout(() => { this._talkT = null; this.paintTalk(); this.paintChatView(); }, 100);
+    // a terminal step in the reply being streamed lights the SYSOPS link at once (ev.via: an asked agent is running it)
+    if (ev.type === 'tool' && ev.name && !ev.to && !NOT_TERMINAL.includes(ev.name) && ['running', 'waiting'].includes(ev.state)) {
+      const who = this._localAgent(ev.via || chat?.model);
+      if (who) { this.noteTerminal(who, ev.input, ev.state === 'waiting'); this.paintDialogues(); }
+    }
     if (!chat?.mission && this.ai.tab !== 'mission') return;
     if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
     if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → CLAUDE FLIGHT [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
@@ -396,7 +443,6 @@ export class MissionControl {
 
           <span class="mc-alert hidden"></span>
           <span class="mc-sp"></span>
-          <button class="mc-pill mc-ghost" data-mc="scene" title="Go between Caladan and the Business Building">${this.scene === 'business' ? '◂ Caladan' : 'Business ▸'}</button>
           <button class="mc-pill mc-ghost" data-mc="fit" title="Fit the whole facility">Fit</button>
           <button class="mc-pill mc-ghost" data-mc="demo" title="Simulate scenarios (nothing real runs)">Demo</button>
           <button class="mc-pill mc-ghost mc-sidetoggle" data-mc="side" title="Show or hide the command panel">${this.state.sidebar ? '⇥' : '⇤'}</button>
@@ -420,14 +466,23 @@ export class MissionControl {
       </div>
       <aside class="mc-side">
         <div class="mc-ctl">
+          <button class="btn sm mc-chatbtn${this.state.chatOpen ? ' on' : ''}" data-mc="chat-t" aria-pressed="${this.state.chatOpen}">Chat</button>
           <button class="btn sm" data-mc="log">Terminal log</button><button class="btn sm" data-mc="sched">Scheduler</button>
           <button class="btn sm" data-mc="assign">Assignments</button><button class="btn sm mc-accent" data-mc="build">Expand world</button>
         </div>
-        <section class="mc-sec mc-roster-sec"><button class="mc-sech" data-mc="roster-t"><span>Flight roster</span><i>${this.state.rosterOpen ? '▾' : '▸'}</i></button><div class="mc-roster${this.state.rosterOpen ? '' : ' hidden'}"></div></section>
-        <section class="mc-sec mc-chat-sec${this.state.chatOpen ? '' : ' shut'}"><div class="mc-sech mc-chath"><button class="linkbtn" data-mc="chat-t"><span>Chat</span> <i>${this.state.chatOpen ? '▾' : '▸'}</i></button>
+        <section class="mc-sec mc-chat-sec${this.state.chatOpen ? '' : ' hidden'}"><div class="mc-sech mc-chath"><span>Talk to</span>
           <select data-mc-agent aria-label="Talk to"></select><button class="icon-btn" data-mc="newchat" title="New chat">＋</button></div>
-          <div class="mc-chatbody${this.state.chatOpen ? '' : ' hidden'}">
+          <div class="mc-pick">
+            <select data-mc-chat aria-label="Chat to show"></select><button class="icon-btn" data-act="chat-more" data-mc-more title="Project, artifacts, share, delete" aria-label="Chat options">⋯</button>
+            <select data-mc-sub class="hidden" aria-label="Conversations between agents in this chat"></select>
+            <label class="mc-chk mc-follow" title="Jump to whatever conversation is happening, between any agents, and keep up with it"><input type="checkbox" data-mc-follow${this.state.follow ? ' checked' : ''}> Follow along</label>
+            <select data-model class="hidden" aria-label="Model for this chat"></select>
+            <button class="btn sm ai-auto hidden" data-act="autonomy" title="How much SYSOPS asks you before it acts on the home PC"></button>
+          </div>
+          <div class="mc-chatbody">
             <div class="ai-msgs mc-msgs"></div>
+            <div class="mc-subview hidden" tabindex="0"></div>
+            <button type="button" class="talk-jump mc-subjump hidden" data-mc="sub-latest">↓ Jump to latest</button>
             <div class="mc-comp"><div class="ai-att"></div><div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (FLIGHT can see)">＋</button>
               <textarea rows="1" placeholder="Brief the Flight Director…"></textarea>
               <button class="btn primary" data-mc="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
@@ -439,7 +494,15 @@ export class MissionControl {
     root.addEventListener('click', (e) => this.click(e));
     root.addEventListener('keydown', (e) => { if (e.target.matches('.mc-comp textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) { e.preventDefault(); this.send(); } });
     root.addEventListener('input', (e) => { if (e.target.matches('.mc-comp textarea')) this.ai.grow(e.target); });
-    root.addEventListener('change', (e) => { if (e.target.matches('[data-mc-agent]')) { this.state.agent = e.target.value; this.save(); this.openChat(); } });
+    root.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.matches('[data-mc-agent]')) { this.state.agent = t.value; this.save(); this.manualPick(); this.openChat(); }
+      if (t.matches('[data-mc-chat]') && t.value) { this.manualPick(); this.showChat(t.value); }
+      if (t.matches('[data-mc-sub]')) { this.manualPick(); this.showSub(t.value || null); }
+      if (t.matches('[data-mc-follow]')) { this.state.follow = t.checked; this.save(); if (t.checked) { this.paintChatView(); this.latest(); } }
+    });
+    const jump = root.querySelector('.mc-subjump');
+    followScroll(root.querySelector('.mc-subview'), (pinned) => jump.classList.toggle('hidden', pinned || !this.sub));
     const foot = root.querySelector('.mc-talk-f');
     followScroll(root.querySelector('.mc-talk-b'), (pinned) => foot.classList.toggle('hidden', pinned));
     root.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.mc-dlg-bubble')) { e.preventDefault(); e.target.click(); } });
@@ -449,13 +512,13 @@ export class MissionControl {
     this.canvas = root.querySelector('canvas');
     this.setupCanvas();
     if (this.talk) this.openTalk(this.talk.id);
-    this.fillAgents(); this.openChat(); this.paintSide(); this.paintHud(); this.paintApproval();
+    this.fillAgents(); this.restoreChat(); this.paintSide(); this.paintHud(); this.paintApproval();
     this.start();
   }
   start() {
     this.visible = true;
     clearInterval(this._poll); this._poll = setInterval(() => this.poll(), 3000); this.poll();
-    clearInterval(this._tick); this._tick = setInterval(() => this.paintApproval(), 1000);
+    clearInterval(this._tick); this._tick = setInterval(() => { this.paintApproval(); this.paintChatView(); }, 1000);
     cancelAnimationFrame(this._raf); const loop = () => { if (!this.visible) return; this.draw(); this._raf = requestAnimationFrame(loop); }; loop();
   }
   stop() { this.visible = false; clearInterval(this._poll); clearInterval(this._tick); cancelAnimationFrame(this._raf); }
@@ -463,18 +526,9 @@ export class MissionControl {
     if (!this.visible) return;
     try { this.tel = await this.ai.api('/api/telemetry'); this.telErr = ''; } catch (e) { this.telErr = e.message; }
     try { const d = await this.ai.api('/api/dialogues'); this.dialogues = d.dialogues || []; } catch (e) { this.dialogues = []; }
-    this.paintHud(); this.paintSide(); this.paintDialogues(); this.inspectRefresh(); this.fetchTalk();
-    if (this.scene === 'business') this.registry.refresh();
-  }
-
-  // ------------------------------------------------------------ moving between buildings
-  setScene(scene) {
-    this.scene = scene;
-    if (scene === 'business') this.registry.refresh(true);
-    const btn = this.body?.querySelector('[data-mc=scene]'); if (btn) btn.textContent = scene === 'business' ? '◂ Caladan' : 'Business ▸';
-    this.body?.querySelector('.mc-tip')?.classList.add('hidden');
-    if (this.body?.querySelector('.mc-drawer')) this.closeDrawer();
-    this.fit();
+    if (!this.telErr) this.noteActivity(this.view()); // never from stale telemetry, or a link would stay lit while offline
+    this.paintHud(); this.paintSide(); this.paintDialogues(); this.fetchTalk(); this.fetchSub();
+    this.registry.refresh(); // the Business Building is always on screen (it limits itself to one read per 15 s)
   }
 
   // ------------------------------------------------------------ HUD
@@ -522,20 +576,129 @@ export class MissionControl {
   }
   paintAgentNote() {
     const ta = this.body?.querySelector('.mc-comp textarea'); const c = this.con(this.state.agent); if (!ta || !c) return;
-    ta.placeholder = c.id === 'flight' ? 'Brief the Flight Director…' : `Message ${c.title}…`;
+    const chat = this.ai.chat();
+    ta.placeholder = chat && !chat.mission ? 'Reply in this chat…' : c.id === 'flight' ? 'Brief the Flight Director…' : `Message ${c.title}…`;
   }
   openChat(fresh) { // show the chosen console's most recent Mission chat, or an empty one (fresh: always start a new chat)
-    if (fresh) this.ai.chatId = null;
-    else {
-      const latest = this.ai.chats.find((x) => x.mission === this.state.agent); // chats are newest-first, so this is the chosen console's latest
-      const cur = this.ai.chat();
-      if (!cur || cur.id !== latest?.id) this.ai.chatId = latest?.id || null;
-    }
-    const now = this.ai.chat(); const s = this.body.querySelector('[data-mc-agent]');
-    if (s && now?.mission && this.con(now.mission)) s.value = now.mission;
-    this.ai.paintMsgs(); this.ai.paintAttach(); this.paintBusy(); this.paintAgentNote();
-    const box = this.body.querySelector('.mc-msgs');
-    if (box && !now) box.innerHTML = '<div class="ai-hello"><div class="big">🛰</div><p>Mission Control is live. Brief FLIGHT here, or click any console in the room.</p></div>';
+    const latest = fresh ? null : this.ai.chats.find((x) => x.mission === this.state.agent); // chats are newest-first
+    if (latest) return this.showChat(latest.id);
+    this.ai.chatId = null; this.sub = null; this.fresh = true;
+    this.paintMain();
+  }
+  // after a (re)draw: keep what was open; otherwise the conversation happening now, else the most recent one
+  restoreChat() {
+    if (this.fresh && !this.ai.chat()) { this.paintMain(); return; }
+    const busy = this.ai.busy && this.ai.chats.find((c) => c.id === this.ai.busy.chatId);
+    const c = this.ai.chat() || busy || this.newestChat();
+    const sub = this.sub;
+    if (c) { this.showChat(c.id); this.sub = sub; } else this.paintMain();
+    this.paintChatView();
+  }
+  newestChat() { return this.ai.chats.reduce((a, b) => (!a || (b.updated || 0) > (a.updated || 0) ? b : a), null); }
+  chatGone() { this.sub = null; const c = this.newestChat(); if (c) this.showChat(c.id); else this.paintMain(); }
+  // open any chat in the panel; it is also the chat the composer sends to
+  showChat(id) {
+    const ai = this.ai;
+    if (ai.busy && !ai.busy.mine && ai.busy.chatId !== id) ai.detach();
+    ai.chatId = id; this.sub = null; this.fresh = false;
+    const c = ai.chat();
+    if (c?.mission && this.con(c.mission)?.chat && this.state.agent !== c.mission) { this.state.agent = c.mission; this.save(); }
+    this.paintMain(); ai.resumeLive();
+  }
+  paintMain() {
+    if (!this.body?.querySelector('.mc-msgs')) return;
+    const ai = this.ai; const now = ai.chat();
+    const s = this.body.querySelector('[data-mc-agent]'); if (s) s.value = this.con(this.state.agent)?.chat ? this.state.agent : 'flight';
+    ai.paintMsgs(false, true); ai.paintAttach(); this.paintBusy(); this.paintAgentNote();
+    // a chat with a plain model (not a console) keeps its model picker
+    const plain = !!now && !now.mission;
+    this.body.querySelector('.mc-pick [data-model]').classList.toggle('hidden', !plain);
+    if (plain) ai.fillModelSelect();
+    ai.paintAutonomy();
+    if (!now) this.body.querySelector('.mc-msgs').innerHTML = '<div class="ai-hello"><div class="big">🛰</div><p>Mission Control is live. Brief FLIGHT here, or click any console in the room.</p></div>';
+    this.paintPicker(); this.paintSubView();
+  }
+  // show one agent conversation in the panel (null: back to the chat itself)
+  showSub(id, auto) { // auto: Follow along opened it, so Follow along closes it when it ends
+    this.sub = id ? { id, remote: null, auto: !!auto } : null;
+    this.paintPicker(); this.paintSubView(); this.paintAgentNote();
+    if (this.sub) this.fetchSub(); else this.latest();
+  }
+  latest() {
+    if (this.sub) this.body?.querySelector('.mc-subview')?._toBottom?.();
+    else this.ai.toBottom(this.body?.querySelector('.mc-msgs'));
+  }
+  // picking something yourself while another conversation is running would be undone at once, so it ends Follow along
+  manualPick() {
+    if (!this.state.follow || !this.liveTarget()) return;
+    this.state.follow = false; this.save();
+    const box = this.body?.querySelector('[data-mc-follow]'); if (box) box.checked = false;
+  }
+  // what is happening right now: an agent-to-agent conversation first, else a chat that is being answered
+  liveTarget() {
+    const ai = this.ai;
+    const busy = ai.busy && ai.chats.find((c) => c.id === ai.busy.chatId);
+    const active = (this.dialogues || []).filter((d) => d.active).map((d) => d.id);
+    const step = busy && [...(ai.busy.reply.parts || [])].reverse().find((p) => p.t === 'tool' && p.conversation && p.state === 'running');
+    if (step) active.unshift(step.conversation);
+    const sub = active.includes(this.sub?.id) ? this.sub.id : active[0]; // stay on the one being shown while it runs
+    const owner = sub && ai.chats.find((c) => subchats(c).some((s) => s.id === sub));
+    const chat = owner || busy || ai.chats.find((c) => c.messages.at(-1)?.live && Date.now() - c.updated < 3_600_000);
+    return sub || chat ? { chat, sub } : null;
+  }
+  followLive() {
+    // never move the chat out from under a message being typed
+    if (this.body.querySelector('.mc-comp textarea')?.value.trim() || this.ai.attach.length) return;
+    const t = this.liveTarget();
+    if (!t) { if (this.sub?.auto) this.showSub(null); return; } // it finished: back to the chat, where the answer is
+    if (t.chat && t.chat.id !== this.ai.chatId) this.showChat(t.chat.id);
+    if ((t.sub || null) !== (this.sub?.id || null)) this.showSub(t.sub || null, true);
+  }
+  paintChatView() {
+    if (!this.visible || !this.state.chatOpen || !this.body?.querySelector('.mc-pick')) return;
+    // nothing open yet (chats just arrived from the home PC): show the latest
+    if (!this.ai.chat() && !this.fresh && this.ai.chats.length) this.showChat(this.newestChat().id);
+    if (this.state.follow) this.followLive();
+    this.paintPicker(); this.paintSubView();
+  }
+  // the two dropdowns: every chat, and the agent conversations inside the open one
+  paintPicker() {
+    const chatSel = this.body?.querySelector('[data-mc-chat]'); if (!chatSel) return;
+    const cur = this.ai.chat();
+    const fill = (sel, opts, want) => {
+      const html = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+      // not rebuilt while someone has it open, unless the thing to show isn't listed yet
+      if (html !== sel._html && (document.activeElement !== sel || ![...sel.options].some((o) => o.value === want))) { sel.innerHTML = html; sel._html = html; }
+      if (sel.value !== want) sel.value = want;
+    };
+    const chats = [...this.ai.chats].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    fill(chatSel, [...(cur ? [] : [['', chats.length ? 'New chat (not sent yet)' : 'No chats yet']]),
+      ...chats.map((c) => [c.id, `${c.messages.at(-1)?.live || this.ai.busy?.chatId === c.id ? '● ' : ''}${c.local ? '🔒 ' : ''}${c.title || 'New chat'} · ${talkDate(c.updated)}`])], cur?.id || '');
+    const more = this.body.querySelector('[data-mc-more]'); more.dataset.id = cur?.id || ''; more.disabled = !cur;
+    const subs = subchats(cur); const listed = new Set(subs.map((s) => s.id));
+    const live = new Set((this.dialogues || []).filter((d) => d.active).map((d) => d.id));
+    const opts = subs.map((s) => [s.id, `${live.has(s.id) ? '● ' : '↳ '}${s.title} · ${s.messages.length} msg`]);
+    // conversations running now that no saved chat has yet (just started, or a scheduled run)
+    for (const d of this.dialogues || []) if (d.active && !listed.has(d.id)) { listed.add(d.id); opts.push([d.id, `● Live: ${d.fromTitle || d.from} ↔ ${d.toTitle || d.to}`]); }
+    if (this.sub && !listed.has(this.sub.id)) opts.push([this.sub.id, 'Agent conversation']);
+    const subSel = this.body.querySelector('[data-mc-sub]');
+    subSel.classList.toggle('hidden', !opts.length);
+    fill(subSel, [['', `Main chat${subs.length ? ` (${subs.length} agent conversation${subs.length === 1 ? '' : 's'} below)` : ''}`], ...opts], this.sub?.id || '');
+  }
+  paintSubView() {
+    const view = this.body?.querySelector('.mc-subview'); if (!view) return;
+    const msgs = this.body.querySelector('.mc-msgs');
+    view.classList.toggle('hidden', !this.sub); msgs.classList.toggle('hidden', !!this.sub);
+    if (!this.sub) { this.body.querySelector('.mc-subjump').classList.add('hidden'); view.dataset.id = ''; return; }
+    const opened = view.dataset.id !== this.sub.id;
+    if (opened) { view.innerHTML = ''; view.dataset.id = this.sub.id; }
+    paintTurns(view, this.talkData(this.sub, this.ai.md).htmls);
+    if (opened) view._toBottom();
+  }
+  async fetchSub() {
+    const s = this.sub; if (!s) return;
+    try { s.remote = (await this.ai.api(`/api/dialogues?id=${encodeURIComponent(s.id)}`)).dialogue; } catch { /* the saved copy shows */ }
+    if (this.sub === s) this.paintSubView();
   }
   paintBusy() {
     const busy = !!this.ai.busy;
@@ -547,63 +710,95 @@ export class MissionControl {
     if (ai.busy) return toast('Wait for the current answer, or press Stop');
     const ta = this.body.querySelector('.mc-comp textarea'); const text = ta.value.trim(); if (!text && !ai.attach.length) return;
     const c = this.con(this.state.agent) || this.con('flight');
-    const model = this.chatModel(c); if (!model) return toast(`${c.title} has no model to answer with`, 'err');
-    let chat = ai.chat();
-    if (!chat || chat.mission !== c.id) { chat = { id: uid(), title: '', model, mission: c.id, messages: [], updated: Date.now() }; ai.chats.unshift(chat); ai.chatId = chat.id; }
-    chat.model = model;
-    chat.messages.push({ role: 'user', content: text, ...(ai.attach.length ? { images: ai.attach } : {}), at: Date.now() });
+    const model = this.chatModel(c); if (!model && !(ai.chat() && !ai.chat().mission)) return toast(`${c.title} has no model to answer with`, 'err');
+    // the chat on screen is the one that gets the message; a plain-model chat carries on with its own model
+    let chat = ai.chat(); const plain = !!chat && !chat.mission;
+    if (!plain && chat?.mission !== c.id) { chat = { id: uid(), title: '', model, mission: c.id, messages: [], updated: Date.now(), share: true, by: ai.me?.name || '' }; ai.chats.unshift(chat); ai.chatId = chat.id; }
+    chat.model = plain ? this.body.querySelector('.mc-pick [data-model]').value || chat.model : model;
+    chat.messages.push({ role: 'user', content: text, ...(ai.attach.length ? { images: ai.attach } : {}), at: Date.now(), ...(ai.me?.name ? { by: ai.me.name } : {}) });
     if (!chat.title) chat.title = `${c.title}: ${(text || 'Picture').replace(/\s+/g, ' ').slice(0, 50)}`;
     ta.value = ''; ai.grow(ta); ai.attach = []; ai.paintAttach();
-    this.pushHistory(`YOU → ${c.title}`, text);
-    const p = ai.run(chat); this.paintBusy(); await p; this.paintBusy(); this.paintSide();
+    this.sub = null; this.fresh = false; this.paintSubView();
+    this.pushHistory(`YOU → ${plain ? chat.title : c.title}`, text);
+    const p = ai.run(chat); this.paintBusy(); this.paintPicker(); await p; this.paintBusy(); this.paintSide();
   }
+  // what changes with the crew's state: FLIGHT's roster (if its inspector is open) and the Send/Stop buttons
   paintSide() {
-    const box = this.body?.querySelector('.mc-roster'); if (!box) return;
-    const tel = this.view();
-    const scroll = box.scrollTop;
-    box.innerHTML = this.consoles().map((c) => {
+    this.inspectRefresh();
+    this.paintBusy();
+  }
+  // FLIGHT's assignment roster: everyone it can talk to, what their position is, and what they're doing
+  rosterHTML(tel) {
+    return `<div class="mc-assignees"><div class="mc-sub">Assignment roster</div><div class="mc-roster">${this.consoles().filter((c) => c.id !== 'flight').map((c) => {
       const st = this.status(c, tel); const ms = this.modelsOf(c, tel);
       const sched = (tel?.schedules || []).filter((s) => s.console === c.id && s.active);
       const tps = ms.map((m) => this.lastTps[m.id]).find(Boolean);
       const ticker = st.detail || (tps ? `${tps} tok/s last reply` : c.speed || '');
-      return `<button class="mc-ri" style="scroll-snap-align:start" data-mc="inspect" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rt">${esc(ticker)}</span></button>`;
-    }).join('');
-    this.fitRoster(scroll);
-    this.paintBusy();
+      return `<button class="mc-ri" data-mc="roster-pick" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rpos">${esc(this.profileOf(c.id).assignment || c.role || 'No assignment yet')}</span>${ticker ? `<span class="mc-rt">${esc(ticker)}</span>` : ''}</button>`;
+    }).join('')}</div></div>`;
   }
-  // the list scrolls; trim its height to whole entries so the bottom one is never sliced
-  fitRoster(scroll) {
-    const box = this.body?.querySelector('.mc-roster'); if (!box) return;
-    const at = scroll ?? box.scrollTop;
-    Object.assign(box.style, { maxHeight: '', gridAutoRows: 'max-content', scrollSnapType: 'y mandatory' });
-    const room = box.clientHeight, items = [...box.children];
-    if (room && items.length && box.scrollHeight > room + 1) {
-      const top = items[0].getBoundingClientRect().top; let whole = 0;
-      for (const el of items) { const b = el.getBoundingClientRect().bottom - top; if (b <= room + 0.5) whole = b; }
-      if (whole) box.style.maxHeight = `${Math.ceil(whole)}px`;
+  showProfile(id) {
+    const c = this.con(id); if (!c) return;
+    const p = this.profileOf(c.id);
+    const body = h(`<div class="form mc-profile">${PROFILE_FIELDS.map(([k, l, hint]) => `<label>${l}<textarea data-p="${k}" rows="${k === 'skills' ? 4 : 3}" placeholder="${esc(hint)}">${esc(p[k])}</textarea></label>`).join('')}
+      <p class="muted sm">${esc(c.title)} is told this whenever you brief it from Mission Control (and in tasks you schedule from now on). FLIGHT also sees the crew's main assignments. Saved on this device.</p></div>`);
+    const done = (msg) => { this.save(); this.inspectRefresh(true); toast(msg, 'ok'); };
+    modal(`${c.title} · profile`, body, { wide: true, actions: [
+      { label: 'Reset to default', action: () => { delete this.state.profiles[c.id]; done('Back to the default profile'); } },
+      { label: 'Cancel' },
+      { label: 'Save', primary: true, action: () => { this.state.profiles[c.id] = Object.fromEntries([...body.querySelectorAll('[data-p]')].map((x) => [x.dataset.p, x.value.trim()])); done('Profile saved'); } },
+    ] });
+  }
+
+  // ------------------------------------------------------------ who is talking to whom
+  // Two sources. Agent-to-agent conversations come from the gateway (/api/dialogues). SYSOPS is not an
+  // agent that can be asked (the gateway treats "sysops" as FLIGHT itself): a local model reaches it by
+  // running terminal steps, which never create a conversation. So those become links of their own here.
+  links() {
+    const talks = (this.dialogues || []).filter((d) => d.active);
+    for (const [who, t] of this._term || []) {
+      if (Date.now() - t.at > TERM_LINGER) { this._term.delete(who); continue; }
+      const title = this.con(who)?.title || who.toUpperCase();
+      talks.push({ id: `term-${who}`, from: who, to: 'sysops', fromTitle: title, toTitle: 'SYSOPS', active: true, terminal: true,
+        log: [{ who, title, text: `${t.waiting ? 'Waiting for Allow: ' : ''}${t.text}`, at: t.at }] });
     }
-    box.scrollTop = at;
+    return talks.slice(0, 6);
+  }
+  noteTerminal(who, text, waiting) {
+    (this._term ??= new Map()).set(who, { at: Date.now(), text: String(text || 'running a terminal step').slice(0, 600), waiting: !!waiting });
+  }
+  noteActivity(tel) {
+    for (const a of tel?.activity || []) {
+      if (a.console !== 'sysops') continue;
+      // an asked agent's job names it in `to`; a person's own chat is known by its model
+      this.noteTerminal(this._localAgent(a.kind === 'ask' ? a.to : a.model) || 'flight', a.detail, a.waiting);
+    }
+  }
+  // the home-PC console behind an agent id or model id; null for cloud agents
+  _localAgent(id) {
+    if (!id) return null;
+    const c = CREW.find((x) => x.alias && x.chat && (x.id === (OLD_IDS[id] || id) || x.alias.includes(id) || this.modelsOf(x).some((m) => m.id === id)));
+    return c?.id || null;
   }
 
   // ------------------------------------------------------------ dialogue bubbles
   paintDialogues() {
     const el = this.body?.querySelector('.mc-dlg'); if (!el) return;
-    const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
-    if (!ds.length) { el.classList.add('hidden'); el.innerHTML = ''; this._dlgHTML = ''; this._activeDlg = []; return; }
+    const ds = this.links();
+    if (!ds.length) { el.classList.add('hidden'); el.innerHTML = ''; this._dlgHTML = ''; return; }
     el.classList.remove('hidden');
-    this._activeDlg = ds.map((d) => this._dlgAnchors(d));
     const html = ds.map((d, i) => {
-      const last = d.log?.[d.log.length - 1]; if (!last) return '';
+      const last = d.log?.[d.log.length - 1] || {}; // a conversation with nothing logged yet still shows
       const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
       const fromName = from?.title || d.fromTitle || String(d.from || '').toUpperCase().slice(0, 12);
       const toName = to?.title || d.toTitle || String(d.to || '').toUpperCase().slice(0, 12);
       const isQuestion = /(\?|ask|question|need|can you|could you|please|help|review)/i.test(last.text || '');
       const emoji = isQuestion ? '❓' : '💬';
-      const text = String(last.text || '').slice(0, 120);
+      const text = String(last.text || '…').slice(0, 120);
       return `<div class="mc-dlg-bubble" data-mc="dlg" data-id="${esc(d.id)}" data-idx="${i}" role="button" tabindex="0" aria-label="Read the conversation between ${esc(fromName)} and ${esc(toName)}">
         <div class="mc-dlg-head"><span class="mc-dlg-from">${esc(fromName)}</span><span class="mc-dlg-arrow">→</span><span class="mc-dlg-to">${esc(toName)}</span><span class="mc-dlg-emoji">${emoji}</span></div>
         <div class="mc-dlg-text">${esc(text)}</div>
-        <div class="mc-dlg-meta">${d.turns || 0} turn${(d.turns || 0) === 1 ? '' : 's'}</div>
+        <div class="mc-dlg-meta">${d.terminal ? 'terminal' : `${d.turns || 0} turn${(d.turns || 0) === 1 ? '' : 's'}`}</div>
       </div>`;
     }).join('');
     // only redrawn when it changed, so a tap isn't lost to a repaint
@@ -676,39 +871,55 @@ export class MissionControl {
   closeTalk() { this.talk = null; this.body?.querySelector('.mc-talk')?.classList.add('hidden'); }
   async fetchTalk() {
     const t = this.talk; if (!t) return;
+    if (t.id.startsWith('term-')) return this.paintTalk(); // made on this page: the gateway has no copy
     try { t.remote = (await this.ai.api(`/api/dialogues?id=${encodeURIComponent(t.id)}`)).dialogue; } catch { /* the gateway forgot it (restart), or offline: the saved copy shows */ }
     if (this.talk === t) this.paintTalk();
   }
   // Turns come from the saved chat or from the home PC, whichever has more; the answer being written right now
-  // comes from the reply this page is streaming.
-  paintTalk() {
-    const t = this.talk; const el = this.body?.querySelector('.mc-talk'); if (!t || !el) return;
+  // comes from the reply this page is streaming. t: { id, remote }. Used by the popup and the side panel.
+  talkData(t, format) {
     let saved = null;
     for (const c of this.ai.chats) { saved = subchats(c).find((s) => s.id === t.id); if (saved) break; }
-    const r = t.remote; const listed = (this.dialogues || []).find((d) => d.id === t.id);
+    const r = t.remote; const live = this.links().find((d) => d.id === t.id);
+    if (live?.terminal) t.link = live; // kept, so the popup still reads after the link goes dark
+    const listed = live || t.link || (this.dialogues || []).find((d) => d.id === t.id);
     const from = r?.from || saved?.from || listed?.from, to = r?.to || saved?.to || listed?.to;
     const fromName = r?.fromTitle || saved?.fromName || listed?.fromTitle || String(from || '').toUpperCase();
     const toName = r?.toTitle || saved?.toName || listed?.toTitle || String(to || '').toUpperCase();
-    const remote = (r?.log || []).map((x) => ({ who: x.who, name: x.title, text: x.text, at: x.at, error: x.error }));
-    const turns = saved && saved.messages.length >= remote.length ? [...saved.messages] : remote;
+    const remote = (r?.log || listed?.log || []).map((x) => ({ who: x.who, name: x.title, text: x.text, at: x.at, error: x.error }));
+    const turns = listed?.terminal ? listed.log.map((x) => ({ who: x.who, name: x.title, text: x.text, at: x.at }))
+      : saved && saved.messages.length >= remote.length ? [...saved.messages] : remote;
     const step = this.ai.busy?.reply?.parts?.find((p) => p.t === 'tool' && p.conversation === t.id && p.state === 'running');
-    const active = !!(step || r?.active);
+    const active = !!(step || r?.active || live?.terminal);
     if (step?.output && turns.at(-1)?.who !== to) turns.push({ who: to, name: toName, text: step.output.slice(-8000), live: true });
-    el.querySelector('.mc-talk-t').textContent = from ? `${fromName} ↔ ${toName}` : 'Conversation';
-    const st = el.querySelector('.mc-talk-st');
-    st.textContent = active ? '● live' : turns.length ? 'finished' : ''; st.classList.toggle('live', active);
-    const htmls = turns.map((x) => turnHTML(x, from));
+    const htmls = turns.map((x) => turnHTML(x, from, format));
     if (active && !turns.at(-1)?.live && turns.at(-1)?.who !== to) htmls.push(`<div class="talk-wait">${esc(toName)} is working…</div>`);
-    paintTurns(el.querySelector('.mc-talk-b'), htmls.length ? htmls : ['<div class="talk-wait">Loading…</div>']);
+    return { title: from ? `${fromName} ↔ ${toName}` : 'Conversation', active, turns, htmls: htmls.length ? htmls : ['<div class="talk-wait">Loading…</div>'] };
+  }
+  paintTalk() {
+    const t = this.talk; const el = this.body?.querySelector('.mc-talk'); if (!t || !el) return;
+    const d = this.talkData(t);
+    el.querySelector('.mc-talk-t').textContent = d.title;
+    const st = el.querySelector('.mc-talk-st');
+    st.textContent = d.active ? '● live' : d.turns.length ? 'finished' : ''; st.classList.toggle('live', d.active);
+    paintTurns(el.querySelector('.mc-talk-b'), d.htmls);
   }
   _resolveAgent(id) {
     const mapped = OLD_IDS[id] || id;
-    return this.con(mapped) || this.consoles().find((c) => c.id === mapped || c.modelId === id);
+    return this.con(mapped) || this.consoles().find((c) => c.id === mapped || c.modelId === id) || this.con(this._localAgent(id));
+  }
+  // where a conversation line ends for an agent: above its desk, or on its light for a specialist.
+  // With no desk to point at, the middle of its room; a specialist we don't list ends at its director.
+  _anchor(id) {
+    const c = this._resolveAgent(id) || CREW.find((x) => x.director && String(id).startsWith(`${x.director}:`));
+    if (!c) return null;
+    const d = this.deskPos(c);
+    if (d) return { x: d.x + DESK.w / 2, y: d.y - 10 };
+    const r = this.roomRect(c.room) || ROOMS.caladan;
+    return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
   }
   _dlgAnchors(d) {
-    const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
-    const dp = (c) => c ? this.deskPos(c) : null;
-    return { from: dp(from), to: dp(to), color: from?.color || '#e8edf2' };
+    return { from: this._anchor(d.from), to: this._anchor(d.to), color: this._resolveAgent(d.from)?.color || '#e8edf2' };
   }
 
   // ------------------------------------------------------------ approval banner
@@ -741,11 +952,20 @@ export class MissionControl {
     const acts = {
       side: () => { this.state.sidebar = !this.state.sidebar; this.save(); this.body.querySelector('.mc').classList.toggle('mc-collapsed', !this.state.sidebar); this.body.querySelector('.mc-expand').classList.toggle('hidden', this.state.sidebar); this.body.querySelector('.mc-sidetoggle').textContent = this.state.sidebar ? '⇥' : '⇤'; setTimeout(() => this.resize(), 260); },
       fit: () => this.fit(),
-      scene: () => this.setScene(this.scene === 'business' ? 'main' : 'business'),
       demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
-      'roster-t': () => { this.state.rosterOpen = !this.state.rosterOpen; this.save(); this.body.querySelector('.mc-roster').classList.toggle('hidden', !this.state.rosterOpen); t.querySelector('i').textContent = this.state.rosterOpen ? '▾' : '▸'; this.fitRoster(); },
-      'chat-t': () => { this.state.chatOpen = !this.state.chatOpen; this.save(); this.body.querySelector('.mc-chatbody').classList.toggle('hidden', !this.state.chatOpen); this.body.querySelector('.mc-chat-sec').classList.toggle('shut', !this.state.chatOpen); t.querySelector('i').textContent = this.state.chatOpen ? '▾' : '▸'; },
-      newchat: () => { this.openChat(true); this.body.querySelector('.mc-comp textarea').focus(); },
+      'chat-t': () => {
+        this.state.chatOpen = !this.state.chatOpen; this.save();
+        this.body.querySelector('.mc-chat-sec').classList.toggle('hidden', !this.state.chatOpen);
+        t.classList.toggle('on', this.state.chatOpen); t.setAttribute('aria-pressed', this.state.chatOpen);
+        if (this.state.chatOpen) { this.paintMain(); this.paintChatView(); }
+      },
+      'sub-latest': () => this.latest(),
+      'roster-pick': () => { // picks who "Talk to" briefs (if it can chat) and shows that console
+        if (this.con(id)?.chat) { this.state.agent = id; this.save(); this.fillAgents(); this.manualPick(); this.openChat(); }
+        this.inspect(id);
+      },
+      profile: () => this.showProfile(id),
+      newchat: () => { if (!this.state.chatOpen) this.click({ target: this.body.querySelector('[data-mc=chat-t]') }); this.manualPick(); this.openChat(true); this.body.querySelector('.mc-comp textarea').focus(); },
       send: () => this.send(),
       inspect: () => this.inspect(id),
       allow: () => this.answer(id, true), deny: () => this.answer(id, false),
@@ -753,7 +973,7 @@ export class MissionControl {
       'unload-pick': () => this.unloadPick(), flush: () => this.flush(),
       'drawer-x': () => this.closeDrawer(),
       load: () => this.modelAction(id, 'load'), unload: () => this.modelAction(id, 'unload'),
-      talk: () => { this.state.agent = id; this.save(); if (!this.state.sidebar) this.click({ target: this.body.querySelector('[data-mc=side]') }); this.fillAgents(); this.openChat(); this.closeDrawer(); this.body.querySelector('.mc-comp textarea')?.focus(); },
+      talk: () => { this.state.agent = id; this.save(); if (!this.state.sidebar) this.click({ target: this.body.querySelector('[data-mc=side]') }); if (!this.state.chatOpen) this.click({ target: this.body.querySelector('[data-mc=chat-t]') }); this.fillAgents(); this.manualPick(); this.openChat(); this.closeDrawer(); this.body.querySelector('.mc-comp textarea')?.focus(); },
       tab: () => this.ai.setTab(id),
       'sched-for': () => { this.closeDrawer(); this.showScheduler({ console: id }); },
       'edit-con': () => { this.closeDrawer(); this.showBuilder(id); },
@@ -787,7 +1007,7 @@ export class MissionControl {
 
   // ------------------------------------------------------------ inspector drawer
   inspect(id) { this.drawerId = id; this.inspectRefresh(true); }
-  closeDrawer() { this.drawerId = null; this.body.querySelector('.mc-drawer').classList.add('hidden'); }
+  closeDrawer() { this.drawerId = null; const d = this.body.querySelector('.mc-drawer'); d.classList.add('hidden'); d.classList.remove('mc-flight'); }
   inspectRefresh(force) {
     const d = this.body?.querySelector('.mc-drawer'); if (!d || !this.drawerId) return;
     if (!force && d.classList.contains('hidden')) return;
@@ -796,7 +1016,8 @@ export class MissionControl {
     const owns = CAPS.filter(([k]) => (this.state.assign[k] || '').split(':')[0] === c.id).map(([, l]) => l);
     const sched = (tel?.schedules || []).filter((s) => s.console === c.id);
     const remote = (c.remote || []).map((id) => tel?.remote?.find((r) => r.id === id)).filter(Boolean);
-    d.innerHTML = `<div class="mc-dh"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="muted">${esc(c.name)}</span><button class="icon-btn" data-mc="drawer-x" title="Close">✕</button></div>
+    const profile = this.profileOf(c.id);
+    const html = `<div class="mc-dh"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="muted">${esc(c.name)}</span><button class="icon-btn" data-mc="drawer-x" title="Close">✕</button></div>
       <p class="sm">${esc(c.custom ? c.prompt?.slice(0, 200) || 'Custom console' : c.role)}</p>
       ${(c.station || c.director) && st.key === 'offline' ? `<p class="sm mc-warn">${(c.provider || c.director) === 'gemini' ? (st.label === 'Sign in needed' ? 'Gemini is not signed in on the home PC. Sign in once by running agy there (Antigravity CLI) and choosing Google sign-in.' : 'Antigravity CLI is not answering on the home PC.') : 'Claude Code is not installed where the gateway expects it.'}</p>` : ''}
       <div class="mc-kv"><span>Status</span><b>${esc(st.label)}</b>${st.detail ? `<span>Now</span><b class="mc-wrap">${esc(st.detail)}</b>` : ''}
@@ -804,18 +1025,24 @@ export class MissionControl {
         ${ms.length ? `<span>VRAM</span><b>${ms.map((m) => `${GB(m.gpuMB)} GB`).join(' + ')}</b>` : ''}
         ${c.station ? `<span>Kind</span><b>${esc(KIND_LABEL[c.station.kind] || 'Task')}</b>${c.station.model ? `<span>Model</span><b>${c.provider === 'gemini' ? 'Gemini' : 'Claude'} ${esc(c.station.model[0].toUpperCase() + c.station.model.slice(1))}</b>` : ''}<span>Tools</span><b>${esc(c.station.work ? (this.view()?.claudeWork ? 'files and commands in the workspace; risky steps wait for Allow' : 'none for this account (no terminal access)') : c.station.images ? 'draws pictures into its own folder' : c.station.id === 'neon' ? 'none: FLIGHT/SYSOPS proxy and apply its changes' : c.provider === 'claude' ? 'web search and web pages' : 'Google Search')}</b>` : ''}
         ${c.custom ? `<span>Backed by</span><b>${esc(c.model)}</b><span>Tools</span><b>${[c.perms?.terminal && 'terminal', c.perms?.delegate && 'hand-offs'].filter(Boolean).join(', ') || 'none'}</b>` : ''}
-        ${owns.length ? `<span>Owns</span><b>${esc(owns.join(', '))}</b>` : ''}</div>
+        ${owns.length ? `<span>Owns</span><b>${esc(owns.join(', '))}</b>` : ''}
+        ${PROFILE_FIELDS.map(([k, l]) => (profile[k] ? `<span>${k === 'assignment' ? 'Assignment' : l}</span><b class="mc-wrap mc-pre">${esc(profile[k])}</b>` : '')).join('')}</div>
+      ${c.id === 'flight' ? this.rosterHTML(tel) : ''}
       ${ms.length ? `<div class="mc-models">${ms.map((m) => `<div class="mc-mrow"><i class="mc-dot ${m.state === 'ready' ? 'ready' : m.state === 'starting' ? 'swapping' : 'sleep'}"></i><span>${esc(m.name)}</span><small>${esc(m.state)}</small>${m.state === 'ready' || m.state === 'starting' ? `<button class="btn sm" data-mc="unload" data-id="${esc(m.id)}">Unload</button>` : `<button class="btn sm" data-mc="load" data-id="${esc(m.id)}">Load</button>`}</div>`).join('')}</div>` : ''}
       ${remote.length ? `<div class="mc-models">${remote.map((r) => `<div class="mc-mrow"><i class="mc-dot ${r.inFlight ? 'busy' : st.key === 'offline' ? 'offline' : 'cloud'}"></i><span>${esc(r.name)}</span><small>${r.inFlight ? `${r.inFlight} in flight` : st.key === 'offline' ? 'offline' : 'ready'}</small></div>`).join('')}</div>` : ''}
       ${sched.length ? `<div class="mc-sub">Scheduled</div>${sched.map((s) => `<div class="sm">⏱ ${esc(s.name)} · ${s.running ? 'running now' : s.nextRun && s.active ? until(s.nextRun) : 'paused'}</div>`).join('')}` : ''}
       ${c.director ? `<div class="mc-sub">Specialists</div><div class="mc-models">${this.stationConsoles(tel).filter((x) => x.provider === c.director).map((x) => { const s = this.status(x, tel); return `<button class="mc-ri" data-mc="inspect" data-id="${esc(x.id)}"><i class="mc-dot ${s.key}"></i><b>${esc(x.title)}</b><span class="mc-rs">${esc(s.label)}</span></button>`; }).join('')}</div>` : ''}
       <div class="mc-dact">
+        <button class="btn sm" data-mc="profile" data-id="${esc(c.id)}">Edit profile</button>
         ${c.chat && !c.partner ? `<button class="btn primary sm" data-mc="talk" data-id="${esc(c.id)}">Chat with ${esc(c.title)}</button>` : ''}
         ${c.tab ? `<button class="btn sm" data-mc="tab" data-id="${c.tab}">Open ${c.tab === 'image' ? 'Pictures' : c.tab === 'video' ? 'Video' : 'Voice'}</button>` : ''}
         ${c.terminal ? '<button class="btn sm" data-mc="log">Terminal log</button>' : ''}
         ${c.chat && !c.partner ? `<button class="btn sm" data-mc="sched-for" data-id="${esc(c.id)}">Schedule a task</button>` : ''}
         ${c.custom ? `<button class="btn sm" data-mc="edit-con" data-id="${esc(c.id)}">Edit</button>` : ''}
       </div>`;
+    // redrawn only when it changed, so the 3 s poll doesn't swallow a tap or jump the roster
+    if (force || d._html !== html) { const at = d.dataset.id === c.id ? d.scrollTop : 0; d.innerHTML = html; d._html = html; d.dataset.id = c.id; d.scrollTop = at; }
+    d.classList.toggle('mc-flight', c.id === 'flight');
     d.classList.remove('hidden');
   }
 
@@ -1082,8 +1309,8 @@ export class MissionControl {
     this.cam.z = z; this.cam.x = sx - wx * z; this.cam.y = sy - wy * z;
   }
   bounds() {
-    if (this.scene === 'business') return bizBounds();
-    let x2 = ROOMS.caladan.w + 8, y2 = ROOMS.caladan.h + 8; // the shell, media wing included; custom rooms extend it below
+    const biz = bizBounds(); // Caladan and the Business Building side by side; custom rooms extend the world below
+    let x2 = biz.x + biz.w, y2 = Math.max(ROOMS.caladan.h + 8, biz.y + biz.h);
     this.state.rooms.forEach((r) => { const rr = this.roomRect(r.id); x2 = Math.max(x2, rr.x + rr.w + 8); y2 = Math.max(y2, rr.y + rr.h + 8); });
     return { x: -8, y: -8, w: x2 + 8, h: y2 + 8 };
   }
@@ -1097,15 +1324,12 @@ export class MissionControl {
     const cv = this.canvas; if (!cv?.isConnected) return; const r = cv.parentElement.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1;
     cv.width = Math.max(1, Math.round(r.width * dpr)); cv.height = Math.max(1, Math.round(r.height * dpr)); cv.style.width = `${r.width}px`; cv.style.height = `${r.height}px`;
     if (!this.cam.fitted || this._lastW !== Math.round(r.width)) this.fit(); this._lastW = Math.round(r.width);
-    this.fitRoster();
     // keep a dragged dialogue strip / conversation popup inside the (possibly smaller) world
     this._applyPos(this.body?.querySelector('.mc-dlg'), 'dlgPos');
     this._applyPos(this.body?.querySelector('.mc-talk'), 'talkPos');
   }
   // what is under a world point
   hit(p) {
-    if (this.scene === 'business') return bizHit(p, inR, this.registry);
-    if (inR(p, BIZ_DOOR)) return { kind: 'biz-enter', tip: 'Business Building: click to go in' };
     for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider)) {
       if (inR(p, { x: q.x - q.g / 2, y: q.y - q.g / 2, w: q.s + q.g, h: q.s + q.g })) return { kind: 'console', id: q.c.id };
     }
@@ -1117,15 +1341,13 @@ export class MissionControl {
     }
     if (inR(p, BOARD)) return { kind: 'board' };
     if (inR(p, CORE)) return { kind: 'core' };
-    return null;
+    return bizHit(p, inR, this.registry);
   }
   tap(p) {
     const t = this.hit(p); if (!t) return;
     if (t.kind === 'console') this.inspect(t.id);
     else if (t.kind === 'board') this.showBoard();
     else if (t.kind === 'core') this.coreInfo();
-    else if (t.kind === 'biz-enter') this.setScene('business');
-    else if (t.kind === 'biz-exit') this.setScene('main');
     else if (t.kind === 'biz-ideas') showIdeas(this.registry);
     else if (t.kind === 'biz-station') showStation(t.id, this.registry);
   }
@@ -1159,7 +1381,6 @@ export class MissionControl {
     const tel = this.view();
     const ui = { fs: clamp(7.4 / this.cam.z, 8, 13.5), ss: clamp(6.4 / this.cam.z, 6.5, 11.5) }; // labels keep a readable size on screen
     const kit = { px, spr, label, roomArt, room };
-    if (this.scene === 'business') return drawBusiness(ctx, kit, { reg: this.registry, now, ss: ui.ss, art: artReady(), version: ART_VERSION });
     const stations = this.stationConsoles();
     const bayBusy = (p) => stations.some((c) => c.provider === p && ['busy', 'waiting'].includes(this.status(c, tel).key));
     const spaceBusy = bayBusy('claude'), geminiOn = this.partnerState('gemini', tel) === 'ready';
@@ -1171,6 +1392,8 @@ export class MissionControl {
     // rooms: the shell (Caladan), the media wing inside it, and any custom rooms
     const art = artReady();
     for (const id of ['caladan', 'media', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
+    drawBusiness(ctx, kit, { reg: this.registry, now, ss: ui.ss, art, version: ART_VERSION });
+    drawWalkway(ctx, kit, ui.ss, now); // joins the two buildings
     // the wing's walls get a trim edge, and a doorway through the west one
     const wing = ROOMS.media; ctx.strokeStyle = wing.trim; ctx.lineWidth = 1.5; ctx.strokeRect(wing.x - 4, wing.y - 4, wing.w + 8, wing.h + 8);
     px(ctx, WING_DOOR.x - 8, WING_DOOR.y - 24, 16, 48, '#2a3045'); // the opening, with a post at each end
@@ -1181,7 +1404,6 @@ export class MissionControl {
     spr(ctx, 'facilities', 'charge_pad', CHARGING.x, CHARGING.y, 42) || px(ctx, CHARGING.x, CHARGING.y, 42, 26, '#1a2a3a');
     spr(ctx, 'facilities', 'airlock', AIRLOCK.x, AIRLOCK.y, 50) || px(ctx, AIRLOCK.x, AIRLOCK.y, 50, 42, '#2b3550');
     spr(ctx, 'facilities', 'coffee', COFFEE.x, COFFEE.y, 42) || px(ctx, COFFEE.x, COFFEE.y, 42, 26, '#3a2a1a');
-    drawBizDoor(ctx, kit, ui.ss, now); // west wall: into the Business Building
     // caladan furniture
     const lead = CREW.find((c) => c.elevated); platform(ctx, lead.x - 34, lead.y - 8, 148, 126); // FLIGHT's raised dais
     if (art) { decor(ctx); spr(ctx, 'props', 'crate', 450, 434, 28); spr(ctx, 'props', 'fern', 594, 424, 30); }
@@ -1202,7 +1424,7 @@ export class MissionControl {
     // the specialists: one status light each, under their director
     for (const provider of Object.keys(PARTNER)) for (const q of this.pipLayout(provider, stations)) pip(ctx, q, this.status(q.c, tel).key, now);
     // dialogue connection lines between talking agents
-    this.drawDialogueLines(ctx, tel, now);
+    this.drawDialogueLines(ctx, now);
     // room titles last, so they sit above everything
     const title = (x, y, text, color) => (art ? label(ctx, x, y, text, color, ui.ss) : label(ctx, x, y, text, '#9fb3d9', ui.ss, true));
     title(8, 8, ROOMS.caladan.name, ROOMS.caladan.trim);
@@ -1210,25 +1432,28 @@ export class MissionControl {
     title(wing.x + (wing.w - ctx.measureText(wing.name).width) / 2, wing.y + 8, wing.name, wing.trim);
     for (const r of this.state.rooms.map((x) => this.roomRect(x.id))) title(r.x + 12, r.y + 6, r.name, r.trim);
   }
-  drawDialogueLines(ctx, tel, now) {
-    const ds = (this.dialogues || []).filter((d) => d.active).slice(0, 3);
-    for (const d of ds) {
-      const from = this._resolveAgent(d.from); const to = this._resolveAgent(d.to);
-      if (!from || !to) continue;
-      const pf = this.deskPos(from), pt = this.deskPos(to);
-      if (!pf || !pt) continue;
-      // draw a dashed line from desk to desk with a traveling packet
-      const mx = (pf.x + pt.x) / 2, my = Math.min(pf.y, pt.y) - 30;
-      ctx.lineWidth = 1.5; ctx.strokeStyle = `${from.color || '#e8edf2'}66`;
-      ctx.setLineDash([4, 4]); ctx.lineDashOffset = -now / 60;
-      ctx.beginPath(); ctx.moveTo(pf.x + 40, pf.y - 10); ctx.quadraticCurveTo(mx, my, pt.x + 40, pt.y - 10); ctx.stroke();
+  // every pair gets the same treatment, in the asker's color: a glow at both ends, a dashed arc and a packet
+  drawDialogueLines(ctx, now) {
+    for (const { from: a, to: b, color } of this.links().map((d) => this._dlgAnchors(d))) {
+      if (!a || !b) continue; // an agent we can't place: its bubble still shows
+      const mx = (a.x + b.x) / 2, my = Math.min(a.y, b.y) - 30;
+      const arc = () => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, b.x, b.y); ctx.stroke(); };
+      ctx.save();
+      for (const p of [a, b]) {
+        const g = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, 18); g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.4 + 0.2 * Math.sin(now / 180);
+        ctx.fillStyle = g; ctx.fillRect(p.x - 18, p.y - 18, 36, 36);
+      }
+      ctx.restore();
+      ctx.lineWidth = 5; ctx.strokeStyle = `${color}33`; arc(); // soft glow under the line
+      ctx.lineWidth = 1.5; ctx.strokeStyle = `${color}cc`;
+      ctx.setLineDash([4, 4]); ctx.lineDashOffset = -now / 60; arc();
       ctx.setLineDash([]);
       // traveling packet
-      const t = (now % 2000) / 2000;
-      const t2 = 1 - t;
-      const bx = t2 * t2 * (pf.x + 40) + 2 * t2 * t * mx + t * t * (pt.x + 40);
-      const by = t2 * t2 * (pf.y - 10) + 2 * t2 * t * my + t * t * (pt.y - 10);
-      px(ctx, bx - 2, by - 2, 4, 4, from.color || '#e8edf2');
+      const t = (now % 2000) / 2000, t2 = 1 - t;
+      const bx = t2 * t2 * a.x + 2 * t2 * t * mx + t * t * b.x;
+      const by = t2 * t2 * a.y + 2 * t2 * t * my + t * t * b.y;
+      px(ctx, bx - 2, by - 2, 4, 4, color);
       px(ctx, bx - 1, by - 1, 2, 2, '#fff');
     }
   }

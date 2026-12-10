@@ -1,18 +1,19 @@
-// The Business Building: a second interior in the Mission Control world, entered through a door in
-// Caladan's west wall. It shows the business pipeline: the Think Farm's idea board and six stations,
+// The Business Building: the room next door to Caladan in the Mission Control world, joined to it by a
+// walkway so both are on one screen. It shows the business pipeline: the Think Farm's idea board and six stations,
 // drawn from a world-state snapshot. The only thing a person can change here is a Finance decision.
 import { esc, money } from './util.js';
 import { modal, h, toast } from './ui.js';
 
-// the door in Caladan (main-world pixels)
-export const BIZ_DOOR = { x: 0, y: 286, w: 72, h: 76 };
-
-// ------------------------------------------------------------------ layout (interior world pixels; one tile = 16)
-// Everything is placed from here, so positions can be nudged to match new shell art.
+// ------------------------------------------------------------------ layout (room pixels; one tile = 16)
+// Everything is placed from here, so positions can be nudged to match new shell art. Coordinates are
+// relative to the room's own corner; BIZ_OX / BIZ_OY put that corner in the world, right of Caladan
+// (640 wide) with an 8px gap between the two shells.
+const BIZ_OX = 648, BIZ_OY = 0;
 const ROOM = { x: 0, y: 0, w: 640, h: 480, wall: '#0c111c', trim: '#c9a24a', theme: 'b', floor: ['#161d2e', '#192134'] };
 const FARM = { x: 16, y: 64, w: 288, h: 288, color: '#43d17a' };
 const BOARD = { x: 28, y: 94, w: 264, h: 222 };
-const EXIT = { x: 288, y: 416, w: 64, h: 64 };
+const AIRLOCK = { x: 288, y: 416, w: 64, h: 64 }; // decoration: the building's own front door
+const WALKWAY = { y: 372, h: 48 }; // the opening to Caladan, below the Think Farm and clear of the media wing's desks
 // `key` is the station's entry in world-state.json
 export const STATIONS = [
   { id: 'B1', key: 'thinkFarm', name: 'THINK FARM', title: 'Think Farm console', x: 336, y: 80, w: 128, h: 96 },
@@ -32,7 +33,9 @@ const DECISION_KEY = 'hearth:biz-decisions';
 const MONO = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
 const LED = { off: '#4a5268', idle: '#7cc4ff', busy: '#ffb648', ok: '#43d17a', warn: '#f2c14e', fail: '#ff6b6b' };
 
-export const bizBounds = () => ({ x: -8, y: -8, w: ROOM.w + 16, h: ROOM.h + 16 });
+// the room in world pixels, and the area the camera has to take in for it
+export const bizRoom = () => ({ ...ROOM, x: BIZ_OX, y: BIZ_OY, name: 'BUSINESS BUILDING' });
+export const bizBounds = () => ({ x: BIZ_OX - 8, y: BIZ_OY - 8, w: ROOM.w + 16, h: ROOM.h + 16 });
 
 let shell = null;
 function shellArt(version) {
@@ -227,8 +230,8 @@ export function showStation(id, reg) {
 }
 
 // ------------------------------------------------------------------ hit testing
-export function bizHit(p, inR, reg) {
-  if (inR(p, EXIT)) return { kind: 'biz-exit', tip: 'Back to Caladan' };
+export function bizHit(world, inR, reg) {
+  const p = { x: world.x - BIZ_OX, y: world.y - BIZ_OY };
   if (inR(p, BOARD)) return { kind: 'biz-ideas', tip: 'The Big Board: click to read the ideas' };
   const s = STATIONS.find((q) => inR(p, q));
   if (s) return { kind: 'biz-station', id: s.id, tip: `${s.title} · ${reg?.world?.stations?.[s.key]?.label || 'no data yet'}` };
@@ -259,18 +262,23 @@ function wrap(ctx, str, width, size, max) {
   return lines;
 }
 
-// the door as seen from Caladan
-export function drawBizDoor(ctx, kit, ss, now) {
-  const { spr, px, label } = kit;
-  const x = 4, y = 292;
-  spr(ctx, 'facilities', 'door_closed', x, y, 46) || px(ctx, x, y, 46, 48, '#59627a');
-  px(ctx, x + 19, y - 4, 8, 3, Math.floor(now / 600) % 2 ? '#f2c14e' : '#7a6228'); // beacon over the door
-  label(ctx, x + 4, y + 52, 'BUSINESS ▸', ROOM.trim, ss);
+// the lit walkway through both walls (world pixels); draw it after both rooms
+export function drawWalkway(ctx, { px, label }, ss, now) {
+  const x = 624, w = BIZ_OX + 16 - x, y = BIZ_OY + WALKWAY.y, h = WALKWAY.h;
+  px(ctx, x, y, w, h, '#2a3045');
+  const step = Math.floor(now / 300) % 3;
+  for (let i = 0; i < 3; i++) px(ctx, x + 8 + i * 12, y + h / 2 - 3, 4, 6, i === step ? '#f2c14e' : '#7a6228'); // chasing floor lights
+  for (const jy of [y - 4, y + h]) { px(ctx, x, jy, w, 4, ROOM.trim); px(ctx, x, jy, w, 1, 'rgba(255,255,255,.25)'); }
+  ctx.font = `bold ${ss}px ${MONO}`;
+  const to = 'BUSINESS ▸';
+  label(ctx, x - ctx.measureText(to).width - 2, y - ss - 8, to, ROOM.trim, ss);
+  label(ctx, x + w + 6, y - ss - 8, '◂ CALADAN', '#7cc4ff', ss);
 }
 
 export function drawBusiness(ctx, kit, { reg, now, ss, art, version }) {
   const { px, spr, label, roomArt, room } = kit;
   const picture = shellArt(version);
+  ctx.save(); ctx.translate(BIZ_OX, BIZ_OY);
   if (picture) {
     ctx.imageSmoothingEnabled = true; ctx.drawImage(picture, ROOM.x, ROOM.y, ROOM.w, ROOM.h); ctx.imageSmoothingEnabled = false;
   } else placeholder();
@@ -285,15 +293,14 @@ export function drawBusiness(ctx, kit, { reg, now, ss, art, version }) {
   for (const s of STATIONS) station(ctx, kit, s, reg.world?.stations?.[s.key], art, now);
 
   label(ctx, 12, 12, 'BUSINESS BUILDING', ROOM.trim, ss);
-  const back = '◂ CALADAN'; ctx.font = `bold ${ss}px ${MONO}`;
-  label(ctx, EXIT.x + (EXIT.w - ctx.measureText(back).width) / 2, EXIT.y - ss - 2, back, '#7cc4ff', ss);
+  ctx.restore();
 
   function placeholder() {
     (art ? roomArt : room)(ctx, ROOM);
     px(ctx, 0, 40, ROOM.w, ROOM.h - 40, 'rgba(5,8,16,.28)'); // dim the floor to the control-room tone
-    // a walkway from the door up the middle
-    for (let y = 64; y < EXIT.y; y += 16) { px(ctx, 312, y, 16, 15, '#222b42'); px(ctx, 319, y + 4, 2, 7, '#c9a24a66'); }
-    spr(ctx, 'facilities', 'airlock', EXIT.x + 4, EXIT.y + 8, 56) || px(ctx, EXIT.x + 4, EXIT.y + 8, 56, 52, '#2b3550');
+    // a walkway from the front door up the middle
+    for (let y = 64; y < AIRLOCK.y; y += 16) { px(ctx, 312, y, 16, 15, '#222b42'); px(ctx, 319, y + 4, 2, 7, '#c9a24a66'); }
+    spr(ctx, 'facilities', 'airlock', AIRLOCK.x + 4, AIRLOCK.y + 8, 56) || px(ctx, AIRLOCK.x + 4, AIRLOCK.y + 8, 56, 52, '#2b3550');
     spr(ctx, 'props', 'fern', 8, 424, 40);
     spr(ctx, 'props', 'fern', 592, 424, 40);
     spr(ctx, 'props', 'table', 64, 384, 52);

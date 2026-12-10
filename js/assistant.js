@@ -17,7 +17,7 @@ const exitFullscreen = () => SCREEN.then((m) => m?.exitFullscreen());
 const paintFullscreenButton = (b) => SCREEN.then((m) => { if (m) m.paintFullscreenButton(b); else b?.remove(); });
 
 const K = { url: 'hearth:aiUrl', chats: 'hearth:aiChats', model: 'hearth:aiModel', tab: 'hearth:aiTab', key: 'hearth:aiKey', clock: 'hearth:aiClock', dev: 'hearth:aiDevice', asked: 'hearth:aiShareAsked' };
-const TABS = [['mission', 'Mission'], ['chat', 'Chat'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
+const TABS = [['mission', 'Mission'], ['files', 'Artifacts'], ['image', 'Pictures'], ['video', 'Video'], ['speech', 'Voice'], ['models', 'Models']];
 const SOURCE_OF = { image: 'pictures', video: 'video', speech: 'voice' };
 const MAX_CHATS = 60;
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -133,7 +133,9 @@ export function md(src) {
 export class AssistantView {
   constructor(app, el) {
     this.app = app; this.el = el;
-    this.tab = get(K.tab) || 'chat';
+    // chat lives in Mission Control's side panel now, so a saved 'chat' tab (or anything unknown) opens Mission
+    this.tab = TABS.some(([k]) => k === get(K.tab)) ? get(K.tab) : 'mission';
+    this.md = md; // for Mission Control, which can't import this file (it is imported by it)
     this.models = []; this.serverUp = null; this.skills = null;
     this.chats = (() => { try { return JSON.parse(get(K.chats) || '[]'); } catch { return []; } })();
     // rename migration: saved chats may still say blackbox (now blackops)
@@ -251,12 +253,12 @@ export class AssistantView {
     if (!this.url) { this.renderTab(); return; }
     if (this.tab === 'mission' && this.el.querySelector('.mc')) this.mission.start();
     this.loadModels().then(() => {
-      if (this.tab === 'chat') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
+      if (this.tab === 'mission') { this.fillModelSelect(); } if (this.tab === 'models') this.paintModels();
       if (this.conn === 'ok') { this.art.warnExpiring(); this.sync(); this.loadAutonomy(); }
     });
   }
   hide() { this.visible = false; this.mission.stop(); exitFullscreen(); }
-  setTab(t) { if (this.tab === 'mission' && t !== 'mission') this.mission.stop(); this.tab = t; put(K.tab, t); this.renderTab(); if (t === 'models') this.loadModels().then(() => this.paintModels()); }
+  setTab(t) { if (t === 'chat') t = 'mission'; if (this.tab === 'mission' && t !== 'mission') this.mission.stop(); this.tab = t; put(K.tab, t); this.renderTab(); if (t === 'models') this.loadModels().then(() => this.paintModels()); }
   paintConn() {
     const c = this.el.querySelector('.ai-conn'); if (!c) return;
     const ok = this.conn === 'ok';
@@ -276,7 +278,6 @@ export class AssistantView {
     }
     this.el.querySelector('.ai-wrap')?.classList.toggle('ai-full', this.tab === 'mission');
     if (this.tab === 'mission') this.mission.render(body);
-    else if (this.tab === 'chat') this.renderChat();
     else if (this.tab === 'files') this.renderFiles();
     else if (this.tab === 'image') this.renderImage();
     else if (this.tab === 'video') this.renderVideo();
@@ -413,7 +414,7 @@ export class AssistantView {
   dropChat(id) {
     if (this.busy?.chatId === id) return;
     this.chats = this.chats.filter((c) => c.id !== id); this.sent.delete(id);
-    if (this.chatId === id) { this.chatId = null; if (this.tab === 'chat') this.renderChat(); }
+    if (this.chatId === id) { this.chatId = null; if (this.tab === 'mission') this.mission.chatGone(); }
     this.keepLocal(); this.paintList();
   }
   async deleteChat(id) {
@@ -422,8 +423,8 @@ export class AssistantView {
     if (!(await confirmBox(everywhere ? 'Delete this chat for everyone, on every device? Its artifacts stay in Artifacts until they expire.' : 'Delete this chat from this device? Its artifacts stay in Artifacts until they expire.', 'Delete', true))) return;
     if (this.busy?.chatId === id) this.busy.mine ? this.stopRun() : this.detach();
     this.chats = this.chats.filter((x) => x.id !== id); this.sent.delete(id); this.pushQ.delete(id);
-    if (this.chatId === id) this.chatId = null;
-    this.keepLocal(); this.renderChat();
+    const wasOpen = this.chatId === id; if (wasOpen) this.chatId = null;
+    this.keepLocal(); if (wasOpen && this.tab === 'mission') this.mission.chatGone(); else this.mission.paintChatView();
     if (everywhere) this.api(`/api/household/chats/${id}`, { method: 'DELETE' }).catch((e) => toast(`Deleted here, but not yet on the home PC: ${e.message}`, 'err'));
   }
   // pull what changed on the home PC since the last pull
@@ -449,8 +450,8 @@ export class AssistantView {
       for (const id of r.deleted) if (this.chats.some((c) => c.id === id && !c.local)) { this.dropChat(id); list = true; }
       this.clock = r.clock; put(K.clock, String(r.clock));
       if (list) { this.keepLocal(); this.paintList(); }
-      if (open && this.tab === 'chat') { this.paintMsgs(); this.paintBusy(); }
-      if (open && this.tab === 'mission') this.mission.openChat?.();
+      // repaint only: which chat is open is the person's choice (or Follow along's), not the sync's
+      if (open && this.tab === 'mission') { this.paintMsgs(); this.paintBusy(); }
       for (const c of this.chats) if (c.dirty && this.shared(c)) this.share(c); // what failed to send earlier
       this.resumeLive();
       this.askShare();
@@ -527,16 +528,39 @@ export class AssistantView {
     showMenu(r.right - 220, r.bottom + 4, [
       { header: c.title || 'New chat' },
       { label: 'Move to project…', action: () => this.art.pickProject(r.right - 220, r.bottom + 4, c.projectId || '', move) },
-      { label: 'Artifacts', action: () => { this.chatId = id; this.chatPane = 'files'; this.renderChat(); } },
+      { label: 'Artifacts', action: () => this.chatFiles(id) },
       { sep: true },
       ...(c.local ? [{ label: 'Share with the household', action: () => { delete c.local; c.share = true; this.save(); this.paintList(); toast('Shared: it shows on every device now', 'ok'); } }] : []),
       { label: 'Delete chat', danger: true, action: () => this.deleteChat(id) },
     ]);
   }
+  // one chat's artifacts in a dialog (the side panel is too narrow for a second pane)
+  chatFiles(id) {
+    const body = h('<div class="mc-chatfiles"></div>');
+    const find = () => this.chats.find((x) => x.id === id);
+    const paint = () => {
+      const c = find(); if (!c) return;
+      const html = `<div class="art-tools"><button class="btn sm" data-act="files-paste">Paste</button><button class="btn sm" data-act="files-upload">Upload…</button>
+        <span class="muted sm">Project: ${esc(this.art.projectName(c.projectId))}</span></div>
+        ${this.art.grid(this.art.forChat(c.id), { empty: 'Nothing saved from this chat yet. Pictures it makes land here; you can also save replies and code, paste, or upload files.' })}${this.art.rules()}`;
+      if (body._html !== html) { body.innerHTML = html; body._html = html; }
+    };
+    if (!find()) return;
+    body.addEventListener('click', (e) => { // the dialog is outside the AI tab's click handler
+      const t = e.target.closest('[data-act]'); const c = find(); if (!t || !c) return;
+      const a = t.dataset.act, meta = { chatId: c.id, chatTitle: c.title, projectId: c.projectId || '' };
+      if (a.startsWith('art-')) this.art.act(a, t.dataset.id, t);
+      else if (a === 'files-paste') this.art.pasteFromClipboard(meta);
+      else if (a === 'files-upload') this.art.uploadPicked(meta);
+    });
+    paint(); modal(`Artifacts · ${find().title || 'New chat'}`, body, { wide: true });
+    if (!this.art.loaded) this.art.load().catch(() => {});
+    const t = setInterval(() => { if (!body.isConnected) return clearInterval(t); paint(); }, 1000);
+  }
   // keep every artifacts list on screen current
   paintArtifacts() {
     if (!this.visible) return;
-    if (this.tab === 'chat') { this.paintPane(); this.paintList(); if (this.chat()) this.paintMsgs(true); }
+    if (this.tab === 'mission' && this.chat()) this.paintMsgs(true);
     if (this.tab === 'files') this.paintFiles();
     if (['image', 'video', 'speech'].includes(this.tab)) this.paintGallery();
   }
@@ -547,7 +571,7 @@ export class AssistantView {
   }
   saveCode(pre) {
     const code = pre?.querySelector('code')?.textContent || ''; if (!code) return;
-    const c = this.tab === 'chat' ? this.chat() : null;
+    const c = pre.closest('.ai-msgs') ? this.chat() : null; // code from a sub-conversation or elsewhere isn't filed under a chat
     const name = `${slug(c?.title, 30) || 'snippet'}-${Date.now().toString(36).slice(-4)}.${extFor(pre.dataset.lang)}`;
     this.art.saveText(name, code, { chatId: c?.id || '', chatTitle: c?.title || '', projectId: c?.projectId || '', source: 'code' })
       .then(() => toast('Code saved as an artifact', 'ok'), (e) => toast(e.message, 'err'));
@@ -712,7 +736,7 @@ export class AssistantView {
     this.el.querySelector('[data-act=stop]')?.classList.toggle('hidden', !busy);
   }
   async addAttachment() {
-    const sel = this.el.querySelector('[data-model]'); const m = this.model(sel?.value);
+    const sel = this.el.querySelector('[data-model]:not(.hidden)'); const m = this.model(sel?.value); // hidden: a console chat, whose model isn't picked here
     if (m && !m.vision) { toast(`${m.name} can't see pictures; pick a model that can (Qwen4 on the home PC)`, 'warn'); return; }
     const f = await pickFile('image/*'); if (!f) return;
     this.attach.push(await shrinkImage(f, 1536)); this.paintAttach();
@@ -735,7 +759,7 @@ export class AssistantView {
     const chat = this.chat(); if (!chat || this.busy) return;
     while (chat.messages.length && chat.messages[chat.messages.length - 1].role === 'assistant') chat.messages.pop();
     if (!chat.messages.length) return;
-    chat.model = this.el.querySelector('[data-model]')?.value || chat.model;
+    chat.model = this.el.querySelector('[data-model]:not(.hidden)')?.value || chat.model;
     this.run(chat);
   }
   async run(chat) {
