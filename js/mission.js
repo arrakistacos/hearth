@@ -175,7 +175,7 @@ export class MissionControl {
     let s = {}; try { s = JSON.parse(get(KEY) || '{}'); } catch { /* fresh */ }
     const assign = { ...DEFAULT_ASSIGN, ...(s.assign || {}) }; for (const k in assign) assign[k] = OLD_IDS[assign[k]] || assign[k];
     return { rooms: s.rooms || [], consoles: s.consoles || [], assign, escalate: s.escalate || ['web', 'research', 'asked'],
-      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, follow: s.follow !== false, profiles: s.profiles || {},
+      claudeDefault: s.claudeDefault || 'sonnet', sidebar: s.sidebar !== false, chatOpen: s.chatOpen !== false, ctlOpen: s.ctlOpen !== false, pickOpen: s.pickOpen !== false, follow: s.follow !== false, profiles: s.profiles || {},
       dlgPos: s.dlgPos || null, talkPos: s.talkPos || null, agent: OLD_IDS[s.agent] || s.agent || 'flight' };
   }
   save() { put(KEY, JSON.stringify(this.state)); if (this.sharedSig() !== this.sentSig) this.pushShared(); }
@@ -534,14 +534,22 @@ export class MissionControl {
         </div>
       </div>
       <aside class="mc-side">
-        <div class="mc-ctl">
-          <button class="btn sm mc-chatbtn${this.state.chatOpen ? ' on' : ''}" data-mc="chat-t" aria-pressed="${this.state.chatOpen}">Chat</button>
-          <button class="btn sm" data-mc="log">Terminal log</button><button class="btn sm" data-mc="sched">Scheduler</button>
-          <button class="btn sm" data-mc="assign">Assignments</button><button class="btn sm mc-accent" data-mc="build">Expand world</button>
-        </div>
-        <section class="mc-sec mc-chat-sec${this.state.chatOpen ? '' : ' hidden'}"><div class="mc-sech mc-chath"><span>Talk to</span>
-          <select data-mc-agent aria-label="Talk to"></select><button class="icon-btn" data-mc="newchat" title="New chat">＋</button></div>
-          <div class="mc-pick">
+        <section class="mc-sec mc-ctl-sec${this.state.ctlOpen ? '' : ' is-collapsed'}">
+          <button type="button" class="mc-sech mc-fold" data-mc="ctl-t" aria-expanded="${this.state.ctlOpen}" aria-label="Toggle controls">
+            <span class="mc-fold-l"><span class="mc-chev" aria-hidden="true">${this.state.ctlOpen ? '▾' : '▸'}</span><span>Controls</span></span>
+            <span class="mc-fold-sum">Log · Sched · Assign · World</span>
+          </button>
+          <div class="mc-ctl${this.state.ctlOpen ? '' : ' hidden'}">
+            <button class="btn sm mc-chatbtn${this.state.chatOpen ? ' on' : ''}" data-mc="chat-t" aria-pressed="${this.state.chatOpen}">Chat</button>
+            <button class="btn sm" data-mc="log">Terminal log</button><button class="btn sm" data-mc="sched">Scheduler</button>
+            <button class="btn sm" data-mc="assign">Assignments</button><button class="btn sm mc-accent" data-mc="build">Expand world</button>
+          </div>
+        </section>
+        <section class="mc-sec mc-chat-sec${this.state.chatOpen ? '' : ' is-collapsed'}"><div class="mc-sech mc-chath">
+          <button type="button" class="mc-fold-btn mc-chat-fold" data-mc="chat-t" aria-expanded="${this.state.chatOpen}" aria-label="Toggle chat"><span class="mc-chev" aria-hidden="true">${this.state.chatOpen ? '▾' : '▸'}</span><span>Talk to</span></button>
+          <select data-mc-agent aria-label="Talk to"></select><button class="icon-btn" data-mc="newchat" title="New chat">＋</button>
+          <button type="button" class="mc-pick-btn${this.state.pickOpen ? ' on' : ''}" data-mc="pick-t" aria-expanded="${this.state.pickOpen}" aria-label="Toggle chat picker and options" title="Show or hide chat picker and options"><span class="mc-chev" aria-hidden="true">${this.state.pickOpen ? '▾' : '▸'}</span><span>Opts</span></button></div>
+          <div class="mc-pick${this.state.pickOpen ? '' : ' hidden'}">
             <select data-mc-chat aria-label="Chat to show"></select><button class="icon-btn" data-act="chat-more" data-mc-more title="Project, artifacts, share, delete" aria-label="Chat options">⋯</button>
             <select data-mc-sub class="hidden" aria-label="Conversations between agents in this chat"></select>
             <label class="mc-chk mc-follow" title="Jump to whatever conversation is happening, between any agents, and keep up with it"><input type="checkbox" data-mc-follow${this.state.follow ? ' checked' : ''}> Follow along</label>
@@ -1023,11 +1031,32 @@ export class MissionControl {
       side: () => { this.state.sidebar = !this.state.sidebar; this.save(); this.body.querySelector('.mc').classList.toggle('mc-collapsed', !this.state.sidebar); this.body.querySelector('.mc-expand').classList.toggle('hidden', this.state.sidebar); this.body.querySelector('.mc-sidetoggle').textContent = this.state.sidebar ? '⇥' : '⇤'; setTimeout(() => this.resize(), 260); },
       fit: () => this.fit(),
       demo: () => { const d = this.body.querySelector('.mc-demo'); d.classList.toggle('hidden'); if (d.classList.contains('hidden')) this.simulate('stop'); },
+      'ctl-t': () => {
+        this.state.ctlOpen = !this.state.ctlOpen; this.save();
+        const open = this.state.ctlOpen;
+        this.body.querySelector('.mc-ctl-sec')?.classList.toggle('is-collapsed', !open);
+        this.body.querySelector('.mc-ctl')?.classList.toggle('hidden', !open);
+        t.setAttribute('aria-expanded', String(open));
+        const c = t.querySelector('.mc-chev'); if (c) c.textContent = open ? '▾' : '▸';
+        requestAnimationFrame(() => this.resize()); setTimeout(() => this.resize(), 260);
+      },
+      'pick-t': () => {
+        this.state.pickOpen = !this.state.pickOpen; this.save();
+        const open = this.state.pickOpen;
+        this.body.querySelector('.mc-pick')?.classList.toggle('hidden', !open);
+        t.classList.toggle('on', open); t.setAttribute('aria-expanded', String(open));
+        const c = t.querySelector('.mc-chev'); if (c) c.textContent = open ? '▾' : '▸';
+      },
       'chat-t': () => {
         this.state.chatOpen = !this.state.chatOpen; this.save();
-        this.body.querySelector('.mc-chat-sec').classList.toggle('hidden', !this.state.chatOpen);
-        t.classList.toggle('on', this.state.chatOpen); t.setAttribute('aria-pressed', this.state.chatOpen);
-        if (this.state.chatOpen) { this.paintMain(); this.paintChatView(); }
+        const open = this.state.chatOpen;
+        this.body.querySelector('.mc-chat-sec')?.classList.toggle('is-collapsed', !open);
+        const btn = this.body.querySelector('.mc-chatbtn');
+        if (btn) { btn.classList.toggle('on', open); btn.setAttribute('aria-pressed', String(open)); }
+        const fold = this.body.querySelector('.mc-chat-fold');
+        if (fold) { fold.setAttribute('aria-expanded', String(open)); const c = fold.querySelector('.mc-chev'); if (c) c.textContent = open ? '▾' : '▸'; }
+        if (open) { this.paintMain(); this.paintChatView(); }
+        requestAnimationFrame(() => this.resize()); setTimeout(() => this.resize(), 260);
       },
       'sub-latest': () => this.latest(),
       'roster-pick': () => { // picks who "Talk to" briefs (if it can chat) and shows that console

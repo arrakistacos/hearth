@@ -829,7 +829,23 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .mc-rs { font-size: 11.5px; color: var(--text2); justify-self: end; grid-column: 3; }
 .mc-clock { grid-column: 4; font-size: 11px; }
 .mc-rt { grid-column: 2 / 5; font-size: 11px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-ctl-sec { flex: none; gap: 6px; }
+.mc-ctl-sec.is-collapsed { gap: 0; }
+.mc-fold { cursor: pointer; padding: 2px 4px; border-radius: 5px; text-align: left; }
+.mc-fold:hover { background: var(--bg3, rgba(255, 255, 255, .05)); color: var(--text, inherit); }
+.mc-fold-l { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.mc-chev { display: inline-block; width: 10px; text-align: center; font-size: 10px; opacity: .85; }
+.mc-fold-sum { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-size: 10px; opacity: .7; text-transform: none; letter-spacing: 0; }
+.mc-ctl-sec.is-collapsed .mc-fold-sum { display: block; }
+.mc-fold-btn { display: inline-flex; align-items: center; gap: 4px; flex: none; background: none; border: 0; padding: 2px 4px; margin-left: -4px; border-radius: 5px; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.mc-fold-btn:hover { background: var(--bg3, rgba(255, 255, 255, .05)); color: var(--text, inherit); }
+.mc-chath select { flex: 1; min-width: 0; }
+.mc-pick-btn { display: inline-flex; align-items: center; gap: 3px; flex: none; background: none; border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; color: var(--text2); font: 700 10px ui-monospace, Consolas, monospace; text-transform: none; letter-spacing: 0; cursor: pointer; }
+.mc-pick-btn:hover { border-color: var(--accent); color: var(--text, var(--text2)); }
+.mc-pick-btn.on { border-color: var(--accent); color: var(--accent); }
 .mc-chat-sec { flex: 1; gap: 4px; }
+.mc-chat-sec.is-collapsed { flex: 0 0 auto; gap: 0; }
+.mc-chat-sec.is-collapsed > :not(.mc-chath), .mc-chat-sec.is-collapsed .mc-pick-btn { display: none; }
 .mc-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; flex: none; }
 .mc-pick select { min-width: 0; width: 100%; padding: 3px 6px; font-size: 12px; }
 .mc-pick [data-mc-chat] { grid-column: 1; } .mc-pick [data-mc-sub], .mc-pick [data-model] { grid-column: 1 / -1; }
@@ -877,6 +893,11 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
   .mc-ctl .btn { padding: 4px 2px; font-size: 11px; white-space: normal; line-height: 1.15; }
   .mc-msgs { min-height: 0; }
   .mc-chat-sec .mc-sech, .mc-comp { flex: none; }
+  .mc:where(:not(.mc-collapsed):has(.mc-chat-sec.is-collapsed)) { grid-template-rows: minmax(0, 1fr) auto; }
+  .mc-ctl-sec { gap: 4px; }
+  .mc-fold, .mc-fold-btn, .mc-pick-btn { min-height: 32px; }
+  .mc-chath { gap: 4px; }
+  .mc-chath .icon-btn { min-width: 32px; min-height: 32px; }
   .mc-drawer { top: auto; height: 70%; width: calc(100% - 20px); }
   .mc-drawer.mc-flight { height: calc(100% - 20px); } /* the roster needs the room */
 }
@@ -1081,7 +1102,7 @@ body.ai-fs .ai-wrap { max-width: none; }
 @media (max-width: 960px) {
   body.ai-kb header.top, body.ai-kb .ai-h { display: none; }
   body.ai-kb .mc:has(.mc-comp textarea:focus) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding-bottom: 4px; }
-  body.ai-kb .mc:has(.mc-comp textarea:focus) :is(.mc-main, .mc-ctl, .mc-pick) { display: none; }
+  body.ai-kb .mc:has(.mc-comp textarea:focus) :is(.mc-main, .mc-ctl-sec, .mc-ctl, .mc-pick, .mc-pick-btn) { display: none; }
   body.ai-kb .ai-comp { margin-bottom: 4px; }
 }
 /* phones held upright: the room grows while a conversation is open in it */
