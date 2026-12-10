@@ -676,8 +676,10 @@ export class AssistantView {
       ${live ? '' : `<div class="ai-acts"><button class="linkbtn" data-act="copy" data-i="${i}">Copy</button>${m.content && !m.error ? `<button class="linkbtn" data-act="save-reply" data-i="${i}" title="Keep this answer as an artifact of the chat">Save</button>` : ''}${i === this.chat().messages.length - 1 ? '<button class="linkbtn" data-act="retry">Retry</button>' : ''}</div>`}</div>`;
   }
   toolHTML(p, live) {
-    const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘' }[p.state] || '•';
-    const st = p.state === 'waiting' ? (live ? 'needs your OK' : 'was waiting') : p.state === 'running' ? (live ? 'running…' : 'stopped')
+    // saved chats can hold a step still marked running from a reply that has ended: shown as stopped, and not held open
+    const state = p.state === 'running' && !live ? 'stopped' : p.state;
+    const ic = { waiting: '✋', running: '▶', done: '✓', failed: '✕', denied: '⊘', stopped: '■' }[state] || '•';
+    const st = state === 'waiting' ? (live ? 'needs your OK' : 'was waiting') : state === 'running' ? 'running…' : state === 'stopped' ? 'stopped'
       : p.state === 'done' ? `done${p.seconds != null ? ` · ${fmtSecs(p.seconds)}` : ''}` : p.state === 'failed' ? `failed${p.exitCode != null ? ` · exit ${p.exitCode}` : ''}` : `not run${p.note && p.note !== 'declined' ? ` · ${p.note}` : ''}`;
     const stx = p.trusted && p.state !== 'waiting' ? ` · ⚡ no ask (${p.trusted})` : '';
     const via = p.to === 'agent' ? `→ ${p.target || p.agent}: ` : p.to === 'spacex' ? `→ ${p.target || 'Claude'}: ` : p.to === 'imaging' ? '→ Imaging: ' : '';
@@ -685,13 +687,13 @@ export class AssistantView {
     const ask = p.state === 'waiting' && live ? `<div class="ai-tool-ask"><div><b>Needs your OK:</b> ${esc((p.reasons || []).join('; '))}</div>
       <pre>${esc(p.input || '')}</pre>${p.detail ? `<pre class="ai-tool-detail">${esc(p.detail)}</pre>` : ''}${p.cwd ? `<div class="muted sm">in ${esc(p.cwd)}</div>` : ''}
       <div class="ai-row">${p.answering ? '<span class="muted sm">Sending…</span>' : `<button class="btn primary sm" data-act="allow" data-id="${esc(p.id)}">Allow</button><button class="btn sm" data-act="deny" data-id="${esc(p.id)}">Don't allow</button>`}</div></div>` : '';
-    const open = p.state === 'running' || this.openTools.has(p.id);
+    const open = state === 'running' || this.openTools.has(p.id);
     const body = [p.input && String(p.input).includes('\n') ? p.input : '', p.state !== 'waiting' && p.detail ? p.detail : '', p.output || ''].filter(Boolean).join('\n\n');
     // a picture the chat made: kept as an artifact, so it still shows after the page reloads
     const art = p.artifactId ? this.art.get(p.artifactId) : null;
     const img = p.image || (art?.kind === 'image' ? this.art.full(art) : '');
     const pic = img ? (art ? `<button class="ai-tool-imgb" data-act="art-open" data-id="${art.id}" aria-label="Open the picture"><img class="ai-tool-img" src="${esc(img)}" alt=""></button>` : `<img class="ai-tool-img" src="${esc(img)}" alt="">`) : '';
-    return `<div class="ai-tool ${esc(p.state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm"${p.trusted ? ` title="Ran without asking because SYSOPS autonomy is ${esc(p.trusted)}. It would have asked: ${esc((p.risks || []).join('; '))}"` : ''}>${esc(st + stx)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
+    return `<div class="ai-tool ${esc(state || '')}"><div class="ai-tool-h"><span class="ai-tool-ic">${ic}</span><code>${esc(first.length > 160 ? `${first.slice(0, 160)}…` : first)}</code><span class="muted sm"${p.trusted ? ` title="Ran without asking because SYSOPS autonomy is ${esc(p.trusted)}. It would have asked: ${esc((p.risks || []).join('; '))}"` : ''}>${esc(st + stx)}</span></div>${ask}${pic}${p.path && !img ? `<div class="muted sm ai-tool-path">${p.artifactId ? 'Saved as an artifact (it has since been deleted)' : `Saved to ${esc(p.path)}`}</div>` : ''}
       ${body && p.state !== 'waiting' ? `<details data-tool="${esc(p.id)}"${open ? ' open data-o' : ''}><summary>Output</summary><pre>${esc(body.length > 20000 ? `…${body.slice(-20000)}` : body)}</pre></details>` : ''}</div>`;
   }
   async answerTool(id, allow) {
@@ -822,6 +824,8 @@ export class AssistantView {
     for (const d of reply.dialogues || []) delete d.stale;
     delete reply.progress;
     for (const p of reply.parts || []) if (p.t === 'tool') { if (p.output?.length > 4000) p.output = `…${p.output.slice(-4000)}`; delete p.answering; delete p.image; } // pictures stay in the workspace, not in this browser's storage
+    // the reply is over (Stop ends the stream before the home PC can say so): no step of it is still going
+    if (!reply.live) for (const p of reply.parts || []) if (p.t === 'tool' && (p.state === 'running' || p.state === 'waiting')) p.state = 'stopped';
     if (reply.status === LOST || ended || reply.error || reply.stopped) reply.status = '';
     this.busy = null; chat.updated = Date.now();
     this.save(); if (this.chatId === chat.id) { this.paintMsgs(); this.paintBusy(); }
