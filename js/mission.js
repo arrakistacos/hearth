@@ -8,7 +8,7 @@ import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
 import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
-import { bizBounds, bizHit, bizRoom, createRegistry, drawBusiness, drawWalkway, showIdeas, showStation } from './mission-business.js';
+import { bizBounds, bizHit, bizObstacles, bizRoom, createRegistry, drawBusiness, drawWalkway, showStation } from './mission-business.js';
 
 const KEY = 'hearth:mission';
 const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
@@ -23,6 +23,7 @@ const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStar
 // alias: which llama-swap model(s) back the console (matched by alias, so file names can change)
 // Caladan holds five desks (FLIGHT, SYSOPS, BLACKOPS and the two cloud directors); the media wing holds three.
 // director: the partner whose specialists show as pips under that desk
+// biz: a desk in the Business Building (a chat console on the lead local model); reports: the console it answers to
 const CREW = [
   { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 208, y: 262, elevated: true },
   { id: 'cloud-flight', title: 'CLAUDE FLIGHT', name: 'Claude Director', role: 'Leads the Claude specialists (the lights under this desk).', director: 'claude', color: '#e8edf2', hair: '#222', room: 'caladan', x: 332, y: 178 },
@@ -32,6 +33,11 @@ const CREW = [
   { id: 'imaging', title: 'IMAGING', name: 'Imaging', role: 'Pictures: Qwen-Image (best, edits) and Z-Image Turbo (fast)', alias: ['local-image', 'local-image-fast'], tab: 'image', speed: '~4 min best · ~1 min fast', color: '#b98cff', hair: '#6b3b1f', room: 'media', x: 498, y: 108 },
   { id: 'video', title: 'VIDEO', name: 'Motion', role: 'Video with sound: LTX-2.5', alias: ['local-video'], tab: 'video', speed: '2 s clip: ~2 min · HD ~3 min', color: '#ff9f43', hair: '#c9a26b', room: 'media', x: 498, y: 232 },
   { id: 'comms', title: 'COMMS', name: 'Comms', role: 'Speech: Chatterbox (23 languages) and Qwen3-TTS (voice cloning). No speech-to-text model is installed yet.', alias: ['local-tts', 'local-tts-clone'], tab: 'speech', speed: 'not timed yet', color: '#4fc3f7', hair: '#2a1a10', room: 'media', x: 498, y: 356 },
+  { id: 'biz-manager', title: 'BIZ MANAGER', name: 'Business Manager', role: 'Coordinates the business and its departments; reports to FLIGHT.', biz: true, reports: 'flight', alias: ['local-best'], chat: true, color: '#c9a24a', hair: '#2a1a10', op: 6, room: 'business', x: 768, y: 108 },
+  { id: 'biz-research', title: 'BIZ RESEARCH', name: 'Think Farm Research', role: 'Money-making business ideas from proven models.', biz: true, reports: 'biz-manager', alias: ['local-best'], chat: true, color: '#b98cff', hair: '#6b3b1f', op: 3, room: 'business', x: 696, y: 212 },
+  { id: 'biz-finance', title: 'BIZ FINANCE', name: 'Business Finance', role: 'Business models, funding and unit economics.', biz: true, reports: 'biz-manager', alias: ['local-best'], chat: true, color: '#43d17a', hair: '#1a1a1a', op: 2, room: 'business', x: 840, y: 212 },
+  { id: 'biz-logistics', title: 'BIZ LOGISTICS', name: 'Business Logistics', role: 'Wholesale, resale and sourcing.', biz: true, reports: 'biz-manager', alias: ['local-best'], chat: true, color: '#ff9f43', hair: '#c9a26b', op: 4, room: 'business', x: 696, y: 316 },
+  { id: 'biz-ops', title: 'BIZ OPS', name: 'Business Operations', role: 'Execution, scheduling and running the pipelines.', biz: true, reports: 'biz-manager', alias: ['local-best'], chat: true, color: '#4fc3f7', hair: '#222', op: 5, room: 'business', x: 840, y: 316 },
 ];
 // The cloud specialists: one console per Claude/Gemini station the gateway reports (its tasks, plus every
 // MCP server, plugin and skill it finds), so a newly added connector shows up as a new light under its director.
@@ -55,6 +61,11 @@ const DEFAULT_PROFILES = {
   imaging: { personality: 'Visual and detail-minded.', skills: 'Making pictures (Qwen-Image, Z-Image Turbo)\nEditing pictures', assignment: 'Imaging: generate and edit pictures on the home PC.' },
   video: { personality: 'Thinks in shots: motion, camera and sound.', skills: 'Video with sound (LTX-2.5)\nAnimating a still picture', assignment: 'Motion: generate short videos on the home PC.' },
   comms: { personality: 'Clear and natural speaker.', skills: 'Text to speech in 23 languages\nVoice cloning', assignment: 'Comms: turn text into speech.' },
+  'biz-manager': { personality: 'Organized, decisive, big-picture.', skills: 'Coordinating the departments\nRunning the idea pipeline\nHanding ideas to the right department', assignment: 'Business Manager: coordinate the business, run the idea pipeline, hand ideas to departments and report to FLIGHT.' },
+  'biz-research': { personality: 'Curious and idea-rich.', skills: 'Generating money-making business ideas\nAdapting proven business models\nMarket and competitor scans', assignment: 'Research (Think Farm): come up with money-making business ideas based on proven models.' },
+  'biz-finance': { personality: 'Precise, numbers-first.', skills: 'Business models\nFunding options\nUnit economics and break-even', assignment: 'Finance: work out business models, funding and unit economics.' },
+  'biz-logistics': { personality: 'Practical and detail-driven.', skills: 'Wholesale and resale\nSourcing suppliers\nShipping, storage and fulfilment', assignment: 'Logistics: plan wholesale, resale and sourcing operations.' },
+  'biz-ops': { personality: 'Reliable and systematic.', skills: 'Execution plans and checklists\nScheduling\nRunning the pipelines', assignment: 'Ops: execute, schedule and keep the business pipelines running.' },
   'cx-coding': { personality: 'Methodical engineer. Reads before editing and tests what it changes.', skills: 'Reading and editing code in the workspace\nRunning commands and tests', assignment: 'Coding in the workspace.' },
   'cx-research': { personality: 'Patient and sceptical. Cites sources.', skills: 'Long web research\nWritten reports with sources', assignment: 'Deep research, written up as a report.' },
   'cx-prototype': { personality: 'Practical builder. Gets something working first.', skills: 'Web pages, small apps and scripts', assignment: 'Build working prototypes in the workspace.' },
@@ -106,6 +117,28 @@ const TILE = 40; // floor and wall tiles, in world pixels
 const OPW = 34, OPH = 45; // a seated operator, in world pixels
 const WALK_SPEED = 26; // world pixels per second for an agent strolling around
 const WALK_KEYS = ['ready', 'cloud', 'sleep']; // statuses whose agents get up and move
+const FOOT = { x: 7, y: 3 }; // half the room a walker's feet take, kept clear of furniture
+const HOME = { x: 37, y: 78 }; // where an agent stands up, from its desk's corner (just behind the chair)
+const homeOf = (c, d) => (c.elevated ? [d.x + 53, d.y + 94] : [d.x + HOME.x, d.y + HOME.y]); // FLIGHT's dais desk is deeper
+// furniture in Caladan that nobody walks through (desks are added from the console positions)
+const PROPS = {
+  caladan: [
+    { x: BOARD.x - 9, y: 0, w: BOARD.w + 18, h: BOARD.y + BOARD.h + 9 }, CORE,
+    { x: COFFEE.x, y: COFFEE.y, w: 42, h: 42 }, { x: AIRLOCK.x, y: AIRLOCK.y, w: 50, h: 46 },
+    { x: 9, y: 58, w: 44, h: 40 }, { x: 3, y: 412, w: 40, h: 48 }, // table, fern
+    { x: DISH.x - 22, y: DISH.y - 26, w: 44, h: 48 }, { x: ORBIT.x - 21, y: ORBIT.y - 30, w: 42, h: 44 },
+    { x: WING_DOOR.x - 24, y: WING_DOOR.y - 24, w: 48, h: 48 },
+  ],
+  media: [{ x: 450, y: 434, w: 28, h: 28 }, { x: 594, y: 424, w: 30, h: 40 }, { x: WING_DOOR.x - 24, y: WING_DOOR.y - 24, w: 48, h: 48 }], // crate, fern, door
+};
+// the floor each walled space leaves for walking
+const FLOORS = { caladan: { x1: 16, y1: 52, x2: 428, y2: 468 }, media: { x1: 450, y1: 52, x2: 624, y2: 468 }, business: { x1: 664, y1: 56, x2: 1272, y2: 468 } };
+// where to stand for coffee and for watering a plant (dir: which way the plant is)
+const SPOTS = {
+  caladan: { coffee: [297, 426], plant: [56, 450], dir: -1 },
+  media: { plant: [580, 448], dir: 1 },
+  business: { coffee: [872, 408], plant: [709, 450], dir: -1 },
+};
 // tool steps that are not terminal work, so they don't count as talking to SYSOPS
 const NOT_TERMINAL = ['ask_agent', 'create_image', 'view_image', 'next_chat'];
 const TERM_LINGER = 8000; // ms a SYSOPS link stays lit after its last step: most commands end between two polls
@@ -293,7 +326,7 @@ export class MissionControl {
       return tel.terminal?.length ? { key: 'ready', label: 'Standing by' } : { key: 'offline', label: 'Locked' };
     }
     const ms = this.modelsOf(c, tel); const ids = new Set(ms.flatMap((m) => [m.id, ...(m.aliases || [])]));
-    const act = acts.find((a) => ids.has(a.model) || (a.console === c.id));
+    const act = acts.find((a) => (!c.biz && ids.has(a.model)) || (a.console === c.id)); // the business desks share FLIGHT's model, so only their own work counts
     if (ms.some((m) => m.state === 'starting')) return { key: 'swapping', label: 'Loading', detail: act?.detail };
     if (act || busyLocal) return { key: 'busy', label: act?.kind === 'video' && act.progress != null ? `Rendering ${Math.round(act.progress * (act.progress <= 1 ? 100 : 1))}%` : 'Working', detail: act?.detail };
     if (ms.some((m) => m.state === 'ready')) return { key: 'ready', label: 'Loaded' };
@@ -311,62 +344,90 @@ export class MissionControl {
     if (!d) return null;
     const w = (this._wander ??= {}); const s = (w[c.id] ??= { mode: 'sit', next: now + 6000 + Math.random() * 20000, lastT: now });
     const dt = Math.min(100, Math.max(0, now - (s.lastT || now))); s.lastT = now;
-    const desk = [d.x + 37, d.y + 34]; // the spot in front of the chair
+    const home = homeOf(c, d);
     if (!WALK_KEYS.includes(st.key)) { if (s.mode !== 'sit') { s.mode = 'sit'; s.x = s.y = null; } s.next = now + 8000 + Math.random() * 22000; s.chatMate = null; return null; } // working, loading or offline: back to the desk at once
+    const sit = (wait) => { s.mode = 'sit'; s.x = s.y = null; s.next = now + wait; s.chatMate = null; return null; };
+    // set off along an axis-aligned route; false when furniture leaves no way there
+    const go = (to, mode) => { const path = this.routeFor(c, [s.x, s.y], to); if (path) { s.path = path; s.mode = mode; } return !!path; };
     if (s.mode === 'sit') {
       if (now < s.next) return null;
-      const inMedia = d.x > 470; // the media wing has its own fern; the coffee machine and big fern are in Caladan
-      const others = this.consoles().filter((o) => o.id !== c.id && !o.station && !o.elevated && this.deskPos(o) && (this.deskPos(o).x > 470) === inMedia && WALK_KEYS.includes(this.status(o).key)); // chat partners stay on the agent's side of the wing door
+      const zone = this.zoneOf(c);
+      const others = this.consoles().filter((o) => o.id !== c.id && !o.station && !o.elevated && this.deskPos(o) && this.zoneOf(o) === zone && WALK_KEYS.includes(this.status(o).key)); // chat partners stay in the agent's own space
       const mate = others.length ? others[Math.floor(Math.random() * others.length)] : null;
+      const spot = SPOTS[zone];
       const roll = Math.random();
+      let to; s.chatMate = null;
       if (roll < 0.24 && mate) {
         s.plan = { kind: 'chat', pose: 'idle', dur: 7000 }; s.chatMate = mate.id;
-        const md = this.deskPos(mate); s.t = [md.x + 21, md.y + 40];
+        const md = this.deskPos(mate); to = [md.x + 10, md.y + HOME.y];
       }
-      else if (roll < 0.5 && !inMedia) { s.plan = { kind: 'coffee', pose: 'coffee', dur: 5000 }; s.t = [COFFEE.x + 8 + Math.random() * 20, COFFEE.y + 30]; s.chatMate = null; }
-      else if (roll < 0.78) { const fern = inMedia ? [600, 452] : [24, 452]; s.plan = { kind: 'plant', pose: 'water', dur: 6000, face: inMedia ? 1 : -1 }; s.t = [fern[0] + Math.random() * 8 - 4, fern[1]]; s.chatMate = null; }
-      else { s.plan = { kind: 'stroll', pose: 'idle', dur: 0 }; s.t = this.strollPoint(c); s.chatMate = null; }
-      s.mode = 'walk'; s.hops = 0;
+      else if (roll < 0.5 && spot?.coffee) { s.plan = { kind: 'coffee', pose: 'coffee', dur: 5000 }; to = spot.coffee; }
+      else if (roll < 0.78 && spot?.plant) { s.plan = { kind: 'plant', pose: 'water', dur: 6000, face: spot.dir }; to = spot.plant; }
+      else { s.plan = { kind: 'stroll', pose: 'idle', dur: 0 }; to = this.strollPoint(c); }
+      [s.x, s.y] = home; s.dir = 1; s.hops = 0;
+      if (!go(to, 'walk')) return sit(3000);
       return this.wanderPos(c, s, dt);
     }
-    if (s.mode === 'walk') {
-      const step = WALK_SPEED * dt / 1000; const dx = s.t[0] - s.x, dy = s.t[1] - s.y; const dist = Math.hypot(dx, dy);
-      if (dist <= step) {
-        s.x = s.t[0]; s.y = s.t[1];
-        if (s.plan.kind === 'stroll') {
-          if ((s.hops = s.hops + 1) < 3) { s.t = this.strollPoint(c); return this.wanderPos(c, s, dt); }
-          s.mode = 'back'; s.t = desk; s.hops = 0;
-        } else {
-          s.mode = 'act'; s.until = now + s.plan.dur;
-          if (s.plan.kind === 'chat') { const md = this.deskPos(this.consoles().find((o) => o.id === s.chatMate)); s.dir = md && s.x > md.x + 37 ? -1 : 1; }
-          else s.dir = s.plan.pose === 'water' ? -(s.plan.face ?? 1) : 1;
-        }
-      } else { s.x += dx / dist * step; s.y += dy / dist * step; s.dir = dx < 0 ? -1 : 1; }
+    if (s.mode === 'walk' || s.mode === 'back') {
+      if (!this.walkPath(s, WALK_SPEED * dt / 1000)) return this.wanderPos(c, s, dt);
+      if (s.mode === 'back') return sit(10000 + Math.random() * 30000);
+      if (s.plan.kind === 'stroll') {
+        if ((s.hops += 1) < 3 && go(this.strollPoint(c), 'walk')) return this.wanderPos(c, s, dt);
+        if (!go(home, 'back')) return sit(10000);
+      } else {
+        s.mode = 'act'; s.until = now + s.plan.dur;
+        if (s.plan.kind === 'chat') { const md = this.deskPos(this.con(s.chatMate) || c); s.dir = s.x > md.x + HOME.x ? -1 : 1; }
+        else s.dir = s.plan.pose === 'water' ? s.plan.face : 1;
+      }
       return this.wanderPos(c, s, dt);
     }
-    if (s.mode === 'act') {
-      if (now < s.until) return this.wanderPos(c, s, 0);
-      s.mode = 'back'; s.t = desk; s.chatMate = null;
-      return this.wanderPos(c, s, dt);
-    }
-    if (s.mode === 'back') {
-      const step = WALK_SPEED * dt / 1000; const dx = s.t[0] - s.x, dy = s.t[1] - s.y; const dist = Math.hypot(dx, dy);
-      if (dist <= step) { s.mode = 'sit'; s.next = now + 10000 + Math.random() * 30000; return null; }
-      s.x += dx / dist * step; s.y += dy / dist * step; s.dir = dx < 0 ? -1 : 1;
-      return this.wanderPos(c, s, dt);
-    }
-    // interrupted mid-walk (got work again): vanish from the room and reappear at the desk
-    if (s.x != null) s.x = s.y = null;
-    return null;
+    // done at the coffee machine, plant or chat: head home
+    if (now < s.until) return this.wanderPos(c, s, 0);
+    s.chatMate = null;
+    if (!go(home, 'back')) return sit(10000);
+    return this.wanderPos(c, s, dt);
   }
+  // 16-bit walking: along the route one axis at a time; true once it's finished.
+  // Only sideways steps turn the sprite (the sheet has no up or down frames).
+  walkPath(s, step) {
+    while (s.path.length) {
+      const [tx, ty] = s.path[0];
+      const dx = tx - s.x, dy = ty - s.y, left = Math.abs(dx) + Math.abs(dy);
+      if (left <= step) { s.x = tx; s.y = ty; step -= left; s.path.shift(); continue; }
+      if (Math.abs(dx) >= Math.abs(dy)) { s.x += Math.sign(dx) * step; s.dir = dx < 0 ? -1 : 1; }
+      else s.y += Math.sign(dy) * step;
+      return false;
+    }
+    return true;
+  }
+  // which walled space a console's agent lives in
+  zoneOf(c) {
+    if (c.custom || c.room === 'business') return c.room;
+    return c.room === 'media' ? 'media' : 'caladan';
+  }
+  // a space's walkable floor and the rigid things on it, widened by the walker's own footprint
+  walkSpace(zone) {
+    const r = !FLOORS[zone] && this.roomRect(zone);
+    const floor = FLOORS[zone] || (r ? { x1: r.x + 10, y1: r.y + 30, x2: r.x + r.w - 10, y2: r.y + r.h - 2 } : FLOORS.caladan);
+    const desks = this.consoles().filter((o) => !o.station && this.zoneOf(o) === zone && this.deskPos(o)).map((o) => {
+      const d = this.deskPos(o); // the desk and its chair; FLIGHT's is the big one on the dais
+      return o.elevated ? { x: d.x - 34, y: d.y - 12, w: 148, h: 96 } : { x: d.x, y: d.y - 6, w: DESK.w, h: 76 };
+    });
+    const props = zone === 'business' ? bizObstacles() : PROPS[zone] || [];
+    return { floor, blocks: [...desks, ...props].map((b) => ({ x1: b.x - FOOT.x, y1: b.y - FOOT.y, x2: b.x + b.w + FOOT.x, y2: b.y + b.h + FOOT.y })) };
+  }
+  routeFor(c, from, to) { return findRoute(from, to, this.walkSpace(this.zoneOf(c))); }
   strollPoint(c) {
-    const d = c && this.deskPos(c);
-    const r = d && d.x > 470 ? this.roomRect('media') : this.roomRect('caladan'); // the media wing's agents stay inside the wing
-    const m = 46;
-    return [r.x + m + Math.random() * (r.w - 2 * m), r.y + m + 60 + Math.random() * (r.h - 2 * m - 60)];
+    const { floor: a, blocks } = this.walkSpace(this.zoneOf(c));
+    let p;
+    for (let i = 0; i < 40; i++) {
+      p = [Math.round(a.x1 + Math.random() * (a.x2 - a.x1)), Math.round(a.y1 + Math.random() * (a.y2 - a.y1))];
+      if (clearPath([p, p], blocks)) break;
+    }
+    return p;
   }
   wanderPos(c, s, dt) {
-    if (s.x == null) { const d = this.deskPos(c); s.x = d.x + 37; s.y = d.y + 34; s.dir = 1; }
+    if (s.x == null) { [s.x, s.y] = homeOf(c, this.deskPos(c)); s.dir = 1; }
     const pose = s.mode === 'walk' || s.mode === 'back' ? 'walk' : s.plan.pose;
     // the steps follow the distance covered, not the clock, so planted feet don't slide
     if (pose === 'walk' && s.px != null) s.travel = (s.travel || 0) + Math.min(5, Math.hypot(s.x - s.px, s.y - s.py));
@@ -402,12 +463,18 @@ export class MissionControl {
       // so FLIGHT hands work to the right console: the built-in crew's jobs, plus any the person has rewritten
       const crew = this.consoles().filter((x) => x.id !== 'flight' && (DEFAULT_PROFILES[x.id] || this.state.profiles[x.id] || x.custom));
       lines.push(`Your crew and their main assignments: ${crew.map((x) => `${x.title}: ${this.profileOf(x.id).assignment.replace(/\s+/g, ' ').slice(0, 160)}`).join(' | ')}`);
+      lines.push('In the Business Building, BIZ MANAGER reports to you, and BIZ RESEARCH, BIZ FINANCE, BIZ LOGISTICS and BIZ OPS report to BIZ MANAGER. The person chats with those consoles in Mission Control; ask_agent can only reach them if it lists them.');
+    }
+    if (c.biz) {
+      const team = CREW.filter((x) => x.reports === c.id).map((x) => `${x.title}: ${this.profileOf(x.id).assignment}`);
+      lines.push(`You are the ${c.name}, at the ${c.title} console in the household's Business Building. You report to ${this.con(c.reports).title}.`);
+      if (team.length) lines.push(`Your departments report to you: ${team.join(' | ')}`);
     }
     if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
     const profile = this.profileText(c.id);
     if (profile) lines.push(`Your console profile (behave and coordinate with the other AIs accordingly):\n${profile}`);
     const local = !c.station && !String(chat.model).startsWith('claude');
-    const perms = c.custom ? c.perms || {} : { terminal: true, delegate: true };
+    const perms = c.custom ? c.perms || {} : { terminal: !c.biz, delegate: true };
     return { system: lines.join('\n'), body: local ? { agent: c.custom ? undefined : c.id, delegate: !!perms.delegate, terminal: !!perms.terminal && this.ai.termOn(chat.model) } : {} };
   }
   onChatEvent(reply, ev, chat) {
@@ -734,7 +801,8 @@ export class MissionControl {
       const sched = (tel?.schedules || []).filter((s) => s.console === c.id && s.active);
       const tps = ms.map((m) => this.lastTps[m.id]).find(Boolean);
       const ticker = st.detail || (tps ? `${tps} tok/s last reply` : c.speed || '');
-      return `<button class="mc-ri" data-mc="roster-pick" data-id="${esc(c.id)}"><i class="mc-dot ${st.key}"></i><b>${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rpos">${esc(this.profileOf(c.id).assignment || c.role || 'No assignment yet')}</span>${ticker ? `<span class="mc-rt">${esc(ticker)}</span>` : ''}</button>`;
+      const under = c.reports && c.reports !== 'flight'; // a department sits indented under its manager
+      return `<button class="mc-ri" data-mc="roster-pick" data-id="${esc(c.id)}"${under ? ' style="margin-left:16px"' : ''}><i class="mc-dot ${st.key}"></i><b>${under ? '↳ ' : ''}${esc(c.title)}</b><span class="mc-rs">${esc(st.label)}</span>${sched.length ? `<span class="mc-clock" title="${sched.length} scheduled task(s)">⏱</span>` : ''}<span class="mc-rpos">${esc(this.profileOf(c.id).assignment || c.role || 'No assignment yet')}</span>${ticker ? `<span class="mc-rt">${esc(ticker)}</span>` : ''}</button>`;
     }).join('')}</div></div>`;
   }
   showProfile(id) {
@@ -1025,6 +1093,7 @@ export class MissionControl {
         ${ms.length ? `<span>VRAM</span><b>${ms.map((m) => `${GB(m.gpuMB)} GB`).join(' + ')}</b>` : ''}
         ${c.station ? `<span>Kind</span><b>${esc(KIND_LABEL[c.station.kind] || 'Task')}</b>${c.station.model ? `<span>Model</span><b>${c.provider === 'gemini' ? 'Gemini' : 'Claude'} ${esc(c.station.model[0].toUpperCase() + c.station.model.slice(1))}</b>` : ''}<span>Tools</span><b>${esc(c.station.work ? (this.view()?.claudeWork ? 'files and commands in the workspace; risky steps wait for Allow' : 'none for this account (no terminal access)') : c.station.images ? 'draws pictures into its own folder' : c.station.id === 'neon' ? 'none: FLIGHT/SYSOPS proxy and apply its changes' : c.provider === 'claude' ? 'web search and web pages' : 'Google Search')}</b>` : ''}
         ${c.custom ? `<span>Backed by</span><b>${esc(c.model)}</b><span>Tools</span><b>${[c.perms?.terminal && 'terminal', c.perms?.delegate && 'hand-offs'].filter(Boolean).join(', ') || 'none'}</b>` : ''}
+        ${c.reports ? `<span>Reports to</span><b>${esc(this.con(c.reports)?.title || c.reports)}</b>` : ''}
         ${owns.length ? `<span>Owns</span><b>${esc(owns.join(', '))}</b>` : ''}
         ${PROFILE_FIELDS.map(([k, l]) => (profile[k] ? `<span>${k === 'assignment' ? 'Assignment' : l}</span><b class="mc-wrap mc-pre">${esc(profile[k])}</b>` : '')).join('')}</div>
       ${c.id === 'flight' ? this.rosterHTML(tel) : ''}
@@ -1032,6 +1101,7 @@ export class MissionControl {
       ${remote.length ? `<div class="mc-models">${remote.map((r) => `<div class="mc-mrow"><i class="mc-dot ${r.inFlight ? 'busy' : st.key === 'offline' ? 'offline' : 'cloud'}"></i><span>${esc(r.name)}</span><small>${r.inFlight ? `${r.inFlight} in flight` : st.key === 'offline' ? 'offline' : 'ready'}</small></div>`).join('')}</div>` : ''}
       ${sched.length ? `<div class="mc-sub">Scheduled</div>${sched.map((s) => `<div class="sm">⏱ ${esc(s.name)} · ${s.running ? 'running now' : s.nextRun && s.active ? until(s.nextRun) : 'paused'}</div>`).join('')}` : ''}
       ${c.director ? `<div class="mc-sub">Specialists</div><div class="mc-models">${this.stationConsoles(tel).filter((x) => x.provider === c.director).map((x) => { const s = this.status(x, tel); return `<button class="mc-ri" data-mc="inspect" data-id="${esc(x.id)}"><i class="mc-dot ${s.key}"></i><b>${esc(x.title)}</b><span class="mc-rs">${esc(s.label)}</span></button>`; }).join('')}</div>` : ''}
+      ${c.biz && CREW.some((x) => x.reports === c.id) ? `<div class="mc-sub">Departments</div><div class="mc-models">${CREW.filter((x) => x.reports === c.id).map((x) => { const s = this.status(x, tel); return `<button class="mc-ri" data-mc="inspect" data-id="${esc(x.id)}"><i class="mc-dot ${s.key}"></i><b>${esc(x.title)}</b><span class="mc-rs">${esc(s.label)}</span></button>`; }).join('')}</div>` : ''}
       <div class="mc-dact">
         <button class="btn sm" data-mc="profile" data-id="${esc(c.id)}">Edit profile</button>
         ${c.chat && !c.partner ? `<button class="btn primary sm" data-mc="talk" data-id="${esc(c.id)}">Chat with ${esc(c.title)}</button>` : ''}
@@ -1348,7 +1418,6 @@ export class MissionControl {
     if (t.kind === 'console') this.inspect(t.id);
     else if (t.kind === 'board') this.showBoard();
     else if (t.kind === 'core') this.coreInfo();
-    else if (t.kind === 'biz-ideas') showIdeas(this.registry);
     else if (t.kind === 'biz-station') showStation(t.id, this.registry);
   }
   hover(p, e) {
@@ -1457,6 +1526,41 @@ export class MissionControl {
       px(ctx, bx - 1, by - 1, 2, 2, '#fff');
     }
   }
+}
+
+// ------------------------------------------------------------------ routes around furniture
+// every leg is horizontal or vertical, so a leg is blocked when its line crosses a rect's inside
+function clearPath(pts, blocks) {
+  return pts.slice(1).every(([x, y], i) => {
+    const [px0, py0] = pts[i];
+    return !blocks.some((b) => Math.max(x, px0) > b.x1 && Math.min(x, px0) < b.x2 && Math.max(y, py0) > b.y1 && Math.min(y, py0) < b.y2);
+  });
+}
+// Not a full pathfinder: one corner (longer axis first), else two corners along a lane that runs past a
+// piece of furniture, else two such hops through a lane crossing. Returns the points to walk to, or null.
+function findRoute(from, to, { floor, blocks }) {
+  const lanes = (lo, hi, a, b) => [...new Set([lo, hi, ...blocks.flatMap((k) => [k[a], k[b]])])].filter((v) => v >= lo && v <= hi);
+  const xs = lanes(floor.x1, floor.x2, 'x1', 'x2'), ys = lanes(floor.y1, floor.y2, 'y1', 'y2');
+  const length = (pts) => pts.slice(1).reduce((n, [x, y], i) => n + Math.abs(x - pts[i][0]) + Math.abs(y - pts[i][1]), 0);
+  const hop = (a, b) => {
+    const wide = Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]);
+    const corners = wide ? [[b[0], a[1]], [a[0], b[1]]] : [[a[0], b[1]], [b[0], a[1]]];
+    for (const k of corners) if (clearPath([a, k, b], blocks)) return [a, k, b];
+    let best = null, short = Infinity;
+    for (const p of [...ys.map((y) => [a, [a[0], y], [b[0], y], b]), ...xs.map((x) => [a, [x, a[1]], [x, b[1]], b])]) {
+      const n = length(p);
+      if (n < short && clearPath(p, blocks)) { best = p; short = n; }
+    }
+    return best;
+  };
+  const direct = hop(from, to);
+  if (direct) return direct.slice(1);
+  const via = xs.flatMap((x) => ys.map((y) => [x, y])).sort((p, q) => length([from, p, to]) - length([from, q, to]));
+  for (const p of via) {
+    const first = hop(from, p); const second = first && hop(p, to);
+    if (second) return [...first.slice(1), ...second.slice(1)];
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ pixel drawing helpers

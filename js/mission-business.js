@@ -1,6 +1,6 @@
 // The Business Building: the room next door to Caladan in the Mission Control world, joined to it by a
-// walkway so both are on one screen. It shows the business pipeline: the Think Farm's idea board and six stations,
-// drawn from a world-state snapshot. The only thing a person can change here is a Finance decision.
+// walkway so both are on one screen. It holds the business team's consoles (drawn by
+// mission.js) and shows the business pipeline: six stations drawn from a world-state snapshot. The only thing a person can change here is a Finance decision.
 import { esc, money } from './util.js';
 import { modal, h, toast } from './ui.js';
 
@@ -10,10 +10,11 @@ import { modal, h, toast } from './ui.js';
 // (640 wide) with an 8px gap between the two shells.
 const BIZ_OX = 648, BIZ_OY = 0;
 const ROOM = { x: 0, y: 0, w: 640, h: 480, wall: '#0c111c', trim: '#c9a24a', theme: 'b', floor: ['#161d2e', '#192134'] };
-const FARM = { x: 16, y: 64, w: 288, h: 288, color: '#43d17a' };
-const BOARD = { x: 28, y: 94, w: 264, h: 222 };
+const TEAM = { x: 16, y: 64, w: 288, h: 336, color: '#43d17a' }; // the business team's desks (their positions are in mission.js CREW)
+// furniture along the south wall: [sheet, sprite, x, y, width, height it blocks]
+const DECOR = [['props', 'fern', 8, 424, 40, 44], ['props', 'fern', 592, 424, 40, 44], ['props', 'table', 76, 420, 52, 40], ['props', 'crate', 140, 428, 32, 32], ['facilities', 'coffee', 200, 418, 48, 48]];
 const AIRLOCK = { x: 288, y: 416, w: 64, h: 64 }; // decoration: the building's own front door
-const WALKWAY = { y: 372, h: 48 }; // the opening to Caladan, below the Think Farm and clear of the media wing's desks
+const WALKWAY = { y: 372, h: 48 }; // the opening to Caladan, clear of the media wing's desks
 // `key` is the station's entry in world-state.json
 export const STATIONS = [
   { id: 'B1', key: 'thinkFarm', name: 'THINK FARM', title: 'Think Farm console', x: 336, y: 80, w: 128, h: 96 },
@@ -36,6 +37,9 @@ const LED = { off: '#4a5268', idle: '#7cc4ff', busy: '#ffb648', ok: '#43d17a', w
 // the room in world pixels, and the area the camera has to take in for it
 export const bizRoom = () => ({ ...ROOM, x: BIZ_OX, y: BIZ_OY, name: 'BUSINESS BUILDING' });
 export const bizBounds = () => ({ x: BIZ_OX - 8, y: BIZ_OY - 8, w: ROOM.w + 16, h: ROOM.h + 16 });
+// what a strolling agent can't walk through (world pixels): the stations, the furniture and the front door
+export const bizObstacles = () => [...STATIONS, ...DECOR.map(([, , x, y, w, h]) => ({ x, y, w, h })), { x: AIRLOCK.x + 4, y: AIRLOCK.y + 8, w: 56, h: 56 }]
+  .map(({ x, y, w, h }) => ({ x: x + BIZ_OX, y: y + BIZ_OY, w, h }));
 
 let shell = null;
 function shellArt(version) {
@@ -232,7 +236,6 @@ export function showStation(id, reg) {
 // ------------------------------------------------------------------ hit testing
 export function bizHit(world, inR, reg) {
   const p = { x: world.x - BIZ_OX, y: world.y - BIZ_OY };
-  if (inR(p, BOARD)) return { kind: 'biz-ideas', tip: 'The Big Board: click to read the ideas' };
   const s = STATIONS.find((q) => inR(p, q));
   if (s) return { kind: 'biz-station', id: s.id, tip: `${s.title} · ${reg?.world?.stations?.[s.key]?.label || 'no data yet'}` };
   return null;
@@ -244,24 +247,6 @@ function text(ctx, str, x, y, size, color, align = 'left', bold = true) {
   ctx.font = `${bold ? 'bold ' : ''}${size}px ${MONO}`; ctx.textBaseline = 'top'; ctx.textAlign = align;
   ctx.fillStyle = color; ctx.fillText(str, x, y); ctx.textAlign = 'left';
 }
-// break into at most `max` lines that fit `width`, ending with … when cut
-function wrap(ctx, str, width, size, max) {
-  ctx.font = `bold ${size}px ${MONO}`;
-  const fits = (s) => ctx.measureText(s).width <= width;
-  const lines = [];
-  let rest = String(str || '').trim();
-  while (rest && lines.length < max) {
-    if (fits(rest)) { lines.push(rest); break; }
-    let n = rest.length - 1;
-    while (n > 1 && !fits(rest.slice(0, n))) n--;
-    if (lines.length === max - 1) { while (n > 1 && !fits(`${rest.slice(0, n)}…`)) n--; lines.push(`${rest.slice(0, n).trimEnd()}…`); break; }
-    const space = rest.lastIndexOf(' ', n);
-    if (space > n * 0.4) n = space;
-    lines.push(rest.slice(0, n).trimEnd()); rest = rest.slice(n).trimStart();
-  }
-  return lines;
-}
-
 // the lit walkway through both walls (world pixels); draw it after both rooms
 export function drawWalkway(ctx, { px, label }, ss, now) {
   const x = 624, w = BIZ_OX + 16 - x, y = BIZ_OY + WALKWAY.y, h = WALKWAY.h;
@@ -283,12 +268,10 @@ export function drawBusiness(ctx, kit, { reg, now, ss, art, version }) {
     ctx.imageSmoothingEnabled = true; ctx.drawImage(picture, ROOM.x, ROOM.y, ROOM.w, ROOM.h); ctx.imageSmoothingEnabled = false;
   } else placeholder();
 
-  // Think Farm bay
-  px(ctx, FARM.x, FARM.y, FARM.w, FARM.h, 'rgba(10,28,24,.55)');
-  ctx.strokeStyle = FARM.color; ctx.lineWidth = 1.5; ctx.strokeRect(FARM.x, FARM.y, FARM.w, FARM.h);
-  bigBoard(ctx, px, reg, now);
-  label(ctx, FARM.x + 8, FARM.y + 7, 'THINK FARM', FARM.color, ss);
-  text(ctx, 'RESEARCH ONLY · NO DECISIONS', FARM.x + FARM.w / 2, BOARD.y + BOARD.h + 15, 11, '#9fd8b8', 'center');
+  // the team's bay; mission.js draws the desks and operators on top
+  px(ctx, TEAM.x, TEAM.y, TEAM.w, TEAM.h, 'rgba(10,28,24,.55)');
+  ctx.strokeStyle = TEAM.color; ctx.lineWidth = 1.5; ctx.strokeRect(TEAM.x, TEAM.y, TEAM.w, TEAM.h);
+  label(ctx, TEAM.x + 8, TEAM.y + 7, 'TEAM', TEAM.color, ss);
 
   for (const s of STATIONS) station(ctx, kit, s, reg.world?.stations?.[s.key], art, now);
 
@@ -301,11 +284,7 @@ export function drawBusiness(ctx, kit, { reg, now, ss, art, version }) {
     // a walkway from the front door up the middle
     for (let y = 64; y < AIRLOCK.y; y += 16) { px(ctx, 312, y, 16, 15, '#222b42'); px(ctx, 319, y + 4, 2, 7, '#c9a24a66'); }
     spr(ctx, 'facilities', 'airlock', AIRLOCK.x + 4, AIRLOCK.y + 8, 56) || px(ctx, AIRLOCK.x + 4, AIRLOCK.y + 8, 56, 52, '#2b3550');
-    spr(ctx, 'props', 'fern', 8, 424, 40);
-    spr(ctx, 'props', 'fern', 592, 424, 40);
-    spr(ctx, 'props', 'table', 64, 384, 52);
-    spr(ctx, 'props', 'crate', 128, 396, 32);
-    spr(ctx, 'facilities', 'coffee', 200, 388, 48);
+    for (const [sheet, name, x, y, w] of DECOR) spr(ctx, sheet, name, x, y, w);
   }
 }
 
@@ -325,46 +304,4 @@ function station(ctx, { px, spr }, s, data, art, now) {
   px(ctx, s.x + s.w - 17, s.y + 8, 10, 10, '#05070c'); px(ctx, s.x + s.w - 16, s.y + 9, 8, 8, blink ? '#6b4d20' : LED[led] || LED.off);
   text(ctx, String(data?.label || 'no data').toUpperCase(), s.x + s.w / 2, s.y + 71, 10, data ? '#eef3ff' : '#8b97b3', 'center');
   for (let i = 0; i < 3; i++) px(ctx, s.x + s.w / 2 - 17 + i * 12, s.y + 85, 10, 4, i < tier ? '#f2c14e' : '#333b52');
-}
-
-// the wall board: a thin strip of counts, then one card per idea
-function bigBoard(ctx, px, reg, now) {
-  const b = BOARD;
-  px(ctx, b.x - 6, b.y - 6, b.w + 12, b.h + 12, '#1b1410'); px(ctx, b.x - 5, b.y - 5, b.w + 10, b.h + 10, '#8a6634'); px(ctx, b.x - 5, b.y - 5, b.w + 10, 2, '#d9b36a');
-  px(ctx, b.x, b.y, b.w, b.h, '#04101a');
-  text(ctx, 'THE BIG BOARD', b.x + 8, b.y + 6, 12, '#7cffb2');
-  const { list, from } = ideasOf(reg);
-  if (!list) text(ctx, from === 'loading' ? 'READING…' : 'NOT CONNECTED', b.x + b.w / 2, b.y + 106, 15, '#ffb648', 'center');
-  else {
-    const done = list.filter((i) => i.researched).length;
-    const pending = reg.world?.counts ? ` · ${reg.world.counts.proposalsPending} TO DECIDE` : '';
-    text(ctx, `${list.length} ${list.length === 1 ? 'IDEA' : 'IDEAS'} · ${done} RESEARCHED${pending}`, b.x + 8, b.y + 22, 10, '#9fb0cc');
-    px(ctx, b.x + 6, b.y + 35, b.w - 12, 1, '#7cffb244');
-    if (!list.length) text(ctx, 'NO IDEAS YET', b.x + b.w / 2, b.y + 106, 13, '#9fb0cc', 'center');
-    else cards(ctx, px, list);
-  }
-  if (Math.floor(now / 500) % 2) px(ctx, b.x + b.w - 12, b.y + 8, 4, 8, '#7cffb2');
-  for (let y = b.y; y < b.y + b.h; y += 3) px(ctx, b.x, y, b.w, 1, 'rgba(0,0,0,.12)');
-}
-
-// up to 4 ideas get full-width cards; more go two across, newest first, with a "+N more" card past 8
-function cards(ctx, px, list) {
-  const b = BOARD, cols = list.length > 4 ? 2 : 1;
-  const w = (b.w - 12 - (cols - 1) * 4) / cols, tall = 43, size = cols === 1 ? 11 : 10;
-  const ordered = cols === 1 ? list : [...list].reverse();
-  const shown = ordered.length > 8 ? ordered.slice(0, 7) : ordered;
-  const spot = (n) => ({ x: b.x + 6 + (n % cols) * (w + 4), y: b.y + 40 + Math.floor(n / cols) * (tall + 2) });
-  shown.forEach((idea, n) => {
-    const { x, y } = spot(n);
-    const [status, color] = ideaStatus(idea);
-    px(ctx, x, y, w, tall, '#0f2233'); px(ctx, x, y, 3, tall, color);
-    wrap(ctx, idea.title, w - 12, size, 2).forEach((line, k) => text(ctx, line, x + 8, y + 4 + k * (size + 2), size, '#eef3ff'));
-    text(ctx, cols === 1 ? status : status.split(' · ')[0], x + 8, y + tall - 12, 9, color);
-  });
-  if (ordered.length > shown.length) {
-    const { x, y } = spot(shown.length);
-    px(ctx, x, y, w, tall, '#0f2233');
-    text(ctx, `+${ordered.length - shown.length} MORE`, x + w / 2, y + 10, 11, '#7cffb2', 'center');
-    text(ctx, 'CLICK TO READ', x + w / 2, y + 26, 9, '#9fb0cc', 'center');
-  }
 }
