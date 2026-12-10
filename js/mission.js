@@ -24,7 +24,7 @@ const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStar
 // director: the partner whose specialists show as pips under that desk
 const CREW = [
   { id: 'flight', title: 'FLIGHT', name: 'Flight Director', role: 'Lead director: chat, vision, plans and hand-offs', alias: ['local-best'], chat: true, speed: '~40 tok/s', color: '#f2c14e', hair: '#3b2a1a', room: 'caladan', x: 208, y: 262, elevated: true },
-  { id: 'cloud-flight', title: 'CLOUD FLIGHT', name: 'Claude Director', role: 'Leads the Claude specialists (the lights under this desk).', director: 'claude', color: '#e8edf2', hair: '#222', room: 'caladan', x: 332, y: 178 },
+  { id: 'cloud-flight', title: 'CLAUDE FLIGHT', name: 'Claude Director', role: 'Leads the Claude specialists (the lights under this desk).', director: 'claude', color: '#e8edf2', hair: '#222', room: 'caladan', x: 332, y: 178 },
   { id: 'gemini-flight', title: 'GEMINI FLIGHT', name: 'Gemini Director', role: 'Leads the Gemini specialists (the lights under this desk).', director: 'gemini', color: '#4da3ff', hair: '#0b2a4a', room: 'caladan', x: 332, y: 376 },
   { id: 'sysops', title: 'SYSOPS', name: 'Systems Ops', role: 'Terminal and files in the workspace (used by FLIGHT and BLACKOPS)', terminal: true, color: '#43d17a', hair: '#1a1a1a', room: 'caladan', x: 94, y: 178 },
   { id: 'blackops', title: 'BLACKOPS', name: 'Blackops', role: 'Uncensored chat (Qwen3.8 27B abliterated)', alias: ['local-uncensored'], chat: true, speed: '~12 tok/s', color: '#ff6b6b', hair: '#d8d8d8', room: 'caladan', x: 94, y: 376 },
@@ -73,7 +73,7 @@ const DISH = { x: 392, y: 78 };    // Claude's uplink, beside the Big Board
 const ORBIT = { x: 392, y: 304 };  // Gemini's uplink, between the two directors
 const PIPS = { w: 100, h: 24, top: 77 }; // the specialist lights: widest row, tallest block, offset below the desk's y
 const BOARD = { x: 72, y: 10, w: 240, h: 96 };
-const CORE = { x: 26, y: 150, w: 56, h: 250 };
+const CORE = { x: 26, y: 150, w: 56, h: 96 };
 const CHARGING = { x: 46, y: 428 }; // inductive charging pad beside the core
 const COFFEE = { x: 277, y: 432 };  // break corner, south of FLIGHT
 const AIRLOCK = { x: 224, y: 434 }; // main door, south wall
@@ -262,7 +262,7 @@ export class MissionControl {
       const owner = (k) => { const v = this.state.assign[k] || ''; const [id, sub] = v.split(':'); const cc = this.con(id); return cc ? `${cc.title}${sub ? ` (${sub})` : ''}` : v; };
       lines.push(`Who owns what: ${CAPS.map(([k, l]) => `${l} → ${owner(k)}`).join('; ')}.`);
       const esc_ = this.state.escalate.map((k) => ESCALATE.find((e) => e[0] === k)?.[1]).filter(Boolean);
-      lines.push(esc_.length ? `Hand work to CLOUD FLIGHT's Claude specialists (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or GEMINI FLIGHT's ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the Claude or Gemini specialists when the person asks.');
+      lines.push(esc_.length ? `Hand work to CLAUDE FLIGHT's Claude specialists (ask_agent to "claude:research", or "claude:oneshot" for very hard reasoning) or GEMINI FLIGHT's ("gemini:research") when: ${esc_.join('; ')}.` : 'Only hand work to the Claude or Gemini specialists when the person asks.');
       lines.push('Video and speech are made in the Video and Voice consoles; tell the person to use those tabs.');
     }
     if (c.custom) { lines.push(`You are ${c.name || c.title}, at the ${c.title} console.`); if (c.prompt) lines.push(c.prompt); }
@@ -275,7 +275,7 @@ export class MissionControl {
     if (this.talk && !this._talkT && ['dialogue', 'tool', 'tool_output', 'done', 'error'].includes(ev.type)) this._talkT = setTimeout(() => { this._talkT = null; this.paintTalk(); }, 100);
     if (!chat?.mission && this.ai.tab !== 'mission') return;
     if (ev.type === 'tool' && ev.state === 'waiting' && !this.waitSince.has(ev.id)) this.waitSince.set(ev.id, Date.now());
-    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → CLOUD FLIGHT [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
+    if (ev.type === 'tool' && ev.name) this.pushHistory(ev.to === 'agent' ? `${String(ev.from || this.con(chat.mission)?.title || 'FLIGHT').toUpperCase()} → ${ev.target || ev.agent}` : ev.to === 'spacex' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → CLAUDE FLIGHT [${ev.target || 'Claude'}]` : ev.to === 'imaging' ? `${this.con(chat.mission)?.title || 'FLIGHT'} → IMAGING [${ev.target || ''}]` : `SYSOPS ▶ ${String(ev.input).split('\n')[0]}`, ev.input);
     if (ev.type === 'tool' && ev.image) this.pushHistory('IMAGING · picture ready', ev.path || '', ev.image);
     if (ev.type === 'done' && ev.tokensPerSecond) this.lastTps[chat.model] = ev.tokensPerSecond;
     if (ev.type === 'done' || ev.type === 'error') { this.pushHistory(`${this.con(chat.mission)?.title || 'CHAT'} · reply ${ev.type === 'error' ? 'failed' : 'done'}`, ev.type === 'error' ? ev.message : reply.content.slice(-4000)); this.paintSide(); }
@@ -656,7 +656,7 @@ export class MissionControl {
       if (tool && tool.state === 'waiting') return { title: `${who} ▸ AWAITING ALLOW`, lines: wrap(tool.input, 6), tone: 'warn' };
       if (tool && tool.state === 'running') {
         if (tool.to === 'agent') return { title: `${who} → ${tool.target || tool.agent}`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
-        if (tool.to === 'spacex') return { title: `${who} → CLOUD FLIGHT [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
+        if (tool.to === 'spacex') return { title: `${who} → CLAUDE FLIGHT [${tool.target || 'Claude'}]`, lines: tail(tool.output || tool.input, 6), tone: 'up' };
         if (tool.to === 'imaging') return { title: `${who} → IMAGING [${tool.target || ''}]`, lines: [...wrap(tool.input, 3), '', 'DRAWING…'], tone: 'img' };
         return { title: `SYSOPS ▶ ${String(tool.input).split('\n')[0].slice(0, 60)}`, lines: tail(tool.output || '', 6), tone: 'term', mono: true };
       }
@@ -867,7 +867,7 @@ export class MissionControl {
       },
       spacex: {
         tel: () => { const t = clone(base()); t.activity = [{ id: 'd4', kind: 'chat', model: 'qwen4-35b-a3b', who: 'Demo', detail: 'handed to Claude Opus 5.5' }, { id: 'd5', kind: 'handoff', model: 'claude-opus', who: 'Demo', detail: 'research' }]; for (const r of t.remote || []) if (r.id === 'claude-opus') r.inFlight = 1; return t; },
-        board: (now) => { const txt = 'Searching the web… reading 4 sources… The three most-cited home battery systems this year are compared below by usable capacity, warranty and price per kWh.'; return { title: 'FLIGHT → CLOUD FLIGHT [Claude Opus 5.5]', lines: wrap(txt.slice(0, Math.floor((now - t0) / 40)), 6), tone: 'up' }; },
+        board: (now) => { const txt = 'Searching the web… reading 4 sources… The three most-cited home battery systems this year are compared below by usable capacity, warranty and price per kWh.'; return { title: 'FLIGHT → CLAUDE FLIGHT [Claude Opus 5.5]', lines: wrap(txt.slice(0, Math.floor((now - t0) / 40)), 6), tone: 'up' }; },
       },
       spill: { tel: () => { const t = clone(base()); t.gpu = { ...(t.gpu || {}), dedicatedMB: 65800, sharedMB: 9100, committedMB: 74000 }; t.guard = [{ at: Date.now(), kind: 'spill', text: 'qwen4-35b-a3b: generating with only 71% of its 38.5 GB in dedicated GPU memory; will reload it when idle' }]; t.reservedMB = 74000; return t; } },
       approve: { tel: () => base(), approval: { id: 'demo-approval', since: Date.now(), input: 'Remove-Item -Recurse .\\old-build', cwd: 'workspace\\wordcount', reasons: ['deletes files'], real: false } },
@@ -1145,33 +1145,23 @@ function bigBoard(ctx, b, c, now, art, ss = 6) {
   else label(ctx, nx, b.y + b.h + 10, name, '#7cc4ff', ss, true);
 }
 function powerCore(ctx, r, tel, spill, now, art, ss = 6) {
-  const max = ((tel?.carveoutMB) || 65358) * 1.05; const budget = tel?.pools?.gpu || 60000; const res = tel?.reservedMB || 0;
-  let bx, by, bw, bh;
-  if (art) { // the reactor sprite on top, a slim gauge panel under it
+  // The crystal only: the numbers live in the VRAM bar in the top HUD (.mc-vram), so a second
+  // gauge under the crystal was redundant and ate the left column (Paul, 2026-12-09).
+  const budget = tel?.pools?.gpu || 60000; const res = tel?.reservedMB || 0;
+  if (art) {
     const hot = spill || res > budget; const pulse = Math.sin(now / (hot ? 140 : 600));
     spr(ctx, 'props', hot ? 'core_hot' : 'core', r.x, r.y, r.w);
     ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.18 + 0.12 * pulse;
     const g = ctx.createRadialGradient(r.x + r.w / 2, r.y + 46, 2, r.x + r.w / 2, r.y + 46, 34); g.addColorStop(0, hot ? '#ff5040' : '#5fd0ff'); g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g; ctx.fillRect(r.x - 10, r.y + 6, r.w + 20, 80); ctx.restore();
-    px(ctx, r.x + 4, r.y + 96, r.w - 8, r.h - 96, '#151b28'); px(ctx, r.x + 4, r.y + 96, r.w - 8, 2, '#8a6634'); px(ctx, r.x + 6, r.y + r.h - 4, r.w - 12, 4, '#0b0f17');
-    bx = r.x + 12; by = r.y + 104; bw = r.w - 24; bh = r.h - 134;
   } else {
-    px(ctx, r.x, r.y, r.w, r.h, '#151b28'); px(ctx, r.x, r.y, r.w, 2, '#3a4766'); px(ctx, r.x + 2, r.y + r.h - 4, r.w - 4, 4, '#0b0f17');
-    for (let i = 0; i < 9; i++) { px(ctx, r.x + 4, r.y + 8 + i * 9, 10, 5, '#232c40'); px(ctx, r.x + 6, r.y + 9 + i * 9, 2, 2, (Math.floor(now / 300) + i) % 4 ? '#43d17a' : '#1d3b2a'); }
-    bx = r.x + 20; by = r.y + 8; bw = r.w - 26; bh = r.h - 38;
+    // fallback while the atlas loads: a small reactor box with status lights, no gauge
+    px(ctx, r.x, r.y, r.w, 46, '#151b28'); px(ctx, r.x, r.y, r.w, 2, '#3a4766'); px(ctx, r.x + 2, r.y + 42, r.w - 4, 3, '#0b0f17');
+    for (let i = 0; i < 4; i++) { px(ctx, r.x + 6, r.y + 10 + i * 9, 10, 5, '#232c40'); px(ctx, r.x + 8, r.y + 11 + i * 9, 2, 2, (Math.floor(now / 300) + i) % 4 ? '#43d17a' : '#1d3b2a'); }
+    px(ctx, r.x + 24, r.y + 10, r.w - 30, 26, '#0a0e16');
+    const pct = clamp(res / (((tel?.carveoutMB) || 65358) * 1.05), 0, 1); const fh = Math.round(22 * pct);
+    px(ctx, r.x + 26, r.y + 34 - fh, r.w - 34, fh, spill ? (Math.floor(now / 300) % 2 ? '#ff4d4d' : '#ffb648') : res > budget ? '#ffb648' : '#43d17a');
   }
-  px(ctx, bx, by, bw, bh, '#0a0e16');
-  for (let y = 0; y < bh - 2; y += 3) px(ctx, bx + 2, by + bh - y - 2, bw - 4, 2, '#1b2a3e'); // unlit cells, so an empty gauge still reads as a gauge
-  const pct = clamp(res / max, 0, 1); const col = spill ? (Math.floor(now / 300) % 2 ? '#ff4d4d' : '#ffb648') : res > budget ? '#ffb648' : '#43d17a';
-  const fh = Math.round(bh * pct); for (let y = 0; y < fh; y += 3) px(ctx, bx + 2, by + bh - y - 2, bw - 4, 2, col);
-  const ly = by + bh - Math.round(bh * (budget / max)); px(ctx, bx - 2, ly, bw + 4, 1, '#ffd36b');
-  const cy = by + bh - Math.round(bh * ((tel?.carveoutMB || 65358) / max)); px(ctx, bx - 2, cy, bw + 4, 1, '#ff4d4d');
-  if (tel?.gpu?.dedicatedMB != null) { const gy = by + bh - Math.round(bh * clamp(tel.gpu.dedicatedMB / max, 0, 1)); px(ctx, bx - 3, gy - 1, 3, 3, '#7cc4ff'); }
-  const ts = Math.min(10, ss);
-  ctx.font = `bold ${ts}px ui-monospace, Consolas, monospace`; ctx.fillStyle = '#cfe0ff'; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
-  const tx = r.x + r.w / 2;
-  ctx.fillText(tel ? `${GB(res)}` : '--', tx, r.y + r.h - 2 * ts - 6); ctx.fillStyle = '#7d8aa6'; ctx.fillText(`/${GB(budget)}G`, tx, r.y + r.h - ts - 4);
-  ctx.textAlign = 'left';
   if (spill) { ctx.fillStyle = `rgba(255,77,77,${0.15 + 0.15 * Math.sin(now / 150)})`; ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8); }
   label(ctx, r.x, r.y - ss - 4, 'VRAM CORE', spill ? '#ff4d4d' : '#43d17a', ss);
 }
