@@ -11,7 +11,7 @@ import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialog
 import { bizBounds, bizHit, bizObstacles, bizRoom, createRegistry, drawBusiness, drawWalkway, showStation } from './mission-business.js';
 
 const KEY = 'hearth:mission';
-const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault']; // the household's; the rest of the state is this device's
+const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault', 'profiles']; // the household's; the rest of the state is this device's
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
 const GB = (mb) => (mb / 1000).toFixed(mb >= 10000 ? 0 : 1);
@@ -206,6 +206,7 @@ export class MissionControl {
     if (v.assign) { this.state.assign = { ...DEFAULT_ASSIGN, ...v.assign }; for (const k in this.state.assign) this.state.assign[k] = OLD_IDS[this.state.assign[k]] || this.state.assign[k]; }
     if (v.escalate) this.state.escalate = v.escalate;
     if (v.claudeDefault) this.state.claudeDefault = v.claudeDefault;
+    if (v.profiles) this.state.profiles = first ? { ...v.profiles, ...this.state.profiles } : v.profiles;
     this.srev = r.rev; put(`${KEY}:rev`, String(r.rev)); put(KEY, JSON.stringify(this.state));
     this.sentSig = this.sharedSig();
     if (first && this.sentSig !== JSON.stringify(SHARED.map((k) => v[k] ?? this.state[k]))) { this.sentSig = null; this.pushShared(); }
@@ -339,7 +340,7 @@ export class MissionControl {
   // ------------------------------------------------------------ idle wandering
   // Idle agents leave their desk and do something: stroll, coffee at the machine,
   // watering the ferns, or a quick chat with another idle agent. Busy agents stay put.
-  // Poses come from the ops2 sheet (row = opRow(c)): col 0/1 walk right, 2 idle, 3 coffee, 4 watering.
+  // Poses come from the ops2 sheet (row = opRow(c)): col 0/1 walk right, 2 idle (front), 3 coffee (front), 4 watering (faces left).
   wanderStep(c, st, d, now) {
     if (!d) return null;
     const w = (this._wander ??= {}); const s = (w[c.id] ??= { mode: 'sit', next: now + 6000 + Math.random() * 20000, lastT: now });
@@ -444,7 +445,8 @@ export class MissionControl {
       ? () => walker(ctx, row, name, a, w.x, w.y - h + 4, h, phase)
       : () => spr(ctx, 'ops2', name, w.x - ax, w.y - h + 4, wd, h);
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(w.x, w.y + 3.5, 11, 3, 0, 0, Math.PI * 2); ctx.fill(); // contact shadow
-    if (w.dir < 0) mirror(ctx, w.x, draw); else draw();
+    // the watering frames face left, unlike the walk frames: flip them the other way
+    if ((w.pose === 'water' ? -w.dir : w.dir) < 0) mirror(ctx, w.x, draw); else draw();
     if (w.chat) { const bx = w.x + 10, by = w.y - h - 10; spr(ctx, 'icons', 'bubble', bx, by, 16) || px(ctx, bx, by, 16, 12, '#e8edf2'); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#33405a' : '#9fb3d9'); }
   }
 
