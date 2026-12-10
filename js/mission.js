@@ -989,9 +989,8 @@ export class MissionControl {
     const wing = ROOMS.media; ctx.strokeStyle = wing.trim; ctx.lineWidth = 1.5; ctx.strokeRect(wing.x - 4, wing.y - 4, wing.w + 8, wing.h + 8);
     px(ctx, WING_DOOR.x - 8, WING_DOOR.y - 24, 16, 48, '#2a3045'); // the opening, with a post at each end
     for (const jy of [-27, 23]) { px(ctx, WING_DOOR.x - 8, WING_DOOR.y + jy, 16, 4, wing.trim); }
-    ctx.save(); ctx.translate(WING_DOOR.x, WING_DOOR.y); ctx.rotate(-Math.PI / 2);
-    spr(ctx, 'props', 'door', -22, -11, 44, 22) || px(ctx, -22, -8, 44, 16, '#59627a'); // foreshortened to sit in the wall
-    ctx.restore();
+    // the door itself: upright, camera-facing (like the airlock), sized to cover the opening in the west wall
+    spr(ctx, 'props', 'door_new', WING_DOOR.x - 24, WING_DOOR.y - 24, 48) || spr(ctx, 'props', 'door', WING_DOOR.x - 19, WING_DOOR.y - 24, 37) || px(ctx, WING_DOOR.x - 8, WING_DOOR.y - 20, 16, 40, '#59627a');
     // facilities along the south side: charging pad, airlock, coffee machine
     spr(ctx, 'facilities', 'charge_pad', CHARGING.x, CHARGING.y, 42) || px(ctx, CHARGING.x, CHARGING.y, 42, 26, '#1a2a3a');
     spr(ctx, 'facilities', 'airlock', AIRLOCK.x, AIRLOCK.y, 50) || px(ctx, AIRLOCK.x, AIRLOCK.y, 50, 42, '#2b3550');
