@@ -389,14 +389,14 @@ export class MissionControl {
     return this.wanderPos(c, s, dt);
   }
   // 16-bit walking: along the route one axis at a time; true once it's finished.
-  // Only sideways steps turn the sprite (the sheet has no up or down frames).
+  // s.dir keeps the last sideways facing (for mirroring); s.vdir is -1 up, 0 still, 1 down.
   walkPath(s, step) {
     while (s.path.length) {
       const [tx, ty] = s.path[0];
       const dx = tx - s.x, dy = ty - s.y, left = Math.abs(dx) + Math.abs(dy);
       if (left <= step) { s.x = tx; s.y = ty; step -= left; s.path.shift(); continue; }
-      if (Math.abs(dx) >= Math.abs(dy)) { s.x += Math.sign(dx) * step; s.dir = dx < 0 ? -1 : 1; }
-      else s.y += Math.sign(dy) * step;
+      if (Math.abs(dx) >= Math.abs(dy)) { s.x += Math.sign(dx) * step; s.dir = dx < 0 ? -1 : 1; s.vdir = 0; }
+      else { s.y += Math.sign(dy) * step; s.vdir = dy < 0 ? -1 : 1; }
       return false;
     }
     return true;
@@ -432,8 +432,9 @@ export class MissionControl {
     const pose = s.mode === 'walk' || s.mode === 'back' ? 'walk' : s.plan.pose;
     // the steps follow the distance covered, not the clock, so planted feet don't slide
     if (pose === 'walk' && s.px != null) s.travel = (s.travel || 0) + Math.min(5, Math.hypot(s.x - s.px, s.y - s.py));
+    if (pose !== 'walk') s.vdir = 0;
     s.px = s.x; s.py = s.y;
-    return { travel: s.travel || 0, x: s.x, y: s.y, dir: s.dir || 1, pose, chat: s.mode === 'act' && s.plan.kind === 'chat' };
+    return { travel: s.travel || 0, x: s.x, y: s.y, dir: s.dir || 1, vdir: s.vdir || 0, pose, chat: s.mode === 'act' && s.plan.kind === 'chat' };
   }
   drawWanderer(ctx, c, w, now, f) {
     const row = opRow(c);
@@ -441,12 +442,16 @@ export class MissionControl {
     const name = `p${row}_${col}`; const a = ATLAS.ops2?.[name]; if (!a) return;
     const h = 46, wd = h * a[2] / a[3], ax = a[4] * h / a[3];
     const phase = (w.travel / (4 * STRIDE * h / a[3])) % 1; // one cycle = a left step and a right step
+    // walking away from the camera: the back-view torso (opsb atlas) with the same drawn legs
+    const back = w.pose === 'walk' && w.vdir === -1 && ATLAS.opsb?.[`b${row}`];
+    const body = back ? { sheet: 'opsb', name: `b${row}`, a: ATLAS.opsb[`b${row}`] } : { sheet: 'ops2', name, a };
     const draw = w.pose === 'walk'
-      ? () => walker(ctx, row, name, a, w.x, w.y - h + 4, h, phase)
-      : () => spr(ctx, 'ops2', name, w.x - ax, w.y - h + 4, wd, h);
+      ? () => walker(ctx, row, body.sheet, body.name, body.a, w.x, w.y - h + 4, h, phase)
+      : () => spr(ctx, body.sheet, body.name, w.x - ax, w.y - h + 4, wd, h);
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(w.x, w.y + 3.5, 11, 3, 0, 0, Math.PI * 2); ctx.fill(); // contact shadow
-    // the watering frames face left, unlike the walk frames: flip them the other way
-    if ((w.pose === 'water' ? -w.dir : w.dir) < 0) mirror(ctx, w.x, draw); else draw();
+    // the watering frames face left, unlike the walk frames: flip them the other way.
+    // back views are symmetric, so they are never mirrored
+    if (!back && (w.pose === 'water' ? -w.dir : w.dir) < 0) mirror(ctx, w.x, draw); else draw();
     if (w.chat) { const bx = w.x + 10, by = w.y - h - 10; spr(ctx, 'icons', 'bubble', bx, by, 16) || px(ctx, bx, by, 16, 12, '#e8edf2'); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#33405a' : '#9fb3d9'); }
   }
 
@@ -1823,7 +1828,7 @@ function spr(ctx, sheet, name, x, y, w, h, part) {
 }
 function mirror(ctx, cx, fn) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); fn(); ctx.restore(); }
 // a walking operator facing right: far leg, near leg, then the body on top, rising as the legs pass each other
-function walker(ctx, row, name, a, cx, top, h, phase) {
+function walker(ctx, row, sheet, name, a, cx, top, h, phase, back) {
   const [cut, trouser, boot, hands] = WALK_LOOK[row] || WALK_LOOK[0];
   const k = h / a[3]; // world pixels per sprite pixel
   const up = BOB * Math.abs(Math.sin(phase * Math.PI * 2)); // low when both feet are down, high mid-step
@@ -1848,9 +1853,11 @@ function walker(ctx, row, name, a, cx, top, h, phase) {
     if (far) { ctx.strokeStyle = 'rgba(8,6,16,.42)'; ctx.lineWidth = 10; leg(); ctx.lineWidth = 9; shoe(); } // the far leg is in shade
   }
   ctx.restore();
+  // back views are a full standing sprite (head included): no code-drawn head or hands on top
+  if (back) { spr(ctx, 'opsb', name, cx - a[4] * k, top - up * k, a[2] * k, h); return; }
   const left = cx - a[4] * k, wd = a[2] * k, y = top - up * k;
-  spr(ctx, 'ops2', name, left, y, wd, h * cut, [0, 0, 1, cut]);
-  if (hands) for (const [x0, x1] of [[0, 0.19], [0.81, 1]]) spr(ctx, 'ops2', name, left + wd * x0, y + h * cut, wd * (x1 - x0), h * 0.08, [x0, cut, x1, cut + 0.08]);
+  spr(ctx, sheet, name, left, y, wd, h * cut, [0, 0, 1, cut]);
+  if (hands) for (const [x0, x1] of [[0, 0.19], [0.81, 1]]) spr(ctx, sheet, name, left + wd * x0, y + h * cut, wd * (x1 - x0), h * 0.08, [x0, cut, x1, cut + 0.08]);
 }
 const INSET = [0.012, 0.012, 0.988, 0.988]; // keeps tile edges off the atlas padding, so no seams
 function roomArt(ctx, r) {
