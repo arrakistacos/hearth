@@ -13,7 +13,7 @@ const NAME = { local: 'Local', claude: 'Claude', gemini: 'Gemini', user: 'You' }
 const ROLE = { local: 'proxy & lead', claude: 'code & systems', gemini: 'code, systems & media' };
 const COLOR = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff' };
 const STATE_LABEL = { offline: 'offline', idle: 'idle', thinking: 'thinking', working: 'working', waiting: 'waiting', stalled: 'stalled', recovering: 'recovering', error: 'error' };
-const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'local-first': 'Local-first' };
+const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'local-first': 'Local-first', solo: 'Solo: Local only' };
 const ICON = {
   chat: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h14v9H8l-4 3v-3H3z" stroke-linejoin="round"/></svg>',
   art: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>',
@@ -129,6 +129,7 @@ export class AIHubView {
         <label class="hub-share" title="How much Local does itself versus routing work to Claude and Gemini">
           <span class="k">Remote</span><input type="range" min="0" max="100" step="5" data-share><span class="k">Local</span><output data-share-out></output>
         </label>
+        <button type="button" class="hub-solo-btn" data-act="solo" aria-pressed="false" title="Solo mode (manual only): Local works completely on its own with full filesystem access and other local models — no Claude or Gemini calls">Solo</button>
         <div class="hub-levers">${AG.map((a) => `<div class="hub-lever" data-agent="${a}" title="${NAME[a]}: ${ROLE[a]}"><b class="dot" style="--c:${COLOR[a]}"></b><select data-model="${a}" aria-label="${NAME[a]} model"></select><select data-effort="${a}" aria-label="${NAME[a]} effort"></select></div>`).join('')}</div>
         <div class="hub-acts">
           <span class="hub-conn" title="Connection to the home PC"></span>
@@ -159,7 +160,7 @@ export class AIHubView {
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -239,7 +240,7 @@ export class AIHubView {
       case 'guard': this.addGuard(ev.guard); break;
       case 'task': this.s.tasks.set(ev.task.id, ev.task); this.paintComposer(); break;
       case 'artifact': clearTimeout(this._art); this._art = setTimeout(() => this.reloadArtifacts(), 400); break;
-      case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); break;
+      case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); break;
       case 'metrics': this.s.metrics = ev.metrics; this.paintMetrics(); break;
       case 'round': if (ev.round?.reset) { this.s.messages = []; this.paintMessages(); } break;
       default: break;
@@ -328,7 +329,7 @@ export class AIHubView {
     }
   }
   async setSettings(body) {
-    try { const j = await this.client.hub('/settings', { method: 'POST', body }); this.s.settings = j.settings; this.paintLevers(); this.paintShare(); } catch (e) { toast(e.message, 'bad'); this.paintLevers(); this.paintShare(); }
+    try { const j = await this.client.hub('/settings', { method: 'POST', body }); this.s.settings = j.settings; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); } catch (e) { toast(e.message, 'bad'); this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); }
   }
   click(e) {
     const b = e.target.closest('button'); if (!b) return;
@@ -340,6 +341,10 @@ export class AIHubView {
     if (act === 'att-remove') { if (!this.sending) this.removePending(b.dataset.attId); return; }
     if (act === 'att-open') return this.openAttachment(b.dataset.path, b.dataset.name, b.dataset.kind, b.dataset.download === '1');
     if (act === 'side') return this.toggleSide();
+    if (act === 'solo') {
+      const next = !this.s.settings?.soloMode;
+      return this.setSettings({ soloMode: next }).then(() => toast(next ? 'Solo mode ON — Local has full local access (no cloud models)' : 'Solo mode OFF — back to team mode'));
+    }
     if (act === 'levers') { this.$.root.classList.toggle('levers-open'); requestAnimationFrame(() => this.orbs?.resize()); return; }
     if (act === 'setup') return this.setup();
     if (act === 'stop') return this.client.hub('/stop', { method: 'POST', body: {} }).then(() => toast('Stopped')).catch((er) => toast(er.message, 'bad'));
@@ -421,9 +426,17 @@ export class AIHubView {
   }
   paintShare(v = this.s.settings?.localShare ?? 50) {
     if (!this.$) return;
+    const solo = !!this.s.settings?.soloMode;
+    this.$.root.classList.toggle('solo-on', solo);
+    if (this.$.soloBtn) {
+      this.$.soloBtn.classList.toggle('on', solo);
+      this.$.soloBtn.setAttribute('aria-pressed', solo ? 'true' : 'false');
+      this.$.soloBtn.textContent = solo ? 'Solo ON' : 'Solo';
+    }
+    this.$.share.disabled = solo;
     if (document.activeElement !== this.$.share) this.$.share.value = v;
-    const mode = v <= 20 ? 'relay' : v >= 80 ? 'local-first' : 'coordinate';
-    this.$.shareOut.textContent = `${v}% · ${MODE[mode]}`;
+    const mode = solo ? 'solo' : (v <= 20 ? 'relay' : v >= 80 ? 'local-first' : 'coordinate');
+    this.$.shareOut.textContent = solo ? MODE.solo : `${v}% · ${MODE[mode]}`;
     this.$.share.style.setProperty('--p', `${v}%`);
   }
   paintLevers() {
@@ -438,13 +451,18 @@ export class AIHubView {
   }
   paintAgents() {
     if (!this.$) return;
+    const solo = !!this.s.settings?.soloMode;
     for (const a of AG) {
       const s = this.s.agents[a] || { state: 'idle' };
       this.orbs?.setState(a, s.state);
       for (const el of this.el.querySelectorAll(`[data-label="${a}"], [data-fb="${a}"]`)) {
         el.dataset.state = s.state;
-        el.querySelector('.st').textContent = STATE_LABEL[s.state] || s.state;
-        const dt = el.querySelector('.dt'); if (dt) dt.textContent = ['idle', 'offline'].includes(s.state) ? ROLE[a] : (s.detail || '').replace(/\[\[[^\]]*(\]\]|$)/g, '').trim().slice(0, 70);
+        el.querySelector('.st').textContent = solo && a !== 'local' && s.state === 'idle' ? 'paused' : (STATE_LABEL[s.state] || s.state);
+        const dt = el.querySelector('.dt');
+        if (dt) {
+          const idleRole = solo ? (a === 'local' ? 'solo · full local access' : 'paused (Solo)') : ROLE[a];
+          dt.textContent = ['idle', 'offline'].includes(s.state) ? idleRole : (s.detail || '').replace(/\[\[[^\]]*(\]\]|$)/g, '').trim().slice(0, 70);
+        }
       }
       this.el.querySelector(`.hub-lever[data-agent="${a}"]`)?.setAttribute('data-state', s.state);
     }
@@ -561,7 +579,8 @@ export class AIHubView {
     }
     const waiting = [...this.s.tasks.values()].find((t) => t.status === 'needs_input' && t.askedUser);
     const busy = [...this.s.tasks.values()].filter((t) => ['queued', 'running', 'recovering'].includes(t.status));
-    for (const ta of this.el.querySelectorAll('.hub-comp textarea')) ta.placeholder = waiting ? `Answer ${NAME[waiting.agent]}'s question…` : busy.length ? 'Message the team (they\'re working; this waits its turn)…' : 'Message the team…';
+    const solo = !!this.s.settings?.soloMode;
+    for (const ta of this.el.querySelectorAll('.hub-comp textarea')) ta.placeholder = waiting ? `Answer ${NAME[waiting.agent]}'s question…` : busy.length ? 'Message the team (they\'re working; this waits its turn)…' : solo ? 'Message Local (Solo mode — full local access)…' : 'Message the team…';
   }
 
   // ------------------------------------------------------------ painting: artifacts

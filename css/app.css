@@ -680,6 +680,14 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-share { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
 .hub-share input { width: 120px; accent-color: #3ddc84; padding: 0; border: 0; background: none; }
 .hub-share output { min-width: 128px; color: var(--text); }
+.hub-solo-btn { font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--text2); cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s, box-shadow .15s; }
+.hub-solo-btn:hover { border-color: #3ddc84; color: var(--text); }
+.hub-solo-btn.on { background: rgba(61, 220, 132, .18); border-color: #3ddc84; color: #3ddc84; box-shadow: 0 0 10px rgba(61, 220, 132, .25); }
+.hub.solo-on .hub-share { opacity: .55; }
+.hub.solo-on .hub-share output { color: #3ddc84; font-weight: 600; }
+.hub.solo-on .hub-lever[data-agent=claude], .hub.solo-on .hub-lever[data-agent=gemini] { opacity: .4; }
+.hub.solo-on .hub-label[data-label=claude], .hub.solo-on .hub-label[data-label=gemini],
+.hub.solo-on .hub-fb[data-fb=claude], .hub.solo-on .hub-fb[data-fb=gemini] { opacity: .42; }
 .hub-levers { display: flex; gap: 10px; flex-wrap: wrap; }
 .hub-lever { display: flex; align-items: center; gap: 4px; }
 .hub-lever select { font-size: 11.5px; padding: 2px 4px; max-width: 128px; }
