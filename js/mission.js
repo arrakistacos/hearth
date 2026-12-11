@@ -565,7 +565,7 @@ export class MissionControl {
             <div class="ai-msgs mc-msgs"></div>
             <div class="mc-subview hidden" tabindex="0"></div>
             <button type="button" class="talk-jump mc-subjump hidden" data-mc="sub-latest">↓ Jump to latest</button>
-            <div class="mc-comp"><div class="ai-att"></div><div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (FLIGHT can see)">＋</button>
+            <div class="mc-comp"><div class="ai-att"></div><div class="ai-comp-row"><label class="icon-btn ai-attach" data-act="attach" title="Add a picture (FLIGHT can see)" aria-label="Add a picture">＋<input type="file" accept="image/*" tabindex="-1" aria-hidden="true"></label>
               <textarea rows="1" placeholder="Brief the Flight Director…"></textarea>
               <button class="btn primary" data-mc="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
           </div></section>

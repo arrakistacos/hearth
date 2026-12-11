@@ -168,6 +168,7 @@ export class AssistantView {
     el.addEventListener('change', (e) => {
       if (e.target.matches('[data-model]')) { put(K.model, e.target.value); this.paintModelNote(); }
       if (e.target.matches('[data-files-project]')) { this.art.filter.project = e.target.value; this.paintFiles(); }
+      if (e.target.matches('.ai-attach input')) this.handleAttachFile(e.target).catch(() => {});
     });
     // remember which command cards are open, so redraws while a reply streams don't fold them
     this.openTools = new Set();
@@ -329,7 +330,11 @@ export class AssistantView {
       stop: () => this.stopRun(),
       nudge: () => this.nudgeRun(t),
       autonomy: () => this.autonomyBox(),
-      attach: () => this.addAttachment(),
+      attach: () => { // the ＋ is a real (transparent) file input now: taps open the picker natively, which phone browsers
+      // block for programmatic clicks. Here we only guard: a model that can't see pictures cancels the picker.
+      const sel = this.el.querySelector('[data-model]:not(.hidden)'); const m = this.model(sel?.value);
+      if (m && !m.vision) { e.preventDefault(); toast(`${m.name} can't see pictures; pick a model that can (Qwen4 on the home PC)`, 'warn'); }
+    },
       'drop-att': () => { this.attach.splice(+t.dataset.i, 1); this.paintAttach(); },
       copy: () => { const m = this.chat()?.messages[+t.dataset.i]; if (m) copyText(m.content).then(() => toast('Copied', 'ok'), (er) => toast(er.message, 'err')); },
       retry: () => this.retry(),
@@ -487,7 +492,7 @@ export class AssistantView {
         <div class="ai-msgs"></div>
         <div class="ai-cfiles"></div>
         <div class="ai-comp"><div class="ai-att"></div>
-          <div class="ai-comp-row"><button class="icon-btn" data-act="attach" title="Add a picture (models that can see)" aria-label="Add a picture">＋</button>
+          <div class="ai-comp-row"><label class="icon-btn ai-attach" data-act="attach" title="Add a picture (models that can see)" aria-label="Add a picture">＋<input type="file" accept="image/*" tabindex="-1" aria-hidden="true"></label>
           <textarea rows="1" placeholder="Ask anything…"></textarea>
           <button class="btn primary" data-act="send">Send</button><button class="btn hidden" data-act="stop">Stop</button></div></div>
       </section></div>`;
@@ -737,10 +742,12 @@ export class AssistantView {
     this.el.querySelector('[data-act=send]')?.classList.toggle('hidden', busy);
     this.el.querySelector('[data-act=stop]')?.classList.toggle('hidden', !busy);
   }
-  async addAttachment() {
+  async handleAttachFile(input) {
+    const f = input.files && input.files[0];
+    input.value = ''; // reset: picking the same file again must still fire change
+    if (!f) return;
     const sel = this.el.querySelector('[data-model]:not(.hidden)'); const m = this.model(sel?.value); // hidden: a console chat, whose model isn't picked here
     if (m && !m.vision) { toast(`${m.name} can't see pictures; pick a model that can (Qwen4 on the home PC)`, 'warn'); return; }
-    const f = await pickFile('image/*'); if (!f) return;
     this.attach.push(await shrinkImage(f, 1536)); this.paintAttach();
   }
   async send() {
