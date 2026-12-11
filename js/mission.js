@@ -8,7 +8,9 @@ import { esc, uid } from './util.js';
 import { modal, h, toast, confirmBox } from './ui.js';
 import { ATLAS, ART_VERSION } from './mission-art.js';
 import { subchats, turnHTML, followScroll, paintTurns, talkDate } from './dialogues.js';
-import { bizBounds, bizHit, bizObstacles, bizRoom, createRegistry, drawBusiness, drawWalkway, showStation } from './mission-business.js';
+// Business pipeline revamp Phase 6: remove createRegistry (old Think Farm modal), add mountBusiness (new Business Building UI).
+// The old Think Farm idea registry is gone; the new pipeline API (Phase 5) is wired into gateway.mjs.
+import { bizBounds, bizHit, bizObstacles, bizRoom, drawBusiness, drawWalkway, mountBusiness, showStation } from './mission-business.js';
 
 const KEY = 'hearth:mission';
 const SHARED = ['rooms', 'consoles', 'assign', 'escalate', 'claudeDefault', 'profiles']; // the household's; the rest of the state is this device's
@@ -165,7 +167,8 @@ export class MissionControl {
     this.board = { lines: [], title: '', image: null, progress: null };
     this.history = [];
     this.sim = null;
-    this.registry = createRegistry(ai);
+    // Business pipeline revamp Phase 6: remove this.registry (old Think Farm modal), add this.bizHandle (new Business Building UI).
+    this.bizHandle = null;
     this.waitSince = new Map();
     this.lastTps = {};
     loadArt();
@@ -634,7 +637,7 @@ export class MissionControl {
     try { const d = await this.ai.api('/api/dialogues'); this.dialogues = d.dialogues || []; } catch (e) { this.dialogues = []; }
     if (!this.telErr) this.noteActivity(this.view()); // never from stale telemetry, or a link would stay lit while offline
     this.paintHud(); this.paintSide(); this.paintDialogues(); this.fetchTalk(); this.fetchSub();
-    this.registry.refresh(); // the Business Building is always on screen (it limits itself to one read per 15 s)
+    // Business pipeline revamp Phase 6: remove this.registry.refresh() (old Think Farm modal). The new Business Building UI (mountBusiness) self-polls via setInterval.
   }
 
   // ------------------------------------------------------------ HUD
@@ -1471,14 +1474,14 @@ export class MissionControl {
     }
     if (inR(p, BOARD)) return { kind: 'board' };
     if (inR(p, CORE)) return { kind: 'core' };
-    return bizHit(p, inR, this.registry);
+    return bizHit(p.x, p.y); // Phase 6: bizHit now takes (x,y) only, no registry
   }
   tap(p) {
     const t = this.hit(p); if (!t) return;
     if (t.kind === 'console') this.inspect(t.id);
     else if (t.kind === 'board') this.showBoard();
     else if (t.kind === 'core') this.coreInfo();
-    else if (t.kind === 'biz-station') showStation(t.id, this.registry);
+    else if (t.kind === 'biz-station') showStation(t.id, null); // Phase 6: showStation now takes (id, gateway) but gateway is optional
   }
   hover(p, e) {
     const t = this.hit(p); const tip = this.body.querySelector('.mc-tip');
@@ -1521,7 +1524,8 @@ export class MissionControl {
     // rooms: the shell (Caladan), the media wing inside it, and any custom rooms
     const art = artReady();
     for (const id of ['caladan', 'media', ...this.state.rooms.map((r) => r.id)]) (art ? roomArt : room)(ctx, this.roomRect(id));
-    drawBusiness(ctx, kit, { reg: this.registry, now, ss: ui.ss, art, version: ART_VERSION });
+    // Phase 6: drawBusiness no longer takes reg or version
+      drawBusiness(ctx, kit, { now, ss: ui.ss, art });
     drawWalkway(ctx, kit, ui.ss, now); // joins the two buildings
     // the wing's walls get a trim edge, and a doorway through the west one
     const wing = ROOMS.media; ctx.strokeStyle = wing.trim; ctx.lineWidth = 1.5; ctx.strokeRect(wing.x - 4, wing.y - 4, wing.w + 8, wing.h + 8);
