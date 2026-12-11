@@ -11,14 +11,13 @@ import { Inspector } from './inspector.js';
 import { Dashboard } from './dashboard.js';
 import { Notes, Activity } from './notes.js';
 import { ReceiptsView } from './receiptsView.js';
-import { AssistantView } from './assistant.js';
-import { fmtBytes } from './artifacts.js';
+import { AIHubView } from './hub-view.js';
 import { returnAlerts } from './receipts.js';
 import { initTips } from './charts.js';
 import { buildDemo } from './demo.js';
 import { buildFromWorkbook, fetchFeed, rowsFromFile } from './importer.js';
 import { $, $$, h, showMenu, closeMenu, closePop, modal, toast, confirmBox } from './ui.js';
-import { uid, esc, todayISO, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce, throttle } from './util.js';
+import { fmtBytes, uid, esc, todayISO, thisMonth, addMonths, monthLabel, download, setPaychecksPerYear, clone, num, rowsOf, toMap, debounce, throttle } from './util.js';
 
 const app = {
   store, settings: {}, selection: new Set(), selectedEdge: null, result: null, month: thisMonth(), view: 'graph', dashId: null,
@@ -157,11 +156,8 @@ async function start(user, backend) {
   if (empty) onboarding();
   else { app.graph.render(); requestAnimationFrame(() => { if (!localStorage.getItem(app.graph.viewKey)) app.graph.fit(); }); autoFeeds(); }
   setView(app.settings.view || (innerWidth < 760 ? 'dash' : 'graph'));
-  // the home PC: the avatar's dot, and the warning about artifacts that will be deleted within a week
-  if (app.fb && app.ai.url) {
-    pcCheck(); setInterval(pcCheck, 60_000);
-    setTimeout(() => app.ai.art.warnExpiring(), 3000);
-  }
+  // the home PC: the avatar's dot
+  if (app.fb && app.ai.url) { pcCheck(); setInterval(pcCheck, 60_000); }
 }
 
 function buildShell() {
@@ -170,7 +166,7 @@ function buildShell() {
   app.inspector = new Inspector(app, $('#p-insp'));
   app.dashboard = new Dashboard(app, $('#dash'));
   app.receipts = new ReceiptsView(app, $('#rcpt'));
-  app.ai = new AssistantView(app, $('#ai'));
+  app.ai = new AIHubView(app, $('#ai'));
   app.notes = new Notes(app, $('#p-notes'));
   app.activity = new Activity(app, $('#p-hist'));
   $('#me').innerHTML = `<i class="av" style="--pc:${app.user.color}">${esc(app.user.name[0])}</i>`;
