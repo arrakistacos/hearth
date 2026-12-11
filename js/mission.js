@@ -147,6 +147,8 @@ const TERM_LINGER = 8000; // ms a SYSOPS link stays lit after its last step: mos
 const STRIDE = 15, LIFT = 12, BOB = 6; // foot reach ahead/behind, swing foot height, body rise
 // Watering idle animation: 2-step vertical bob and spout droplets in native left-facing coords.
 const WATER = { bobMs: 1300, dropMs: 720, spoutX: -9, spoutY: -15, reach: 5, fall: 12, count: 3 };
+// Coffee idle animation: gentle sip bob and rising mug steam in front-facing coords.
+const COFFEE_ANIM = { bobMs: 1800, sipGate: 0.35, steamMs: 1400, steamX: 0, steamY: -23, rise: 9, sway: 1.4, count: 3 };
 // per operator row: [where the body ends (fraction of height), trouser color, boot color, hands hang below the cut]
 const WALK_LOOK = [
   [0.69, '#7a5a3a', '#8a5030', true], [0.81, '#55505e', '#6a6474', false], [0.72, '#47694f', '#8a5030', true], [0.81, '#664684', '#7a4c70', false],
@@ -451,15 +453,23 @@ export class MissionControl {
     const back = w.pose === 'walk' && w.vdir === -1 && ATLAS.opsb?.[`b${row}`];
     const body = back ? { sheet: 'opsb', name: `b${row}`, a: ATLAS.opsb[`b${row}`] } : { sheet: 'ops2', name, a };
     const water = w.pose === 'water' && !back;
-    const bob = water && Math.sin((now + row * 173) * Math.PI * 2 / WATER.bobMs) > 0 ? -1 : 0;
+    const coffee = w.pose === 'coffee' && !back;
+    const bob = water ? (Math.sin((now + row * 173) * Math.PI * 2 / WATER.bobMs) > 0 ? -1 : 0)
+      : coffee ? (Math.sin((now + row * 173) * Math.PI * 2 / COFFEE_ANIM.bobMs) > COFFEE_ANIM.sipGate ? -1 : 0) : 0;
     const draw = w.pose === 'walk'
       ? () => walker(ctx, row, body.sheet, body.name, body.a, w.x, w.y - h + 4, h, phase, w.vdir)
       : () => {
           spr(ctx, body.sheet, body.name, w.x - ax, w.y - h + 4 + bob, wd, h);
-          if (!water) return;
-          for (let i = 0; i < WATER.count; i++) {
-            const t = ((now + row * 173) / WATER.dropMs + i / WATER.count) % 1;
-            px(ctx, w.x + Math.round(WATER.spoutX - t * WATER.reach), w.y + Math.round(WATER.spoutY + bob * (1 - t) + t * t * WATER.fall), 1, t < 0.25 ? 1 : 2, t < 0.35 ? '#b8e6f7' : '#7ec8e3');
+          if (water) {
+            for (let i = 0; i < WATER.count; i++) {
+              const t = ((now + row * 173) / WATER.dropMs + i / WATER.count) % 1;
+              px(ctx, w.x + Math.round(WATER.spoutX - t * WATER.reach), w.y + Math.round(WATER.spoutY + bob * (1 - t) + t * t * WATER.fall), 1, t < 0.25 ? 1 : 2, t < 0.35 ? '#b8e6f7' : '#7ec8e3');
+            }
+          } else if (coffee) {
+            for (let i = 0; i < COFFEE_ANIM.count; i++) {
+              const t = ((now + row * 173) / COFFEE_ANIM.steamMs + i / COFFEE_ANIM.count) % 1;
+              px(ctx, w.x + Math.round(COFFEE_ANIM.steamX + Math.sin(t * Math.PI * 2 + i * 2.1) * COFFEE_ANIM.sway), w.y + Math.round(COFFEE_ANIM.steamY + bob * (1 - t) - t * COFFEE_ANIM.rise), 1, t < 0.5 ? 2 : 1, t < 0.45 ? '#c3cfe3' : '#9fb3d9');
+            }
           }
         };
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(w.x, w.y + 3.5, 11, 3, 0, 0, Math.PI * 2); ctx.fill(); // contact shadow
