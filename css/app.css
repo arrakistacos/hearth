@@ -1115,6 +1115,10 @@ body.ai-fs .ai-wrap { max-width: none; }
   .mc-talk { left: 4px; right: 4px; top: 4px; bottom: 4px; width: auto; height: auto; max-height: none; }
   .mc:not(.mc-collapsed):has(.mc-talk:not(.hidden)) { grid-template-rows: minmax(0, 62%) minmax(0, 1fr); }
   .mc:not(.mc-collapsed):has(.mc-drawer.mc-flight:not(.hidden)) { grid-template-rows: minmax(0, 62%) minmax(0, 1fr); }
+  /* the wide room is letterboxed on a tall phone: at rest, give the spare height to the chat.
+     Anything open inside the room (or a collapsed panel) keeps the usual taller layout. */
+  .mc:where(:not(.mc-collapsed):not(:has(.mc-chat-sec.is-collapsed)):not(:has(.mc-world > :is(.mc-talk, .mc-drawer, .mc-approve, .mc-demo):not(.hidden)))) { grid-template-rows: auto minmax(0, 1fr); }
+  .mc:where(:not(.mc-collapsed):not(:has(.mc-chat-sec.is-collapsed)):not(:has(.mc-world > :is(.mc-talk, .mc-drawer, .mc-approve, .mc-demo):not(.hidden)))) .mc-world { flex: none; height: clamp(200px, 38vw, 36dvh); }
 }
 
 /* a narrow or sideways phone: the status bar keeps VRAM, the budget tanks and the panel button; anything else wraps, never clips */
