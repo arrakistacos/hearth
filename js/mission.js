@@ -137,7 +137,7 @@ const FLOORS = { caladan: { x1: 16, y1: 52, x2: 428, y2: 468 }, media: { x1: 450
 const SPOTS = {
   caladan: { coffee: [297, 426], plant: [56, 450], dir: -1 },
   media: { plant: [586, 448], dir: 1 },
-  business: { coffee: [872, 408], plant: [709, 450], dir: -1 },
+  business: { coffee: [872, 408], plant: [720, 450], dir: -1 }, // 709 overlapped the cyan cylinder base in the shell art
 };
 // tool steps that are not terminal work, so they don't count as talking to SYSOPS
 const NOT_TERMINAL = ['ask_agent', 'create_image', 'view_image', 'next_chat'];
