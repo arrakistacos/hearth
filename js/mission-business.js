@@ -72,7 +72,8 @@ async function fetchWorld(ai) {
 }
 
 export function createRegistry(ai) {
-  const reg = { state: 'loading', ideas: [], updated: '', at: 0, world: null, live: false };
+  // prototype preview links resolve against the gateway's signed /api/business/prototype route
+  const reg = { state: 'loading', ideas: [], updated: '', at: 0, world: null, live: false, get gatewayUrl() { return (ai?.url || '').replace(/\/+$/, ''); } };
   let running = null;
   const load = async () => {
     const [ideas, world] = await Promise.allSettled([ai.api(REGISTRY_API), fetchWorld(ai)]);
@@ -130,8 +131,16 @@ function proposalsOf(reg) {
   });
 }
 const when = (iso) => { const d = new Date(iso); return iso && !isNaN(d) ? d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'; };
-const previewLink = (reg, url) => (reg.live && /^\/business\/prototype-lab\/[\w-]+\/[\w./-]*$/.test(url || '') && !url.includes('..')
-  ? `<a href="${esc(url)}" target="_blank" rel="noopener">Open prototype ↗</a>` : `<span class="muted">${url ? 'Preview is on the home PC' : 'No preview'}</span>`);
+const previewLink = (reg, url) => {
+  const m = reg.live && /^\/business\/prototype-lab\/([\w-]+)\/([\w./-]*)$/.exec(url || '');
+  const tok = m && !url.includes('..') && reg.world?.prototypeTokens?.[m[1]];
+  const base = (reg.gatewayUrl || '').replace(/\/+$/, '');
+  if (m && tok && base) {
+    const href = `${base}/api/business/prototype/${tok}/${m[1]}/${m[2]}`;
+    return `<a href="${esc(href)}" target="_blank" rel="noopener">Open prototype ↗</a>`;
+  }
+  return `<span class="muted">${url ? 'Preview is on the home PC' : 'No preview'}</span>`;
+};
 const NO_DATA = '<p class="muted sm">No pipeline data yet. It appears after the first hourly run.</p>';
 
 // open a window now, fill it again once the data is fresh
