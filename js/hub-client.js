@@ -27,10 +27,11 @@ export class HubClient {
     throw new Error('AI needs a Google sign-in, and this device has no saved key yet. Connect to the internet once.');
   }
 
-  async api(path, { method = 'GET', body, signal, raw = false } = {}) {
+  async api(path, { method = 'GET', body, headers: extraHeaders, signal, raw = false } = {}) {
     if (!this.url) throw new Error('Set the AI server address first.');
-    const headers = { Authorization: `Bearer ${await this.auth()}` };
-    if (body !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
+    const headers = { Authorization: `Bearer ${await this.auth()}`, ...extraHeaders };
+    const isBin = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
+    if (body !== undefined && !isBin) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
     let r;
     try { r = await fetch(this.url + path, { method, headers, body, signal }); } catch (e) {
       if (e.name === 'AbortError') throw e;
@@ -42,6 +43,17 @@ export class HubClient {
     return j;
   }
   hub(path, opts) { return this.api(`/api/hub${path}`, opts); }
+
+  // upload a single file to the hub (raw binary body + metadata header, no base64 bloat)
+  uploadAttachment(file, { signal } = {}) {
+    const meta = encodeURIComponent(JSON.stringify({ name: file.name || 'attachment', mime: file.type || '' }));
+    return this.api('/api/hub/attachments', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Hearth-Meta': meta },
+      body: file,
+      signal,
+    });
+  }
 
   // an artifact or hub file as a blob: URL (images can't send the sign-in header themselves)
   async blobUrl(path) { const r = await this.api(path, { raw: true }); return URL.createObjectURL(await r.blob()); }

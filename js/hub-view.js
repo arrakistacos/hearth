@@ -23,6 +23,28 @@ const ICON = {
   fresh: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 10a6 6 0 1 0 2-4.5M4 3v3.5h3.5" stroke-linecap="round"/></svg>',
   levers: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h12"/><circle cx="8" cy="5" r="1.6" fill="var(--bg2)"/><circle cx="13" cy="10" r="1.6" fill="var(--bg2)"/><circle cx="7" cy="15" r="1.6" fill="var(--bg2)"/></svg>',
   gear: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>',
+  clip: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.8 9.2l-5.6 5.6a3.2 3.2 0 0 1-4.5-4.5l6.4-6.4a2.1 2.1 0 0 1 3 3L7.8 13.2a1 1 0 0 1-1.5-1.5l5.4-5.4"/></svg>',
+  file: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/></svg>',
+  video: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.5"/><path d="M13.5 8.5l4-2.5v8l-4-2.5z"/></svg>',
+  audio: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h3l4-3.5v11l-4-3.5h-3z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.8 5.5a6.5 6.5 0 0 1 0 9"/></svg>',
+};
+const MAX_ATT_BYTES = 50 * 1024 * 1024;
+const MAX_ATT_COUNT = 10;
+const ALLOWED_EXT = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif',
+  '.mp4', '.webm', '.mov', '.m4v', '.mkv',
+  '.mp3', '.wav', '.ogg', '.m4a',
+  '.pdf', '.txt', '.md', '.log', '.csv', '.json', '.xml', '.yaml', '.yml', '.rtf',
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+]);
+const ACCEPT = 'image/*,video/*,audio/*,.pdf,.txt,.md,.log,.csv,.json,.xml,.yaml,.yml,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+const extOf = (name) => { const m = /(\.[a-z0-9]+)$/i.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; };
+const kindOfFile = (name, mime) => {
+  const m = String(mime || '').toLowerCase(); const e = extOf(name);
+  if (m.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'].includes(e)) return 'image';
+  if (m.startsWith('video/') || ['.mp4', '.webm', '.mov', '.m4v', '.mkv'].includes(e)) return 'video';
+  if (m.startsWith('audio/') || ['.mp3', '.wav', '.ogg', '.m4a'].includes(e)) return 'audio';
+  return 'file';
 };
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* fine */ } };
@@ -65,7 +87,10 @@ export class AIHubView {
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.pane = get('hearth:hubPane') === 'art' ? 'art' : 'chat';
     this.thinkFilter = 'all'; this.artFilter = 'all';
-    this.blobs = new Map(); // artifact id -> blob: URL
+    this.blobs = new Map(); // artifact id or file:<path> -> blob: URL promise
+    this.pending = []; // queued attachments before send: { id, file, name, size, mime, kind, previewUrl, uploaded }
+    this.sending = false;
+    this.uploadStatus = '';
     this.lastSeg = null;
   }
   // main.js (the home PC panel) uses these two
@@ -84,7 +109,7 @@ export class AIHubView {
   hide() { this.visible = false; this.orbs?.stop(); this.stream?.stop(); this.stream = null; }
 
   setup(err = '') {
-    this.built = false; this.stream?.stop(); this.stream = null;
+    this.built = false; this.stream?.stop(); this.stream = null; this.clearPending();
     this.el.innerHTML = `<div class="hub-empty"><h2>Connect to the home PC</h2>
       <p class="muted">The AI tab talks to the Hearth AI gateway on the home PC, over Tailscale.</p>
       <form class="hub-setup"><input name="url" placeholder="https://home-pc.your-tailnet.ts.net" value="${esc(this.url)}" autocomplete="off" spellcheck="false"><button class="btn primary">Connect</button></form>
@@ -124,23 +149,36 @@ export class AIHubView {
               <span class="hub-sp"></span><button class="linkbtn" data-act="think-clear">Clear</button></div>
             <div class="hub-think-log" tabindex="0"><p class="muted sm hub-think-empty">When an agent works, its reasoning and steps stream here.</p></div>
           </section>
-          <form class="hub-quick hub-comp"><textarea rows="1" placeholder="Message the team…"></textarea><button class="btn primary" title="Send">${ICON.send}</button></form>
+          <form class="hub-quick hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="1" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </main>
         <aside class="hub-side">
           <nav class="hub-tabs"><button data-pane="chat" title="Chat">${ICON.chat}<span>Chat</span></button><button data-pane="art" title="Artifacts">${ICON.art}<span>Artifacts</span><span class="hub-count"></span></button></nav>
           <div class="hub-pane hub-chat"><div class="hub-msgs"></div></div>
           <div class="hub-pane hub-art"><div class="hub-chips hub-art-f">${['all', 'image', 'file', 'code', 'link'].map((k) => `<button data-af="${k}">${{ all: 'All', image: 'Pictures', file: 'Files', code: 'Code', link: 'Links' }[k]}</button>`).join('')}</div><div class="hub-art-list"></div></div>
-          <form class="hub-comp"><textarea rows="2" placeholder="Message the team…"></textarea><button class="btn primary" title="Send">${ICON.send}</button></form>
+          <form class="hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="2" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </aside>
-      </div></div>`;
+      </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels') };
-    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter();
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
     this.el.addEventListener('submit', (e) => { e.preventDefault(); this.send(e.target.querySelector('textarea')); });
     this.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.hub-comp textarea') && !e.isComposing) { e.preventDefault(); this.send(e.target); } });
     this.el.addEventListener('input', (e) => { if (e.target.matches('.hub-comp textarea')) { const t = e.target; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 180)}px`; } if (e.target === this.$.share) this.paintShare(Number(e.target.value)); });
+    this.el.addEventListener('paste', (e) => {
+      if (!e.target.matches('.hub-comp textarea')) return;
+      const files = [...(e.clipboardData?.files || [])];
+      if (files.length) { e.preventDefault(); this.addFiles(files); }
+    });
+    for (const dropZone of this.el.querySelectorAll('.hub-comp, .hub-chat')) {
+      dropZone.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); dropZone.classList.add('drag-over'); } });
+      dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over'); });
+      dropZone.addEventListener('drop', (e) => {
+        dropZone.classList.remove('drag-over');
+        if (e.dataTransfer?.files?.length) { e.preventDefault(); this.addFiles(e.dataTransfer.files); }
+      });
+    }
     for (const box of [this.$.msgs, this.$.think]) box.addEventListener('scroll', () => { box._pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 60; });
     this.$.msgs._pinned = true; this.$.think._pinned = true;
     // the orbs load on their own: without WebGL (or if the file can't be fetched) the tab still works
@@ -210,10 +248,84 @@ export class AIHubView {
   async reloadArtifacts() { try { this.s.artifacts = (await this.client.hub('/artifacts')).artifacts; this.paintArtifacts(); } catch { /* next time */ } }
 
   // ------------------------------------------------------------ actions
+  addFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    for (const file of files) {
+      if (this.pending.length >= MAX_ATT_COUNT) { toast(`At most ${MAX_ATT_COUNT} attachments per message.`, 'bad'); break; }
+      if (!file.size) { toast(`${file.name || 'File'} is empty.`, 'bad'); continue; }
+      if (file.size > MAX_ATT_BYTES) { toast(`${file.name || 'File'} is too large (50 MB max).`, 'bad'); continue; }
+      const ext = extOf(file.name);
+      const mimeOk = /^(image\/(png|jpeg|webp|gif|bmp|avif)|video\/(mp4|webm|quicktime|x-m4v|x-matroska)|audio\/(mpeg|wav|ogg|mp4)|application\/pdf|text\/(plain|markdown|csv)|application\/json)$/i.test(file.type || '');
+      if (ext ? !ALLOWED_EXT.has(ext) : !mimeOk) {
+        toast(`${file.name || 'File'}: unsupported file type. Use images, video, audio, PDF, Office docs, or text files.`, 'bad');
+        continue;
+      }
+      const kind = kindOfFile(file.name, file.type);
+      const id = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl = kind === 'image' ? URL.createObjectURL(file) : null;
+      this.pending.push({ id, file, name: file.name || 'attachment', size: file.size, mime: file.type || '', kind, previewUrl, uploaded: null });
+    }
+    this.paintPending();
+  }
+  removePending(id) {
+    const idx = this.pending.findIndex((p) => p.id === id);
+    if (idx < 0) return;
+    const [item] = this.pending.splice(idx, 1);
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    this.paintPending();
+  }
+  clearPending() {
+    for (const p of this.pending) if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+    this.pending = [];
+    this.paintPending();
+  }
+  paintPending() {
+    if (!this.$) return;
+    const html = this.pending.map((p) => {
+      const thumb = p.previewUrl
+        ? `<img class="hub-att-pimg" src="${p.previewUrl}" alt="">`
+        : `<span class="hub-att-ico">${p.kind === 'video' ? ICON.video : p.kind === 'audio' ? ICON.audio : ICON.file}</span>`;
+      return `<span class="hub-att-pill" title="${esc(p.name)} (${size(p.size)})">${thumb}<span class="hub-att-name">${esc(p.name)}</span><span class="hub-att-sz">${size(p.size)}</span><button type="button" class="hub-att-x" data-act="att-remove" data-att-id="${esc(p.id)}" title="Remove" aria-label="Remove ${esc(p.name)}"${this.sending ? ' disabled' : ''}>✕</button></span>`;
+    }).join('') + (this.uploadStatus ? `<span class="hub-att-st muted sm">${esc(this.uploadStatus)}</span>` : '');
+    for (const bar of this.el.querySelectorAll('.hub-att-bar')) bar.innerHTML = html;
+    for (const btn of this.el.querySelectorAll('.hub-comp .hub-att-btn, .hub-comp button[type="submit"]')) btn.disabled = this.sending;
+  }
   async send(ta) {
-    const text = ta.value.trim(); if (!text) return;
-    ta.value = ''; ta.style.height = '';
-    try { await this.client.hub('/messages', { method: 'POST', body: { text } }); } catch (e) { ta.value = text; toast(e.message, 'bad'); }
+    if (this.sending) return;
+    const text = ta.value.trim();
+    const hasPending = this.pending.length > 0;
+    if (!text && !hasPending) return;
+    if (!hasPending) {
+      ta.value = ''; ta.style.height = '';
+      try { await this.client.hub('/messages', { method: 'POST', body: { text } }); } catch (e) { ta.value = text; toast(e.message, 'bad'); }
+      return;
+    }
+    this.sending = true;
+    try {
+      const total = this.pending.length;
+      for (let i = 0; i < total; i++) {
+        const item = this.pending[i];
+        if (item.uploaded) continue;
+        this.uploadStatus = total > 1 ? `Uploading ${i + 1}/${total}…` : 'Uploading…';
+        this.paintPending();
+        const r = await this.client.uploadAttachment(item.file);
+        item.uploaded = r.attachment;
+      }
+      this.uploadStatus = 'Sending…';
+      this.paintPending();
+      const attachments = this.pending.map((p) => p.uploaded);
+      await this.client.hub('/messages', { method: 'POST', body: { text, attachments } });
+      ta.value = ''; ta.style.height = '';
+      this.uploadStatus = '';
+      this.sending = false;
+      this.clearPending();
+    } catch (e) {
+      this.uploadStatus = '';
+      this.sending = false;
+      this.paintPending();
+      toast(e.message, 'bad');
+    }
   }
   async setSettings(body) {
     try { const j = await this.client.hub('/settings', { method: 'POST', body }); this.s.settings = j.settings; this.paintLevers(); this.paintShare(); } catch (e) { toast(e.message, 'bad'); this.paintLevers(); this.paintShare(); }
@@ -224,6 +336,9 @@ export class AIHubView {
     if (b.dataset.pane) { this.pane = b.dataset.pane; put('hearth:hubPane', this.pane); if (!this.sideOpen) this.toggleSide(true); this.paintPane(); return; }
     if (b.dataset.tf) { this.thinkFilter = b.dataset.tf; this.paintThinkFilter(); return; }
     if (b.dataset.af) { this.artFilter = b.dataset.af; this.paintArtFilter(); this.paintArtifacts(); return; }
+    if (act === 'attach') { if (!this.sending && this.$.fileInput) { this.$.fileInput.value = ''; this.$.fileInput.click(); } return; }
+    if (act === 'att-remove') { if (!this.sending) this.removePending(b.dataset.attId); return; }
+    if (act === 'att-open') return this.openAttachment(b.dataset.path, b.dataset.name, b.dataset.kind, b.dataset.download === '1');
     if (act === 'side') return this.toggleSide();
     if (act === 'levers') { this.$.root.classList.toggle('levers-open'); requestAnimationFrame(() => this.orbs?.resize()); return; }
     if (act === 'setup') return this.setup();
@@ -237,9 +352,31 @@ export class AIHubView {
   }
   change(e) {
     const t = e.target;
+    if (t === this.$.fileInput) { this.addFiles(t.files); t.value = ''; return; }
     if (t === this.$.share) return this.setSettings({ localShare: Number(t.value) });
     if (t.dataset.model) return this.setSettings({ agents: { [t.dataset.model]: { model: t.value } } });
     if (t.dataset.effort) return this.setSettings({ agents: { [t.dataset.effort]: { effort: t.value } } });
+  }
+  async openAttachment(filePath, name, kind, download = false) {
+    if (!filePath) return;
+    try {
+      const apiPath = `/api/hub/file?path=${encodeURIComponent(filePath)}${download ? '&download=1' : ''}`;
+      const r = await this.client.api(apiPath, { raw: true });
+      const url = URL.createObjectURL(await r.blob());
+      const label = name || filePath.split('/').pop();
+      if (download) {
+        const l = document.createElement('a'); l.href = url; l.download = label; l.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      } else if (kind === 'image') {
+        modal(label, `<img class="hub-big" src="${url}" alt="${esc(label)}">`, { wide: true, actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+      } else if (kind === 'video') {
+        modal(label, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+      } else if (kind === 'audio') {
+        modal(label, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
+    } catch (er) { toast(er.message, 'bad'); }
   }
   toggleSide(open = !this.sideOpen) { this.sideOpen = open; put('hearth:hubSide', open ? 'open' : 'closed'); this.$.root.classList.toggle('side-closed', !open); if (open && this.pane === 'chat') this.$.root.classList.remove('unread'); requestAnimationFrame(() => this.orbs?.resize()); }
   async openArtifact(id, download) {
@@ -381,10 +518,24 @@ export class AIHubView {
       const label = { brief: 'brief', handoff: 'hand-off', answer: 'answer', note: '' }[m.kind] ?? (m.question ? 'question' : '');
       return `<details class="hub-msg quiet" data-from="${m.from}" style="--c:${COLOR[m.from] || 'var(--text3)'}"><summary><b>${esc(route)}</b>${label ? ` <span class="muted">${label}</span>` : ''} <span class="hub-sum">${esc(strip(m.text).slice(0, 120))}</span></summary><div class="hub-md">${md(strip(m.text))}</div></details>`;
     }
+    const atts = m.attachments || [];
+    const attImgs = atts.filter((a) => a.kind === 'image' || /^image\//.test(a.mime || ''));
+    const attRest = atts.filter((a) => !(a.kind === 'image' || /^image\//.test(a.mime || '')));
+    const attImgsHTML = attImgs.length
+      ? `<div class="hub-msg-atts">${attImgs.map((a) => `<button type="button" class="hub-thumb hub-att-img" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''}"><img data-file-blob="${esc(a.path)}" alt="${esc(a.name)}"><span>${esc(a.name)}</span></button>`).join('')}</div>`
+      : '';
+    const attRestHTML = attRest.length
+      ? `<div class="hub-files hub-att-chips">${attRest.map((a) => {
+        const k = a.kind || kindOfFile(a.name, a.mime);
+        const ico = k === 'video' ? ICON.video : k === 'audio' ? ICON.audio : ICON.file;
+        return `<button type="button" class="chip hub-att-chip" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(k)}" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''}">${ico}<span class="hub-att-n">${esc(a.name)}</span>${a.size ? `<span class="hub-att-sz">${size(a.size)}</span>` : ''}</button>`;
+      }).join('')}</div>`
+      : '';
+    const bodyText = strip(m.text);
     const cls = ['hub-msg', m.from === 'user' ? 'mine' : '', m.error ? 'err' : '', m.question && m.to === 'user' ? `q${!m.taskId || this.openQuestion(m.taskId) ? ' ask' : ''}` : '', m.kind === 'wrap' ? 'wrap' : ''].filter(Boolean).join(' ');
     return `<div class="${cls}" data-from="${m.from}"${m.taskId ? ` data-task="${esc(m.taskId)}"` : ''} style="--c:${COLOR[m.from] || 'var(--accent)'}">
       <div class="hub-msg-h"><b>${esc(route)}</b>${m.question && m.to === 'user' ? '<span class="chip hub-flag q-flag">needs your answer</span>' : ''}${meta}</div>
-      <div class="hub-md">${md(strip(m.text))}</div>${files}${conf}${m.taskId && m.from !== 'user' ? `<div class="hub-inl" data-task="${esc(m.taskId)}"></div>` : ''}</div>`;
+      ${bodyText ? `<div class="hub-md">${md(bodyText)}</div>` : ''}${attImgsHTML}${attRestHTML}${files}${conf}${m.taskId && m.from !== 'user' ? `<div class="hub-inl" data-task="${esc(m.taskId)}"></div>` : ''}</div>`;
   }
   paintMessages() {
     if (!this.$) return;
@@ -447,11 +598,14 @@ export class AIHubView {
     const io = new IntersectionObserver((ents) => {
       for (const en of ents) {
         if (!en.isIntersecting) continue; io.unobserve(en.target);
-        const id = en.target.dataset.blob;
-        const p = this.blobs.get(id) || this.client.blobUrl(`/api/hub/artifacts/${id}`).catch(() => '');
-        this.blobs.set(id, p); p.then((u) => { if (!u) return; if (root === this.$.msgs) en.target.onload = () => this.follow(root); en.target.src = u; });
+        const artId = en.target.dataset.blob;
+        const filePath = en.target.dataset.fileBlob;
+        const key = artId ? artId : `file:${filePath}`;
+        const urlPath = artId ? `/api/hub/artifacts/${artId}` : `/api/hub/file?path=${encodeURIComponent(filePath)}`;
+        const p = this.blobs.get(key) || this.client.blobUrl(urlPath).catch(() => '');
+        this.blobs.set(key, p); p.then((u) => { if (!u) return; if (root === this.$.msgs) en.target.onload = () => this.follow(root); en.target.src = u; });
       }
     }, { root });
-    root.querySelectorAll('img[data-blob]:not([src])').forEach((i) => io.observe(i));
+    root.querySelectorAll('img[data-blob]:not([src]), img[data-file-blob]:not([src])').forEach((i) => io.observe(i));
   }
 }
