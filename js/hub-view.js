@@ -10,7 +10,7 @@ import { HubClient } from './hub-client.js';
 
 const AG = ['local', 'claude', 'gemini'];
 const NAME = { local: 'Local', claude: 'Claude', gemini: 'Gemini', user: 'You' };
-const ROLE = { local: 'coordinator', claude: 'code & systems', gemini: 'media & visuals' };
+const ROLE = { local: 'proxy & lead', claude: 'code & systems', gemini: 'code, systems & media' };
 const COLOR = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff' };
 const STATE_LABEL = { offline: 'offline', idle: 'idle', thinking: 'thinking', working: 'working', waiting: 'waiting', stalled: 'stalled', recovering: 'recovering', error: 'error' };
 const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'local-first': 'Local-first' };
@@ -270,11 +270,16 @@ export class AIHubView {
     };
     if (m.vram) set('vram', m.vram.usedMB / m.vram.totalMB, `${(m.vram.usedMB / 1024).toFixed(1)} / ${Math.round(m.vram.totalMB / 1024)} GB`, 'Graphics memory in use on the home PC', m.vram.usedMB / m.vram.totalMB > 0.9 ? 'save' : 'ok');
     else set('vram', 0, '—', 'No GPU reading yet');
+    const age = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? ' · updated just now' : m < 60 ? ` · updated ${m}m ago` : ` · updated ${Math.round(m / 60)}h ago`; };
+    const winLine = (label, w) => (w ? `${label}: ${pct(1 - w.used)} left (${pct(w.used)} used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''})` : `${label}: —`);
     for (const p of ['claude', 'gemini']) {
       const u = m[p]; const hub = m.hub?.[p];
       const tok = hub ? ` · this hub: ${hub.tasks} task${hub.tasks === 1 ? '' : 's'}, ${Math.round((hub.in + hub.out) / 1000)}k tokens` : '';
-      if (!u || u.level === 'unknown' || !u.five) { set(p, 0, '—', `No ${NAME[p]} usage numbers yet${tok}`); continue; }
-      set(p, u.five.used, pct(u.five.used), `${NAME[p]}: ${pct(u.five.used)} of the 5-hour limit used ${u.five.resetsAt ? ` (resets in ${until(u.five.resetsAt)})` : ''}, ${pct(u.week?.used)} of the week${tok}`, u.level);
+      if (!u || u.level === 'unknown' || (!u.five && !u.week)) { set(p, 0, '—', `No ${NAME[p]} usage numbers yet${tok}`); continue; }
+      const worstUsed = Math.max(u.five?.used ?? 0, u.week?.used ?? 0);
+      const leftFrac = u.left != null ? u.left : (u.level === 'out' ? 0 : Math.max(0, 1 - worstUsed));
+      const detail = `${NAME[p]}: ${pct(leftFrac)} left · ${winLine('5h', u.five)} · ${winLine('weekly', u.week)}${age(u.at)}${tok}`;
+      set(p, leftFrac, `${pct(leftFrac)} left`, detail, u.level);
     }
   }
   paintShare(v = this.s.settings?.localShare ?? 50) {
@@ -384,7 +389,7 @@ export class AIHubView {
   paintMessages() {
     if (!this.$) return;
     const ms = this.s.messages;
-    this.$.msgs.innerHTML = ms.length ? ms.map((m) => this.messageHTML(m)).join('') : `<div class="hub-hello"><p><b>Local</b> coordinates, <b>Claude</b> codes, <b>Gemini</b> makes pictures and media.</p><p class="muted sm">Ask for anything; Local decides who does what. The slider above sets how much Local handles itself.</p></div>`;
+    this.$.msgs.innerHTML = ms.length ? ms.map((m) => this.messageHTML(m)).join('') : `<div class="hub-hello"><p><b>Local</b> is your proxy and makes sure every task gets finished, <b>Claude</b> does coding &amp; systems, and <b>Gemini</b> does coding, systems &amp; media.</p><p class="muted sm">Ask for anything; Local balances work between Claude and Gemini based on remaining usage.</p></div>`;
     this.$.msgs._pinned = true; this.paintInline(); this.follow(this.$.msgs);
   }
   appendMessage(m) {

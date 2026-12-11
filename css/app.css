@@ -675,7 +675,8 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-meter .bar { width: 64px; height: 5px; border-radius: 9px; background: var(--input); overflow: hidden; }
 .hub-meter .bar i { display: block; height: 100%; width: 0; border-radius: 9px; background: var(--good); transition: width .5s; }
 .hub-meter[data-level=save] .bar i { background: var(--warning); } .hub-meter[data-level=out] .bar i { background: var(--critical); }
-.hub-meter .v { font-variant-numeric: tabular-nums; color: var(--text); min-width: 34px; }
+.hub-meter[data-level=save] .v { color: var(--warning); } .hub-meter[data-level=out] .v { color: var(--critical); }
+.hub-meter .v { font-variant-numeric: tabular-nums; color: var(--text); min-width: 52px; }
 .hub-share { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
 .hub-share input { width: 120px; accent-color: #3ddc84; padding: 0; border: 0; background: none; }
 .hub-share output { min-width: 128px; color: var(--text); }
