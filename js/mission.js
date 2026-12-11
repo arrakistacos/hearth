@@ -440,17 +440,20 @@ export class MissionControl {
   }
   drawWanderer(ctx, c, w, now, f) {
     const row = opRow(c);
-    const col = w.pose === 'walk' ? 0 : w.pose === 'coffee' ? 3 : w.pose === 'water' ? 4 : 2;
+    // walking down (toward the camera) shows the front idle torso; up shows the back sprite; sideways the walk frames
+    const front = w.pose === 'walk' && w.vdir === 1;
+    const col = w.pose === 'walk' ? (front ? 2 : 0) : w.pose === 'coffee' ? 3 : w.pose === 'water' ? 4 : 2;
     const name = `p${row}_${col}`; const a = ATLAS.ops2?.[name]; if (!a) return;
     const h = 46, wd = h * a[2] / a[3], ax = a[4] * h / a[3];
-    const phase = (w.travel / (4 * STRIDE * h / a[3])) % 1; // one cycle = a left step and a right step
+    const stride = w.pose === 'walk' && w.vdir ? STRIDE * 0.5 : STRIDE; // shorter steps when walking toward or away
+    const phase = (w.travel / (4 * stride * h / a[3])) % 1; // one cycle = a left step and a right step
     // walking away from the camera: the back-view torso (opsb atlas) with the same drawn legs
     const back = w.pose === 'walk' && w.vdir === -1 && ATLAS.opsb?.[`b${row}`];
     const body = back ? { sheet: 'opsb', name: `b${row}`, a: ATLAS.opsb[`b${row}`] } : { sheet: 'ops2', name, a };
     const water = w.pose === 'water' && !back;
     const bob = water && Math.sin((now + row * 173) * Math.PI * 2 / WATER.bobMs) > 0 ? -1 : 0;
     const draw = w.pose === 'walk'
-      ? () => walker(ctx, row, body.sheet, body.name, body.a, w.x, w.y - h + 4, h, phase)
+      ? () => walker(ctx, row, body.sheet, body.name, body.a, w.x, w.y - h + 4, h, phase, w.vdir)
       : () => {
           spr(ctx, body.sheet, body.name, w.x - ax, w.y - h + 4 + bob, wd, h);
           if (!water) return;
@@ -461,8 +464,8 @@ export class MissionControl {
         };
     ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(w.x, w.y + 3.5, 11, 3, 0, 0, Math.PI * 2); ctx.fill(); // contact shadow
     // the watering frames face left, unlike the walk frames: flip them the other way.
-    // back views are symmetric, so they are never mirrored
-    if (!back && (w.pose === 'water' ? -w.dir : w.dir) < 0) mirror(ctx, w.x, draw); else draw();
+    // front and back views are symmetric, so they are never mirrored
+    if (!back && !front && (w.pose === 'water' ? -w.dir : w.dir) < 0) mirror(ctx, w.x, draw); else draw();
     if (w.chat) { const bx = w.x + 10, by = w.y - h - 10; spr(ctx, 'icons', 'bubble', bx, by, 16) || px(ctx, bx, by, 16, 12, '#e8edf2'); for (let d = 0; d < 3; d++) px(ctx, bx + 3 + d * 4, by + 5, 2, 2, d <= f % 3 ? '#33405a' : '#9fb3d9'); }
   }
 
@@ -1839,36 +1842,41 @@ function spr(ctx, sheet, name, x, y, w, h, part) {
 }
 function mirror(ctx, cx, fn) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); fn(); ctx.restore(); }
 // a walking operator facing right: far leg, near leg, then the body on top, rising as the legs pass each other
-function walker(ctx, row, sheet, name, a, cx, top, h, phase, back) {
+function walker(ctx, row, sheet, name, a, cx, top, h, phase, vdir) {
   const [cut, trouser, boot, hands] = WALK_LOOK[row] || WALK_LOOK[0];
+  const vert = vdir !== 0; // walking toward (1) or away (-1) from the camera: short side-to-side steps
   const k = h / a[3]; // world pixels per sprite pixel
   const up = BOB * Math.abs(Math.sin(phase * Math.PI * 2)); // low when both feet are down, high mid-step
   const hip = a[3] * Math.min(cut - 0.03, 0.70), ankle = a[3] - 7;
   const bone = (ankle - hip + BOB + 0.5) / 2; // thigh and shin length
   ctx.save(); ctx.translate(cx, top); ctx.scale(k, k);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const reach = vert ? STRIDE * 0.5 : STRIDE; // narrower steps when walking toward or away
   for (const far of [true, false]) {
     const q = (phase + (far ? 0.5 : 0)) % 1, t = (q - 0.5) * 2;
     const planted = q < 0.5; // first half: on the floor, moving back under the body; second half: swinging forward
-    const fx = planted ? STRIDE * (1 - 4 * q) : -STRIDE * Math.cos(Math.PI * t);
-    const fy = ankle - (planted ? 0 : LIFT * Math.sin(Math.PI * t));
+    const fx = planted ? reach * (1 - 4 * q) : -reach * Math.cos(Math.PI * t);
+    const fy = ankle - (planted ? 0 : LIFT * (vert ? 0.55 : 1) * Math.sin(Math.PI * t));
     const hx = far ? 3 : -2, hy = hip - up, tx = hx + fx;
     const dx = tx - hx, dy = fy - hy, len = Math.hypot(dx, dy), d = Math.min(len, bone * 2);
     const bend = Math.sqrt(Math.max(0, bone * bone - d * d / 4));
-    const kx = hx + dx / 2 + dy / len * bend, ky = hy + dy / 2 - dx / len * bend; // knees bend forward
+    // side views bend the knees forward; front/back views keep the legs near-straight, knees bowing slightly outward
+    const kx = hx + dx / 2 + (vert ? (far ? 1 : -1) * bend * 0.22 : dy / len * bend);
+    const ky = hy + dy / 2 - (vert ? 0 : dx / len * bend);
     const leg = () => { ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(kx, ky); ctx.lineTo(tx, fy); ctx.stroke(); };
-    const shoe = () => { ctx.beginPath(); ctx.moveTo(tx - 2, fy + 1); ctx.lineTo(tx + 8, fy + 2); ctx.stroke(); };
+    const shoe = () => { ctx.beginPath(); if (vert) { ctx.moveTo(tx - 4, fy + 1); ctx.lineTo(tx + 4, fy + 2); } else { ctx.moveTo(tx - 2, fy + 1); ctx.lineTo(tx + 8, fy + 2); } ctx.stroke(); };
     ctx.strokeStyle = '#17101c'; ctx.lineWidth = 14; leg(); ctx.lineWidth = 13; shoe();
     ctx.strokeStyle = trouser; ctx.lineWidth = 10; leg();
     ctx.strokeStyle = boot; ctx.lineWidth = 9; shoe();
     if (far) { ctx.strokeStyle = 'rgba(8,6,16,.42)'; ctx.lineWidth = 10; leg(); ctx.lineWidth = 9; shoe(); } // the far leg is in shade
   }
   ctx.restore();
-  // back views are a full standing sprite (head included): no code-drawn head or hands on top
-  if (back) { spr(ctx, 'opsb', name, cx - a[4] * k, top - up * k, a[2] * k, h); return; }
   const left = cx - a[4] * k, wd = a[2] * k, y = top - up * k;
+  // walking away: the back-view sprite, cropped to the torso like the side views; no hands slices, its arms hang at its sides
+  if (vdir === -1) { spr(ctx, 'opsb', name, left, y, wd, h * cut, [0, 0, 1, cut]); return; }
   spr(ctx, sheet, name, left, y, wd, h * cut, [0, 0, 1, cut]);
-  if (hands) for (const [x0, x1] of [[0, 0.19], [0.81, 1]]) spr(ctx, sheet, name, left + wd * x0, y + h * cut, wd * (x1 - x0), h * 0.08, [x0, cut, x1, cut + 0.08]);
+  // the hands slices belong to the side-view walk frames only
+  if (hands && !vert) for (const [x0, x1] of [[0, 0.19], [0.81, 1]]) spr(ctx, sheet, name, left + wd * x0, y + h * cut, wd * (x1 - x0), h * 0.08, [x0, cut, x1, cut + 0.08]);
 }
 const INSET = [0.012, 0.012, 0.988, 0.988]; // keeps tile edges off the atlas padding, so no seams
 function roomArt(ctx, r) {
