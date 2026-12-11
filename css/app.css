@@ -710,13 +710,17 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-labels { position: absolute; inset: 0; pointer-events: none; }
 .hub-label { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 11px; color: #cfd6df; text-shadow: 0 1px 3px #000; white-space: nowrap; will-change: transform; }
 .hub-label b { color: var(--c); font-size: 12.5px; letter-spacing: .04em; }
+.hub-label[data-kind=cap] b { font-size: 11.5px; }
 .hub-label .st { text-transform: uppercase; font-size: 9.5px; letter-spacing: .12em; opacity: .8; }
+.hub-label[data-kind=cap][data-state=idle] .st { color: var(--c); opacity: .9; }
 .hub-label .dt { max-width: 220px; overflow: hidden; text-overflow: ellipsis; opacity: .6; }
+.hub-label[data-kind=cap] .dt { max-width: 190px; }
 .hub-label[data-state=error] .st, .hub-label[data-state=stalled] .st { color: #ff7a5c; opacity: 1; }
 .hub-label[data-state=waiting] .st { color: #ffc14d; opacity: 1; }
-.hub-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-evenly; }
+.hub-fallback { position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-evenly; gap: 12px; padding: 12px; }
 .hub-fb { display: flex; flex-direction: column; align-items: center; gap: 6px; color: #cfd6df; font-size: 11px; }
 .hub-fb i { width: 70px; height: 70px; border-radius: 50%; background: radial-gradient(circle, #fff 0 8%, var(--c) 30%, transparent 70%); opacity: .5; }
+.hub-fb[data-kind=cap] i { width: 56px; height: 56px; opacity: .65; }
 .hub-fb[data-state=thinking] i, .hub-fb[data-state=working] i { opacity: 1; animation: hub-blink 1.2s infinite; }
 /* thinking panel */
 .hub-think { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--bg); }

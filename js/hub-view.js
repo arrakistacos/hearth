@@ -9,9 +9,17 @@ import { toast, modal, confirmBox } from './ui.js';
 import { HubClient } from './hub-client.js';
 
 const AG = ['local', 'claude', 'gemini'];
-const NAME = { local: 'Local', claude: 'Claude', gemini: 'Gemini', user: 'You' };
-const ROLE = { local: 'proxy & lead', claude: 'code & systems', gemini: 'code, systems & media' };
-const COLOR = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff' };
+const CAPS = ['speech', 'video'];
+const SPHERES = [...AG, ...CAPS];
+const NAME = { local: 'Local', claude: 'Claude', gemini: 'Gemini', speech: 'Speech', video: 'Video', user: 'You' };
+const ROLE = {
+  local: 'proxy & lead',
+  claude: 'code & systems',
+  gemini: 'code, systems & media',
+  speech: 'STT · TTS · voice clone',
+  video: 'local video generation',
+};
+const COLOR = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff', speech: '#2de2e6', video: '#d66bff' };
 const STATE_LABEL = { offline: 'offline', idle: 'idle', thinking: 'thinking', working: 'working', waiting: 'waiting', stalled: 'stalled', recovering: 'recovering', error: 'error' };
 const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'local-first': 'Local-first', solo: 'Solo: Local only' };
 const ICON = {
@@ -83,7 +91,7 @@ export class AIHubView {
   constructor(app, el) {
     this.app = app; this.el = el; this.client = new HubClient(app);
     this.visible = false; this.built = false; this.stream = null; this.orbs = null;
-    this.s = { agents: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], metrics: null, mode: 'coordinate', seq: 0 };
+    this.s = { agents: {}, capabilities: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], metrics: null, mode: 'coordinate', seq: 0 };
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.pane = get('hearth:hubPane') === 'art' ? 'art' : 'chat';
     this.thinkFilter = 'all'; this.artFilter = 'all';
@@ -142,8 +150,8 @@ export class AIHubView {
       </header>
       <div class="hub-body">
         <main class="hub-main">
-          <div class="hub-stage"><canvas></canvas><div class="hub-labels">${AG.map((a) => `<div class="hub-label" data-label="${a}" style="--c:${COLOR[a]}"><b>${NAME[a]}</b><span class="st">idle</span><span class="dt"></span></div>`).join('')}</div>
-            <div class="hub-fallback hidden">${AG.map((a) => `<div class="hub-fb" data-fb="${a}" style="--c:${COLOR[a]}"><i></i><b>${NAME[a]}</b><span class="st"></span></div>`).join('')}</div></div>
+          <div class="hub-stage"><canvas></canvas><div class="hub-labels">${SPHERES.map((a) => `<div class="hub-label" data-label="${a}"${CAPS.includes(a) ? ' data-kind="cap"' : ''} style="--c:${COLOR[a]}"><b>${NAME[a]}</b><span class="st">${CAPS.includes(a) ? 'ready' : 'idle'}</span><span class="dt">${ROLE[a]}</span></div>`).join('')}</div>
+            <div class="hub-fallback hidden">${SPHERES.map((a) => `<div class="hub-fb" data-fb="${a}"${CAPS.includes(a) ? ' data-kind="cap"' : ''} style="--c:${COLOR[a]}"><i></i><b>${NAME[a]}</b><span class="st"></span></div>`).join('')}</div></div>
           <section class="hub-think">
             <div class="hub-think-h"><b>Thinking</b>
               <span class="hub-chips">${['all', ...AG].map((a) => `<button data-tf="${a}"${a !== 'all' ? ` style="--c:${COLOR[a]}"` : ''}>${a === 'all' ? 'All' : NAME[a]}</button>`).join('')}</span>
@@ -185,12 +193,29 @@ export class AIHubView {
     // the orbs load on their own: without WebGL (or if the file can't be fetched) the tab still works
     import('./hub-orbs.js').then((m) => {
       try {
-        this.orbs = m.createOrbs(this.$.canvas, { onPick: (id) => { this.thinkFilter = id || 'all'; this.paintThinkFilter(); } });
+        this.orbs = m.createOrbs(this.$.canvas, {
+          onPick: (id) => {
+            if (id && CAPS.includes(id)) {
+              this.orbs?.beam('local', id);
+              this.thinkFilter = 'local';
+            } else {
+              this.thinkFilter = id || 'all';
+            }
+            this.paintThinkFilter();
+          },
+        });
         this.orbs.onFrame = () => this.placeLabels();
         for (const a of AG) this.orbs.setState(a, this.s.agents[a]?.state || 'idle');
+        for (const c of CAPS) this.orbs.setState(c, this.capState(c).state);
         if (this.visible) this.orbs.start();
       } catch (e) { this.fallback(e); }
     }).catch((e) => this.fallback(e));
+  }
+  capState(id) {
+    const c = this.s.capabilities?.[id];
+    if (c && c.state) return c;
+    const localOff = this.s.agents?.local?.state === 'offline';
+    return { id, parent: 'local', state: localOff ? 'offline' : 'idle', detail: localOff ? 'local server off' : '' };
   }
   fallback(e) {
     console.warn('orbs unavailable:', e?.message || e);
@@ -199,8 +224,9 @@ export class AIHubView {
   }
   placeLabels() {
     if (!this.orbs) return;
-    for (const a of AG) {
-      const el = this.$.labels.querySelector(`[data-label="${a}"]`); const s = this.orbs.screen(a);
+    for (const a of SPHERES) {
+      const el = this.$.labels.querySelector(`[data-label="${a}"]`); if (!el) continue;
+      const s = this.orbs.screen(a);
       el.style.transform = `translate(${Math.round(s.x)}px, ${Math.round(s.y + s.r * 0.98)}px) translateX(-50%)`;
     }
   }
@@ -214,7 +240,7 @@ export class AIHubView {
       if (e.status === 404) { this.$.msgs.innerHTML = `<p class="hub-note">The home PC's gateway doesn't have the AI hub yet (it answered 404). Restart the Hearth AI gateway there.</p>`; return; }
       clearTimeout(this._retry); this._retry = setTimeout(() => { if (this.visible) this.load(); }, 8000); return;
     }
-    this.s.agents = st.agents; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
+    this.s.agents = st.agents; this.s.capabilities = st.capabilities || {}; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
     this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
     this.paintLevers(); this.paintShare(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintComposer();
     this.stream?.stop();
@@ -235,8 +261,25 @@ export class AIHubView {
         this.paintComposer(); break;
       }
       case 'agent': this.s.agents[ev.agent.id] = { ...this.s.agents[ev.agent.id], ...ev.agent }; this.paintAgents(); break;
+      case 'capability': {
+        const cap = ev.capability;
+        if (!cap?.id) break;
+        const prev = this.s.capabilities[cap.id]?.state;
+        this.s.capabilities[cap.id] = { ...this.s.capabilities[cap.id], ...cap };
+        if (cap.state === 'working' && prev !== 'working') this.orbs?.beam('local', cap.id);
+        else if (prev === 'working' && cap.state === 'idle') this.orbs?.beam(cap.id, 'local');
+        this.paintAgents();
+        break;
+      }
       case 'think': this.addThink(ev); break;
-      case 'tool': this.addTool(ev); break;
+      case 'tool': {
+        this.addTool(ev);
+        if (ev.agent === 'local' && ev.tool?.name) {
+          const cap = ev.tool.name === 'generate_local_speech' ? 'speech' : ev.tool.name === 'generate_local_video' ? 'video' : null;
+          if (cap) this.orbs?.beam(ev.tool.state === 'running' ? 'local' : cap, ev.tool.state === 'running' ? cap : 'local');
+        }
+        break;
+      }
       case 'guard': this.addGuard(ev.guard); break;
       case 'task': this.s.tasks.set(ev.task.id, ev.task); this.paintComposer(); break;
       case 'artifact': clearTimeout(this._art); this._art = setTimeout(() => this.reloadArtifacts(), 400); break;
@@ -466,6 +509,18 @@ export class AIHubView {
       }
       this.el.querySelector(`.hub-lever[data-agent="${a}"]`)?.setAttribute('data-state', s.state);
     }
+    for (const c of CAPS) {
+      const s = this.capState(c);
+      this.orbs?.setState(c, s.state);
+      for (const el of this.el.querySelectorAll(`[data-label="${c}"], [data-fb="${c}"]`)) {
+        el.dataset.state = s.state;
+        el.querySelector('.st').textContent = s.state === 'idle' ? 'ready' : (STATE_LABEL[s.state] || s.state);
+        const dt = el.querySelector('.dt');
+        if (dt) {
+          dt.textContent = s.state === 'idle' ? ROLE[c] : s.state === 'offline' ? (s.detail || 'local server off') : (s.detail || ROLE[c]).slice(0, 70);
+        }
+      }
+    }
   }
 
   // ------------------------------------------------------------ painting: thinking panel
@@ -558,7 +613,7 @@ export class AIHubView {
   paintMessages() {
     if (!this.$) return;
     const ms = this.s.messages;
-    this.$.msgs.innerHTML = ms.length ? ms.map((m) => this.messageHTML(m)).join('') : `<div class="hub-hello"><p><b>Local</b> is your proxy and makes sure every task gets finished, <b>Claude</b> does coding &amp; systems, and <b>Gemini</b> does coding, systems &amp; media.</p><p class="muted sm">Ask for anything; Local balances work between Claude and Gemini based on remaining usage.</p></div>`;
+    this.$.msgs.innerHTML = ms.length ? ms.map((m) => this.messageHTML(m)).join('') : `<div class="hub-hello"><p><b>Local</b> is your proxy and makes sure every task gets finished (with local <b>Speech</b> &amp; <b>Video</b> capabilities), <b>Claude</b> does coding &amp; systems, and <b>Gemini</b> does coding, systems &amp; media.</p><p class="muted sm">Ask for anything; Local balances work between Claude and Gemini based on remaining usage.</p></div>`;
     this.$.msgs._pinned = true; this.paintInline(); this.follow(this.$.msgs);
   }
   appendMessage(m) {
