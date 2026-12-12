@@ -40,6 +40,8 @@ const ICON = {
   video: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.5"/><path d="M13.5 8.5l4-2.5v8l-4-2.5z"/></svg>',
   audio: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h3l4-3.5v11l-4-3.5h-3z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.8 5.5a6.5 6.5 0 0 1 0 9"/></svg>',
   chev: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
+  lock: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="9" width="11" height="8" rx="1.8"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>',
+  unlock: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="9" width="11" height="8" rx="1.8"/><path d="M7 9V6.5a3 3 0 0 1 5.6-1.5"/></svg>',
 };
 const MAX_ATT_BYTES = 50 * 1024 * 1024;
 const MAX_ATT_COUNT = 10;
@@ -174,6 +176,7 @@ export class AIHubView {
           <span class="hub-conn" title="Connection to the home PC"></span>
           <button type="button" class="icon-btn hub-stop-btn" data-act="stop" title="Stop everything" aria-label="Stop everything">${ICON.stop}</button>
           <span class="hub-flags" aria-live="polite"></span>
+          <button type="button" class="hub-lock-btn" data-act="local-lock" aria-pressed="false" aria-label="Local AI locked (read-only). Click to unlock filesystem editing, writing, and execution." title="Local AI is LOCKED (read-only). Click to unlock filesystem editing, writing, and command execution for Local.">${ICON.lock}<span>Locked</span></button>
           <button type="button" class="hub-ctl-toggle" data-act="controls" aria-expanded="${this.ctlOpen ? 'true' : 'false'}" title="${this.ctlOpen ? 'Hide controls' : 'Show controls (mode slider, Solo, Uncensored, models, settings)'}">${ICON.levers}<span>Controls</span>${ICON.chev}</button>
           <button type="button" class="icon-btn" data-act="side" title="Show or hide the side pane" aria-label="Show or hide the side pane">${ICON.side}</button>
         </div>
@@ -182,7 +185,7 @@ export class AIHubView {
             <span class="k">Remote</span><input type="range" min="0" max="100" step="5" data-share><span class="k">Local</span><output data-share-out></output>
           </label>
           <span class="hub-modes">
-            <button type="button" class="hub-solo-btn" data-act="solo" aria-pressed="false" title="Solo mode (manual only): Local works completely on its own with full filesystem access and other local models — no Claude or Gemini calls">Solo</button>
+            <button type="button" class="hub-solo-btn" data-act="solo" aria-pressed="false" title="Solo mode (manual only): Local works on its own with other local models — no Claude or Gemini calls (file editing follows the top-bar lock/unlock toggle)">Solo</button>
             <button type="button" class="hub-solo-btn hub-unc-btn" data-act="uncensored" aria-pressed="false" disabled title="Checking the local models…">Uncensored</button>
           </span>
           <div class="hub-levers">${AG.map((a) => `<div class="hub-lever" data-agent="${a}" title="${NAME[a]}: ${ROLE[a]}"><b class="dot" style="--c:${COLOR[a]}"></b><select data-model="${a}" aria-label="${NAME[a]} model"></select><select data-effort="${a}" aria-label="${NAME[a]} effort"></select></div>`).join('')}</div>
@@ -249,7 +252,7 @@ export class AIHubView {
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -328,7 +331,7 @@ export class AIHubView {
     this.s.agents = st.agents; this.s.capabilities = st.capabilities || {}; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
     this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.schedules = st.schedules || []; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
     this.setLocalModel(st.localModel || null, false);
-    this.paintLevers(); this.paintShare(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintSchedules(); this.paintComposer();
+    this.paintLevers(); this.paintShare(); this.paintLock(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintSchedules(); this.paintComposer();
     this.stream?.stop();
     this.stream = this.client.stream(st.seq, {
       onEvent: (ev) => this.onEvent(ev),
@@ -369,7 +372,7 @@ export class AIHubView {
       case 'guard': this.addGuard(ev.guard); break;
       case 'task': this.s.tasks.set(ev.task.id, ev.task); this.paintComposer(); break;
       case 'artifact': clearTimeout(this._art); this._art = setTimeout(() => this.reloadArtifacts(), 400); break;
-      case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); break;
+      case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); this.paintLock(); this.paintAgents(); this.paintComposer(); break;
       case 'metrics': this.s.metrics = ev.metrics; this.paintMetrics(); break;
       case 'localModel': this.setLocalModel(ev.localModel, true); break;
       case 'schedules': this.s.schedules = ev.schedules || []; this.paintSchedules(); break;
@@ -460,7 +463,7 @@ export class AIHubView {
     }
   }
   async setSettings(body) {
-    try { const j = await this.client.hub('/settings', { method: 'POST', body }); this.s.settings = j.settings; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); } catch (e) { toast(e.message, 'bad'); this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); }
+    try { const j = await this.client.hub('/settings', { method: 'POST', body }); this.s.settings = j.settings; this.paintLevers(); this.paintShare(); this.paintLock(); this.paintAgents(); this.paintComposer(); return true; } catch (e) { toast(e.message, 'bad'); this.paintLevers(); this.paintShare(); this.paintLock(); this.paintAgents(); this.paintComposer(); return false; }
   }
   click(e) {
     const b = e.target.closest('button'); if (!b) return;
@@ -474,7 +477,16 @@ export class AIHubView {
     if (act === 'side') return this.toggleSide();
     if (act === 'solo') {
       const next = !this.s.settings?.soloMode;
-      return this.setSettings({ soloMode: next }).then(() => toast(next ? 'Solo mode ON — Local has full local access (no cloud models)' : 'Solo mode OFF — back to team mode'));
+      const unlocked = !!this.s.settings?.localEdit;
+      return this.setSettings({ soloMode: next }).then((ok) => ok && toast(next ? (unlocked ? 'Solo mode ON — Local unlocked (no cloud models)' : 'Solo mode ON — Local read-only (no cloud models)') : 'Solo mode OFF — back to team mode'));
+    }
+    if (act === 'local-lock') {
+      const next = !this.s.settings?.localEdit;
+      return this.setSettings({ localEdit: next }).then((ok) => ok && toast(
+        next
+          ? 'Local AI UNLOCKED — full filesystem edit, write & execute enabled'
+          : 'Local AI LOCKED — back to read-only mode',
+      ));
     }
     if (act === 'uncensored') {
       const lm = this.s.localModel;
@@ -703,6 +715,18 @@ export class AIHubView {
       setWin(el, 'week', 'weekly', week, p);
     }
   }
+  paintLock() {
+    const b = this.$?.lockBtn; if (!b) return;
+    const unlocked = !!this.s.settings?.localEdit;
+    this.$.root.classList.toggle('local-unlocked', unlocked);
+    b.classList.toggle('unlocked', unlocked);
+    b.setAttribute('aria-pressed', unlocked ? 'true' : 'false');
+    b.setAttribute('aria-label', unlocked ? 'Local AI unlocked (full filesystem edit, write, and execute enabled). Click to lock.' : 'Local AI locked (read-only). Click to unlock filesystem editing, writing, and execution.');
+    b.title = unlocked
+      ? 'Local AI is UNLOCKED — can edit, write, and execute commands across the whole filesystem. Click to lock back to read-only.'
+      : 'Local AI is LOCKED (read-only). Click to unlock filesystem editing, writing, and command execution for Local.';
+    b.innerHTML = `${unlocked ? ICON.unlock : ICON.lock}<span>${unlocked ? 'Unlocked' : 'Locked'}</span>`;
+  }
   paintShare(v = this.s.settings?.localShare ?? 50) {
     if (!this.$) return;
     const solo = !!this.s.settings?.soloMode;
@@ -734,6 +758,7 @@ export class AIHubView {
   paintAgents() {
     if (!this.$) return;
     const solo = !!this.s.settings?.soloMode;
+    const unlocked = !!this.s.settings?.localEdit;
     for (const a of AG) {
       const s = this.s.agents[a] || { state: 'idle' };
       this.orbs?.setState(a, s.state);
@@ -742,7 +767,9 @@ export class AIHubView {
         el.querySelector('.st').textContent = solo && a !== 'local' && s.state === 'idle' ? 'paused' : (STATE_LABEL[s.state] || s.state);
         const dt = el.querySelector('.dt');
         if (dt) {
-          const idleRole = solo ? (a === 'local' ? 'solo · full local access' : 'paused (Solo)') : ROLE[a];
+          const idleRole = solo
+            ? (a === 'local' ? (unlocked ? 'solo · full access' : 'solo · read-only') : 'paused (Solo)')
+            : (a === 'local' && unlocked ? `${ROLE.local} · unlocked` : ROLE[a]);
           dt.textContent = ['idle', 'offline'].includes(s.state) ? idleRole : (s.detail || '').replace(/\[\[[^\]]*(\]\]|$)/g, '').trim().slice(0, 70);
         }
       }
@@ -877,7 +904,8 @@ export class AIHubView {
     const waiting = [...this.s.tasks.values()].find((t) => t.status === 'needs_input' && t.askedUser);
     const busy = [...this.s.tasks.values()].filter((t) => ['queued', 'running', 'recovering'].includes(t.status));
     const solo = !!this.s.settings?.soloMode;
-    for (const ta of this.el.querySelectorAll('.hub-comp textarea')) ta.placeholder = waiting ? `Answer ${NAME[waiting.agent]}'s question…` : busy.length ? 'Message the team (they\'re working; this waits its turn)…' : solo ? 'Message Local (Solo mode — full local access)…' : 'Message the team…';
+    const unlocked = !!this.s.settings?.localEdit;
+    for (const ta of this.el.querySelectorAll('.hub-comp textarea')) ta.placeholder = waiting ? `Answer ${NAME[waiting.agent]}'s question…` : busy.length ? 'Message the team (they\'re working; this waits its turn)…' : solo ? `Message Local (Solo · ${unlocked ? 'unlocked' : 'read-only'})…` : unlocked ? 'Message the team (Local unlocked)…' : 'Message the team…';
   }
 
   // ------------------------------------------------------------ painting: artifacts

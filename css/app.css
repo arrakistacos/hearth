@@ -710,7 +710,12 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub.ctl-closed .hub-ctl { display: none; }
 .hub-ctl-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .hub-ctl-acts .icon-btn { display: inline-grid; place-items: center; min-width: 30px; min-height: 28px; }
-.hub-ctl-toggle { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 2px; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+.hub-lock-btn { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11px; color: var(--text2); cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s, box-shadow .15s; }
+.hub-lock-btn:hover { color: var(--text); border-color: var(--line2); background: var(--hover); }
+.hub-lock-btn svg { width: 13px; height: 13px; flex: none; }
+.hub-lock-btn.unlocked { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 65%, transparent); background: color-mix(in srgb, var(--warning) 14%, var(--panel2)); box-shadow: 0 0 8px color-mix(in srgb, var(--warning) 22%, transparent); }
+.hub-lock-btn.unlocked:hover { color: var(--warning); border-color: var(--warning); background: color-mix(in srgb, var(--warning) 20%, var(--panel2)); }
+.hub-ctl-toggle { display: inline-flex; align-items: center; gap: 4px; margin-right: 2px; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11px; color: var(--text2); cursor: pointer; white-space: nowrap; }
 .hub-ctl-toggle:hover { color: var(--text); border-color: var(--line2); background: var(--hover); }
 .hub-ctl-toggle svg:first-child { width: 13px; height: 13px; }
 .hub-ctl-toggle svg:last-child { transition: transform .15s; }
@@ -935,7 +940,9 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
   .hub-share { flex: 1; min-width: 0; } .hub-share input { flex: 1; width: auto; min-width: 60px; }
   .hub-share .k { display: none; }
   .hub-acts { width: 100%; margin-left: 0; }
-  .hub-ctl-toggle { margin-left: auto; }
+  .hub-lock-btn { margin-left: auto; padding: 3px 6px; }
+  .hub-lock-btn span { display: none; }
+  .hub-ctl-toggle { margin-left: 0; }
   .hub-ctl-toggle span { display: none; }
   .hub-share { flex-basis: 100%; } .hub-share output { white-space: nowrap; }
   .hub-lever .dot { width: 100%; height: 3px; border-radius: 2px; }
@@ -956,3 +963,4 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 [data-theme=light] .hub-solo-btn.on, [data-theme=light] .hub-flag-chip.solo, [data-theme=light] .hub.solo-on .hub-share output { color: #0f8a47; border-color: #1aa057; }
 [data-theme=light] .hub-unc-btn.on, [data-theme=light] .hub-flag-chip.unc { color: #c72245; border-color: #d93658; }
 [data-theme=light] .hub-unc-btn.busy, [data-theme=light] .hub-unc-btn.busy:disabled, [data-theme=light] .hub-flag-chip.swap { color: #9c6500; border-color: #c48400; }
+[data-theme=light] .hub-lock-btn.unlocked { color: #9c6500; border-color: #c48400; background: rgba(196, 132, 0, .12); }
