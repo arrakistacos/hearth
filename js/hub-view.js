@@ -1,5 +1,6 @@
 // The AI tab (v2): Local, Claude and Gemini working together on the home PC.
-//   top:    VRAM and Claude / Gemini consumption, the Local vs. remote slider, model + effort per agent
+//   top:    VRAM and Claude / Gemini consumption; a Controls toggle opens the row with the Local vs. remote slider,
+//           Solo, Uncensored (swaps Local's model, unload-first) and model + effort per agent
 //   main:   the three orbs (Three.js) and the live thinking panel
 //   right:  Chat and Artifacts (can be hidden completely)
 // Everything comes from the hub on the home PC (/api/hub/*); see C:\HearthAI\docs\AI-HUB-DESIGN.md there.
@@ -21,6 +22,7 @@ const ROLE = {
 };
 const COLOR = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff', speech: '#2de2e6', video: '#d66bff' };
 const STATE_LABEL = { offline: 'offline', idle: 'idle', thinking: 'thinking', working: 'working', waiting: 'waiting', stalled: 'stalled', recovering: 'recovering', error: 'error' };
+const SWAP_BUSY = new Set(['unloading', 'loading']);
 const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'local-first': 'Local-first', solo: 'Solo: Local only' };
 const ICON = {
   chat: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h14v9H8l-4 3v-3H3z" stroke-linejoin="round"/></svg>',
@@ -95,6 +97,8 @@ export class AIHubView {
     this.s = { agents: {}, capabilities: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], metrics: null, mode: 'coordinate', seq: 0 };
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.thinkOpen = get('hearth:hubThink') !== 'closed';
+    this.ctlOpen = get('hearth:hubCtl') === 'open'; // the controls row starts hidden
+    this.swapT0 = 0; this.swapTimer = null;
     this.pane = get('hearth:hubPane') === 'art' ? 'art' : 'chat';
     this.thinkFilter = 'all'; this.artFilter = 'all';
     this.blobs = new Map(); // artifact id or file:<path> -> blob: URL promise
@@ -116,7 +120,7 @@ export class AIHubView {
     this.orbs?.start();
     this.load();
   }
-  hide() { this.visible = false; this.orbs?.stop(); this.stream?.stop(); this.stream = null; }
+  hide() { this.visible = false; clearInterval(this.swapTimer); this.swapTimer = null; this.orbs?.stop(); this.stream?.stop(); this.stream = null; }
 
   setup(err = '') {
     this.built = false; this.stream?.stop(); this.stream = null; this.clearPending();
@@ -130,25 +134,34 @@ export class AIHubView {
   build() {
     this.built = true;
     const dualMeter = (id) => `<div class="hub-meter hub-meter-dual" data-m="${id}"><span class="k"><b class="dot" style="--c:${COLOR[id]}"></b>${NAME[id]}</span><span class="hub-meter-bars"><span class="hub-bar-row" data-w="five"><span class="wl">5h</span><span class="bar"><i></i></span><span class="v">—</span></span><span class="hub-bar-row" data-w="week"><span class="wl">wk</span><span class="bar"><i></i></span><span class="v">—</span></span></span></div>`;
-    this.el.innerHTML = `<div class="hub${this.sideOpen ? '' : ' side-closed'}${this.thinkOpen ? '' : ' think-closed'}">
+    this.el.innerHTML = `<div class="hub${this.sideOpen ? '' : ' side-closed'}${this.thinkOpen ? '' : ' think-closed'}${this.ctlOpen ? '' : ' ctl-closed'}">
       <header class="hub-top">
         <div class="hub-meters">
           <div class="hub-meter" data-m="vram"><span class="k">VRAM</span><span class="bar"><i></i></span><span class="v">—</span></div>
           ${dualMeter('claude')}
           ${dualMeter('gemini')}
         </div>
-        <label class="hub-share" title="How much Local does itself versus routing work to Claude and Gemini">
-          <span class="k">Remote</span><input type="range" min="0" max="100" step="5" data-share><span class="k">Local</span><output data-share-out></output>
-        </label>
-        <button type="button" class="hub-solo-btn" data-act="solo" aria-pressed="false" title="Solo mode (manual only): Local works completely on its own with full filesystem access and other local models — no Claude or Gemini calls">Solo</button>
-        <div class="hub-levers">${AG.map((a) => `<div class="hub-lever" data-agent="${a}" title="${NAME[a]}: ${ROLE[a]}"><b class="dot" style="--c:${COLOR[a]}"></b><select data-model="${a}" aria-label="${NAME[a]} model"></select><select data-effort="${a}" aria-label="${NAME[a]} effort"></select></div>`).join('')}</div>
         <div class="hub-acts">
           <span class="hub-conn" title="Connection to the home PC"></span>
-          <button class="icon-btn hub-lv-btn" data-act="levers" title="Models and effort">${ICON.levers}</button>
+          <span class="hub-flags" aria-live="polite"></span>
+          <button type="button" class="hub-ctl-toggle" data-act="controls" aria-expanded="${this.ctlOpen ? 'true' : 'false'}" title="${this.ctlOpen ? 'Hide controls' : 'Show controls (mode slider, Solo, Uncensored, models, settings)'}">${ICON.levers}<span>Controls</span>${ICON.chev}</button>
           <button class="icon-btn" data-act="stop" title="Stop everything">${ICON.stop}</button>
-          <button class="icon-btn" data-act="reset" title="New conversation">${ICON.fresh}</button>
-          <button class="icon-btn" data-act="setup" title="Home PC address">${ICON.gear}</button>
           <button class="icon-btn" data-act="side" title="Show or hide the chat pane">${ICON.side}</button>
+        </div>
+        <div class="hub-ctl">
+          <label class="hub-share" title="How much Local does itself versus routing work to Claude and Gemini">
+            <span class="k">Remote</span><input type="range" min="0" max="100" step="5" data-share><span class="k">Local</span><output data-share-out></output>
+          </label>
+          <span class="hub-modes">
+            <button type="button" class="hub-solo-btn" data-act="solo" aria-pressed="false" title="Solo mode (manual only): Local works completely on its own with full filesystem access and other local models — no Claude or Gemini calls">Solo</button>
+            <button type="button" class="hub-solo-btn hub-unc-btn" data-act="uncensored" aria-pressed="false" disabled title="Checking the local models…">Uncensored</button>
+          </span>
+          <div class="hub-levers">${AG.map((a) => `<div class="hub-lever" data-agent="${a}" title="${NAME[a]}: ${ROLE[a]}"><b class="dot" style="--c:${COLOR[a]}"></b><select data-model="${a}" aria-label="${NAME[a]} model"></select><select data-effort="${a}" aria-label="${NAME[a]} effort"></select></div>`).join('')}</div>
+          <span class="hub-ctl-acts">
+            <button class="icon-btn hub-lv-btn" data-act="levers" title="Models and effort">${ICON.levers}</button>
+            <button class="icon-btn" data-act="reset" title="New conversation">${ICON.fresh}</button>
+            <button class="icon-btn" data-act="setup" title="Home PC address">${ICON.gear}</button>
+          </span>
         </div>
       </header>
       <div class="hub-body">
@@ -172,7 +185,7 @@ export class AIHubView {
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -246,6 +259,7 @@ export class AIHubView {
     }
     this.s.agents = st.agents; this.s.capabilities = st.capabilities || {}; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
     this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
+    this.setLocalModel(st.localModel || null, false);
     this.paintLevers(); this.paintShare(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintComposer();
     this.stream?.stop();
     this.stream = this.client.stream(st.seq, {
@@ -289,6 +303,7 @@ export class AIHubView {
       case 'artifact': clearTimeout(this._art); this._art = setTimeout(() => this.reloadArtifacts(), 400); break;
       case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); break;
       case 'metrics': this.s.metrics = ev.metrics; this.paintMetrics(); break;
+      case 'localModel': this.setLocalModel(ev.localModel, true); break;
       case 'round': if (ev.round?.reset) { this.s.messages = []; this.paintMessages(); } break;
       default: break;
     }
@@ -392,6 +407,12 @@ export class AIHubView {
       const next = !this.s.settings?.soloMode;
       return this.setSettings({ soloMode: next }).then(() => toast(next ? 'Solo mode ON — Local has full local access (no cloud models)' : 'Solo mode OFF — back to team mode'));
     }
+    if (act === 'uncensored') {
+      const lm = this.s.localModel;
+      if (!lm?.uncensored || SWAP_BUSY.has(lm.phase)) return;
+      return this.switchLocal({ uncensored: !lm.uncensoredOn });
+    }
+    if (act === 'controls') return this.toggleCtl();
     if (act === 'levers') { this.$.root.classList.toggle('levers-open'); requestAnimationFrame(() => this.orbs?.resize()); return; }
     if (act === 'setup') return this.setup();
     if (act === 'stop') return this.client.hub('/stop', { method: 'POST', body: {} }).then(() => toast('Stopped')).catch((er) => toast(er.message, 'bad'));
@@ -407,6 +428,8 @@ export class AIHubView {
     const t = e.target;
     if (t === this.$.fileInput) { this.addFiles(t.files); t.value = ''; return; }
     if (t === this.$.share) return this.setSettings({ localShare: Number(t.value) });
+    // Local's model goes through the unload-first swap (the home PC can't hold two big chat models at once)
+    if (t.dataset.model === 'local') return this.switchLocal({ model: t.value });
     if (t.dataset.model) return this.setSettings({ agents: { [t.dataset.model]: { model: t.value } } });
     if (t.dataset.effort) return this.setSettings({ agents: { [t.dataset.effort]: { effort: t.value } } });
   }
@@ -439,6 +462,85 @@ export class AIHubView {
     this.paintThinkToggle();
     if (open) requestAnimationFrame(() => this.follow(this.$.think));
     requestAnimationFrame(() => this.orbs?.resize());
+  }
+  toggleCtl(open = !this.ctlOpen) {
+    this.ctlOpen = open;
+    put('hearth:hubCtl', open ? 'open' : 'closed');
+    this.$.root.classList.toggle('ctl-closed', !open);
+    const b = this.$.ctlToggle;
+    if (b) { b.setAttribute('aria-expanded', open ? 'true' : 'false'); b.title = open ? 'Hide controls' : 'Show controls (mode slider, Solo, Uncensored, models, settings)'; }
+    requestAnimationFrame(() => this.orbs?.resize());
+  }
+
+  // ------------------------------------------------------------ Local's model: the Uncensored toggle
+  async switchLocal(body) {
+    const lm = this.s.localModel;
+    if (lm && SWAP_BUSY.has(lm.phase)) { toast('A model switch is already running.'); return; }
+    // show the busy state right away; the hub's localModel events take over from here
+    this.setLocalModel({ ...(lm || {}), phase: 'unloading', error: '', elapsedMs: 0 }, false);
+    try {
+      const j = await this.client.hub('/local-model', { method: 'POST', body });
+      this.setLocalModel(j.localModel, false);
+    } catch (e) {
+      this.setLocalModel({ ...(lm || {}), phase: lm?.phase === 'error' ? 'idle' : (lm?.phase || 'idle') }, false);
+      this.paintLevers();
+      toast(e.message, 'bad');
+    }
+  }
+  setLocalModel(lm, announce) {
+    const prev = this.s.localModel;
+    this.s.localModel = lm;
+    if (lm && SWAP_BUSY.has(lm.phase)) this.swapT0 = Date.now() - (lm.elapsedMs || 0);
+    if (announce && prev && SWAP_BUSY.has(prev.phase) && lm) {
+      const name = (lm.uncensoredOn ? lm.uncensored?.name : lm.model === lm.normal?.id ? lm.normal?.name : lm.model) || lm.model;
+      if (lm.phase === 'ready') toast(`${lm.uncensoredOn ? 'Uncensored ON' : 'Uncensored OFF'} — Local now runs ${name}`);
+      else if (lm.phase === 'error') toast(`Model switch failed: ${lm.error || 'unknown error'}`, 'bad');
+    }
+    this.paintLocalModel();
+  }
+  paintLocalModel() {
+    const b = this.$?.uncBtn; if (!b) return;
+    const lm = this.s.localModel;
+    const busy = !!lm && SWAP_BUSY.has(lm.phase);
+    const on = !!lm?.uncensoredOn;
+    const missing = !lm || !lm.uncensored;
+    clearInterval(this.swapTimer); this.swapTimer = null;
+    const mmss = () => { const s = Math.max(0, Math.round((Date.now() - this.swapT0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+    const label = () => (lm.phase === 'unloading' ? `Unloading… ${mmss()}` : `Loading… ${mmss()}`);
+    b.classList.toggle('on', on && !busy);
+    b.classList.toggle('busy', busy);
+    b.disabled = busy || missing;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-busy', busy ? 'true' : 'false');
+    this.$.root.classList.toggle('unc-on', on);
+    this.$.root.classList.toggle('swapping', busy);
+    if (busy) {
+      const target = lm.to === lm.uncensored?.id ? 'uncensored model' : lm.to === lm.normal?.id ? 'standard model' : (lm.to || 'model');
+      b.textContent = label();
+      b.title = lm.phase === 'unloading' ? `Freeing memory: unloading the current model before the ${target} loads` : `Loading the ${target} into memory (can take a minute or two)`;
+      this.swapTimer = setInterval(() => { if (this.$?.uncBtn) this.$.uncBtn.textContent = label(); this.paintFlags(); }, 1000);
+    } else if (missing) {
+      b.textContent = 'Uncensored';
+      b.title = lm ? 'No uncensored model is installed on the home PC (nothing has the local-uncensored alias in llama-swap)' : 'Checking the local models…';
+    } else {
+      b.textContent = on ? 'Uncensored ON' : 'Uncensored';
+      b.title = on
+        ? `Local runs ${lm.uncensored.name}. Click to unload it and go back to ${lm.normal?.name || 'the standard model'}.`
+        : `Local runs ${lm.normal?.name || lm.model}. Click to unload it and load ${lm.uncensored.name} (only one fits in memory, so this takes a minute or two).`;
+      if (lm.phase === 'error' && lm.error) b.title += `\nLast switch failed: ${lm.error}`;
+    }
+    this.paintFlags();
+  }
+  // compact state chips beside the Controls toggle, so Solo / Uncensored stay visible while the row is hidden
+  paintFlags() {
+    const f = this.$?.flags; if (!f) return;
+    const lm = this.s.localModel; const busy = !!lm && SWAP_BUSY.has(lm.phase);
+    const chips = [];
+    if (this.s.settings?.soloMode) chips.push('<span class="hub-flag-chip solo" title="Solo mode is on">Solo</span>');
+    if (busy) chips.push(`<span class="hub-flag-chip swap" title="Switching Local's model">${lm.phase === 'unloading' ? 'Unloading' : 'Loading'}…</span>`);
+    else if (lm?.uncensoredOn) chips.push(`<span class="hub-flag-chip unc" title="Local runs ${esc(lm.uncensored?.name || 'the uncensored model')}">Uncensored</span>`);
+    const html = chips.join('');
+    if (f.innerHTML !== html) f.innerHTML = html;
   }
   paintThinkToggle() {
     const b = this.$?.thinkToggle; if (!b) return;
@@ -533,6 +635,7 @@ export class AIHubView {
     const mode = solo ? 'solo' : (v <= 20 ? 'relay' : v >= 80 ? 'local-first' : 'coordinate');
     this.$.shareOut.textContent = solo ? MODE.solo : `${v}% · ${MODE[mode]}`;
     this.$.share.style.setProperty('--p', `${v}%`);
+    this.paintFlags();
   }
   paintLevers() {
     const st = this.s.settings, cat = this.s.catalog; if (!st || !this.$) return;

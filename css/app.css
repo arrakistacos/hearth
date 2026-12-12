@@ -696,6 +696,32 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub.solo-on .hub-lever[data-agent=claude], .hub.solo-on .hub-lever[data-agent=gemini] { opacity: .4; }
 .hub.solo-on .hub-label[data-label=claude], .hub.solo-on .hub-label[data-label=gemini],
 .hub.solo-on .hub-fb[data-fb=claude], .hub.solo-on .hub-fb[data-fb=gemini] { opacity: .42; }
+/* Uncensored: same pill as Solo, red accent; busy while Local's model is unloaded and the other one loads */
+.hub-modes { display: inline-flex; align-items: center; gap: 6px; }
+.hub-unc-btn { font-variant-numeric: tabular-nums; }
+.hub-unc-btn:hover:not(:disabled) { border-color: #ff5c7a; }
+.hub-unc-btn.on { background: rgba(255, 92, 122, .16); border-color: #ff5c7a; color: #ff7a92; box-shadow: 0 0 10px rgba(255, 92, 122, .25); }
+.hub-unc-btn:disabled { opacity: .45; cursor: not-allowed; }
+.hub-unc-btn.busy, .hub-unc-btn.busy:disabled { opacity: 1; cursor: progress; min-width: 118px; border-color: var(--warning); color: var(--warning);
+  background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--warning) 16%, var(--bg)) 0 6px, var(--bg) 6px 12px); background-size: 17px 17px; animation: hub-swap-stripes .9s linear infinite; }
+@keyframes hub-swap-stripes { to { background-position: 17px 0; } }
+/* the controls row (mode slider, Solo, Uncensored, models, settings): hidden until the Controls toggle opens it */
+.hub-ctl { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; flex: 1 1 100%; min-width: 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.hub.ctl-closed .hub-ctl { display: none; }
+.hub-ctl-acts { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.hub-ctl-acts .icon-btn { display: inline-grid; place-items: center; min-width: 30px; min-height: 28px; }
+.hub-ctl-toggle { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 7px; font-size: 11px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+.hub-ctl-toggle:hover { color: var(--text); border-color: var(--line2); background: var(--hover); }
+.hub-ctl-toggle svg:first-child { width: 13px; height: 13px; }
+.hub-ctl-toggle svg:last-child { transition: transform .15s; }
+.hub:not(.ctl-closed) .hub-ctl-toggle { color: var(--text); border-color: var(--line2); }
+.hub:not(.ctl-closed) .hub-ctl-toggle svg:last-child { transform: rotate(180deg); }
+.hub-flags { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; }
+.hub-flags:empty, .hub:not(.ctl-closed) .hub-flags { display: none; }
+.hub-flag-chip { font-size: 10px; font-weight: 600; letter-spacing: .04em; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.hub-flag-chip.solo { color: #3ddc84; background: rgba(61, 220, 132, .12); }
+.hub-flag-chip.unc { color: #ff7a92; background: rgba(255, 92, 122, .12); }
+.hub-flag-chip.swap { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); animation: hub-blink 1.2s infinite; }
 .hub-levers { display: flex; gap: 10px; flex-wrap: wrap; }
 .hub-lever { display: flex; align-items: center; gap: 4px; }
 .hub-lever select { font-size: 11.5px; padding: 2px 4px; max-width: 128px; }
@@ -873,6 +899,8 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
   .hub-share { flex: 1; min-width: 0; } .hub-share input { flex: 1; width: auto; min-width: 60px; }
   .hub-share .k { display: none; }
   .hub-acts { margin-left: 0; }
+  .hub-ctl-toggle span { display: none; }
+  .hub-share { flex-basis: 100%; } .hub-share output { white-space: nowrap; }
   .hub-lever .dot { width: 100%; height: 3px; border-radius: 2px; }
   .hub-lever select, .hub-lever select[data-effort] { flex: 1 1 100%; }
   .hub-label .dt { display: none; }
