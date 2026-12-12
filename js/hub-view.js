@@ -2,7 +2,7 @@
 //   top:    VRAM and Claude / Gemini consumption; a Controls toggle opens the row with the Local vs. remote slider,
 //           Solo, Uncensored (swaps Local's model, unload-first) and model + effort per agent
 //   main:   the three orbs (Three.js) and the live thinking panel
-//   right:  Chat and Artifacts (can be hidden completely)
+//   right:  Chat, Artifacts and Schedule (can be hidden completely)
 // Everything comes from the hub on the home PC (/api/hub/*); see C:\HearthAI\docs\AI-HUB-DESIGN.md there.
 // The old Mission Control view is in archive/ai-v1/.
 import { esc } from './util.js';
@@ -27,6 +27,7 @@ const MODE = { relay: 'Relay: Local only routes', coordinate: 'Coordinate', 'loc
 const ICON = {
   chat: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h14v9H8l-4 3v-3H3z" stroke-linejoin="round"/></svg>',
   art: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>',
+  sched: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.8 1.8"/></svg>',
   side: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg>',
   stop: '<svg viewBox="0 0 20 20" width="14" height="14"><rect x="5" y="5" width="10" height="10" rx="1.5" fill="currentColor"/></svg>',
   send: '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M3 10l14-6-5 14-2.5-5.5z"/></svg>',
@@ -64,6 +65,30 @@ const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 const until = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((t - Date.now()) / 60000)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const size = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const fmtClock = (hhmm) => {
+  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+  const d = new Date(2000, 0, 1, h || 0, m || 0);
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+};
+const fmtNextRun = (ts) => {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const day = sameDay(d, now) ? 'Today' : sameDay(d, tom) ? 'Tomorrow' : DAY_SHORT[d.getDay()];
+  return `${day} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+};
+const fmtDays = (repeat, days = []) => {
+  if (!repeat) return 'Once';
+  const s = [...new Set(days)].sort((a, b) => a - b);
+  if (s.length === 7) return 'Every day';
+  if (s.join(',') === '1,2,3,4,5') return 'Weekdays';
+  if (s.join(',') === '0,6') return 'Weekends';
+  return s.map((d) => DAY_SHORT[d]).filter(Boolean).join(', ');
+};
 
 // markdown, escaped first so model output can't inject HTML
 function inline(s) {
@@ -95,12 +120,15 @@ export class AIHubView {
   constructor(app, el) {
     this.app = app; this.el = el; this.client = new HubClient(app);
     this.visible = false; this.built = false; this.stream = null; this.orbs = null;
-    this.s = { agents: {}, capabilities: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], metrics: null, mode: 'coordinate', seq: 0 };
+    this.s = { agents: {}, capabilities: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], schedules: [], metrics: null, mode: 'coordinate', seq: 0 };
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.thinkOpen = get('hearth:hubThink') !== 'closed';
     this.ctlOpen = get('hearth:hubCtl') === 'open'; // the controls row starts hidden
     this.swapT0 = 0; this.swapTimer = null;
-    this.pane = get('hearth:hubPane') === 'art' ? 'art' : 'chat';
+    const savedPane = get('hearth:hubPane');
+    this.pane = ['chat', 'art', 'sched'].includes(savedPane) ? savedPane : 'chat';
+    this.schedEditing = null; // null | 'new' | scheduleId
+    this.schedSaving = false;
     this.thinkFilter = 'all'; this.artFilter = 'all';
     this.blobs = new Map(); // artifact id or file:<path> -> blob: URL promise
     this.pending = []; // queued attachments before send: { id, file, name, size, mime, kind, previewUrl, uploaded }
@@ -144,10 +172,10 @@ export class AIHubView {
         </div>
         <div class="hub-acts">
           <span class="hub-conn" title="Connection to the home PC"></span>
+          <button type="button" class="icon-btn hub-stop-btn" data-act="stop" title="Stop everything" aria-label="Stop everything">${ICON.stop}</button>
           <span class="hub-flags" aria-live="polite"></span>
           <button type="button" class="hub-ctl-toggle" data-act="controls" aria-expanded="${this.ctlOpen ? 'true' : 'false'}" title="${this.ctlOpen ? 'Hide controls' : 'Show controls (mode slider, Solo, Uncensored, models, settings)'}">${ICON.levers}<span>Controls</span>${ICON.chev}</button>
-          <button class="icon-btn" data-act="stop" title="Stop everything">${ICON.stop}</button>
-          <button class="icon-btn" data-act="side" title="Show or hide the chat pane">${ICON.side}</button>
+          <button type="button" class="icon-btn" data-act="side" title="Show or hide the side pane" aria-label="Show or hide the side pane">${ICON.side}</button>
         </div>
         <div class="hub-ctl">
           <label class="hub-share" title="How much Local does itself versus routing work to Claude and Gemini">
@@ -179,18 +207,57 @@ export class AIHubView {
           <form class="hub-quick hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="1" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </main>
         <aside class="hub-side">
-          <nav class="hub-tabs"><button data-pane="chat" title="Chat">${ICON.chat}<span>Chat</span></button><button data-pane="art" title="Artifacts">${ICON.art}<span>Artifacts</span><span class="hub-count"></span></button></nav>
+          <nav class="hub-tabs">
+            <button type="button" data-pane="chat" title="Chat">${ICON.chat}<span>Chat</span></button>
+            <button type="button" data-pane="art" title="Artifacts">${ICON.art}<span>Artifacts</span><span class="hub-count" data-count="art"></span></button>
+            <button type="button" data-pane="sched" title="Scheduled prompts">${ICON.sched}<span>Schedule</span><span class="hub-count" data-count="sched"></span></button>
+          </nav>
           <div class="hub-pane hub-chat"><div class="hub-msgs"></div></div>
           <div class="hub-pane hub-art"><div class="hub-chips hub-art-f">${['all', 'image', 'file', 'code', 'link'].map((k) => `<button data-af="${k}">${{ all: 'All', image: 'Pictures', file: 'Files', code: 'Code', link: 'Links' }[k]}</button>`).join('')}</div><div class="hub-art-list"></div></div>
+          <div class="hub-pane hub-sched">
+            <div class="hub-sched-h">
+              <span class="muted sm">Automatic prompts</span>
+              <button type="button" class="btn sm primary" data-act="sched-new">+ New</button>
+            </div>
+            <form class="hub-sched-form hidden" novalidate>
+              <div class="hub-sched-form-h"><b data-sched-title>New schedule</b></div>
+              <label class="hub-sched-field"><span>Model</span><select name="model" required></select></label>
+              <label class="hub-sched-field"><span>Prompt</span><textarea name="prompt" rows="3" placeholder="Prompt to send automatically…" required></textarea></label>
+              <div class="hub-sched-row">
+                <label class="hub-sched-field hub-sched-time"><span>Time</span><input type="time" name="time" required></label>
+                <label class="hub-sched-rep"><input type="checkbox" name="repeat"><span>Repeat</span></label>
+              </div>
+              <div class="hub-sched-days-wrap hidden">
+                <div class="hub-sched-days-h">
+                  <span class="muted sm">Days</span>
+                  <span class="hub-sched-presets">
+                    <button type="button" class="linkbtn" data-act="sched-days" data-preset="all">Every day</button>
+                    <button type="button" class="linkbtn" data-act="sched-days" data-preset="weekdays">Weekdays</button>
+                    <button type="button" class="linkbtn" data-act="sched-days" data-preset="weekends">Weekends</button>
+                  </span>
+                </div>
+                <div class="hub-sched-days">${DAY_SHORT.map((lbl, i) => `<label class="hub-day-pill" title="${DAY_FULL[i]}"><input type="checkbox" name="days" value="${i}"><span>${lbl}</span></label>`).join('')}</div>
+              </div>
+              <div class="hub-sched-form-acts">
+                <button type="button" class="btn sm" data-act="sched-cancel">Cancel</button>
+                <button type="submit" class="btn sm primary" data-sched-save>Save schedule</button>
+              </div>
+            </form>
+            <div class="hub-sched-list"></div>
+          </div>
           <form class="hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="2" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
-    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending();
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
-    this.el.addEventListener('submit', (e) => { e.preventDefault(); this.send(e.target.querySelector('textarea')); });
+    this.el.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (e.target.matches('.hub-sched-form')) return this.saveSchedule(e.target);
+      if (e.target.matches('.hub-comp')) return this.send(e.target.querySelector('textarea'));
+    });
     this.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.hub-comp textarea') && !e.isComposing) { e.preventDefault(); this.send(e.target); } });
     this.el.addEventListener('input', (e) => { if (e.target.matches('.hub-comp textarea')) { const t = e.target; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 180)}px`; } if (e.target === this.$.share) this.paintShare(Number(e.target.value)); });
     this.el.addEventListener('paste', (e) => {
@@ -259,9 +326,9 @@ export class AIHubView {
       clearTimeout(this._retry); this._retry = setTimeout(() => { if (this.visible) this.load(); }, 8000); return;
     }
     this.s.agents = st.agents; this.s.capabilities = st.capabilities || {}; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
-    this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
+    this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.schedules = st.schedules || []; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
     this.setLocalModel(st.localModel || null, false);
-    this.paintLevers(); this.paintShare(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintComposer();
+    this.paintLevers(); this.paintShare(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintSchedules(); this.paintComposer();
     this.stream?.stop();
     this.stream = this.client.stream(st.seq, {
       onEvent: (ev) => this.onEvent(ev),
@@ -305,6 +372,7 @@ export class AIHubView {
       case 'settings': this.s.settings = ev.settings; this.s.mode = ev.mode; this.paintLevers(); this.paintShare(); this.paintAgents(); this.paintComposer(); break;
       case 'metrics': this.s.metrics = ev.metrics; this.paintMetrics(); break;
       case 'localModel': this.setLocalModel(ev.localModel, true); break;
+      case 'schedules': this.s.schedules = ev.schedules || []; this.paintSchedules(); break;
       case 'round': if (ev.round?.reset) { this.s.messages = []; this.paintMessages(); } break;
       default: break;
     }
@@ -424,11 +492,22 @@ export class AIHubView {
     if (act === 'art-open') return this.openArtifact(b.dataset.id, false);
     if (act === 'art-save') return this.openArtifact(b.dataset.id, true);
     if (act === 'art-copy') { const a = this.s.artifacts.find((x) => x.id === b.dataset.id); navigator.clipboard?.writeText(a?.text || a?.url || '').then(() => toast('Copied')); }
+    if (act === 'sched-new') return this.schedEditing ? this.closeScheduleForm() : this.openScheduleForm();
+    if (act === 'sched-cancel') return this.closeScheduleForm();
+    if (act === 'sched-days') return this.applyScheduleDayPreset(b.dataset.preset);
+    if (act === 'sched-edit') return this.openScheduleForm(this.s.schedules.find((x) => x.id === b.dataset.id) || null);
+    if (act === 'sched-toggle') return this.toggleSchedule(b.dataset.id);
+    if (act === 'sched-run') return this.runScheduleNow(b.dataset.id);
+    if (act === 'sched-del') return this.deleteSchedule(b.dataset.id);
   }
   change(e) {
     const t = e.target;
     if (t === this.$.fileInput) { this.addFiles(t.files); t.value = ''; return; }
     if (t === this.$.share) return this.setSettings({ localShare: Number(t.value) });
+    if (t.name === 'repeat' && t.closest('.hub-sched-form')) {
+      this.$.schedDaysWrap?.classList.toggle('hidden', !t.checked);
+      return;
+    }
     // Local's model goes through the unload-first swap (the home PC can't hold two big chat models at once)
     if (t.dataset.model === 'local') return this.switchLocal({ model: t.value });
     if (t.dataset.model) return this.setSettings({ agents: { [t.dataset.model]: { model: t.value } } });
@@ -650,6 +729,7 @@ export class AIHubView {
       if (a === 'local') ms.disabled = !!this.s.localModel && SWAP_BUSY.has(this.s.localModel.phase);
       es.innerHTML = efforts.map((x) => `<option value="${esc(x)}"${x === st.agents[a].effort ? ' selected' : ''}>${esc(x)}</option>`).join('');
     }
+    this.paintScheduleModelOptions();
   }
   paintAgents() {
     if (!this.$) return;
@@ -737,6 +817,8 @@ export class AIHubView {
     this.el.querySelectorAll('[data-pane]').forEach((b) => b.classList.toggle('on', b.dataset.pane === this.pane));
     this.el.querySelector('.hub-chat').classList.toggle('hidden', this.pane !== 'chat');
     this.el.querySelector('.hub-art').classList.toggle('hidden', this.pane !== 'art');
+    this.el.querySelector('.hub-sched').classList.toggle('hidden', this.pane !== 'sched');
+    this.$.sideComp?.classList.toggle('hidden', this.pane === 'sched');
     if (this.pane === 'chat') { if (this.sideOpen) this.$.root.classList.remove('unread'); requestAnimationFrame(() => this.follow(this.$.msgs)); }
   }
   messageHTML(m) {
@@ -765,8 +847,9 @@ export class AIHubView {
       : '';
     const bodyText = strip(m.text);
     const cls = ['hub-msg', m.from === 'user' ? 'mine' : '', m.error ? 'err' : '', m.question && m.to === 'user' ? `q${!m.taskId || this.openQuestion(m.taskId) ? ' ask' : ''}` : '', m.kind === 'wrap' ? 'wrap' : ''].filter(Boolean).join(' ');
+    const schedTag = m.scheduled ? `<span class="chip hub-sched-tag" title="Triggered automatically by schedule">Scheduled${m.targetModel ? ` · ${esc(m.targetModel)}` : ''}</span>` : '';
     return `<div class="${cls}" data-from="${m.from}"${m.taskId ? ` data-task="${esc(m.taskId)}"` : ''} style="--c:${COLOR[m.from] || 'var(--accent)'}">
-      <div class="hub-msg-h"><b>${esc(route)}</b>${m.question && m.to === 'user' ? '<span class="chip hub-flag q-flag">needs your answer</span>' : ''}${meta}</div>
+      <div class="hub-msg-h"><b>${esc(route)}</b>${schedTag}${m.question && m.to === 'user' ? '<span class="chip hub-flag q-flag">needs your answer</span>' : ''}${meta}</div>
       ${bodyText ? `<div class="hub-md">${md(bodyText)}</div>` : ''}${attImgsHTML}${attRestHTML}${files}${conf}${m.taskId && m.from !== 'user' ? `<div class="hub-inl" data-task="${esc(m.taskId)}"></div>` : ''}</div>`;
   }
   paintMessages() {
@@ -802,7 +885,8 @@ export class AIHubView {
   paintArtifacts() {
     if (!this.$) return;
     const all = this.s.artifacts || [];
-    this.el.querySelector('.hub-count').textContent = all.length ? String(all.length) : '';
+    const artCount = this.el.querySelector('[data-count="art"]');
+    if (artCount) artCount.textContent = all.length ? String(all.length) : '';
     const list = all.filter((a) => this.artFilter === 'all' || a.kind === this.artFilter);
     if (!list.length) { this.$.art.innerHTML = '<p class="muted sm hub-note">Pictures, files, code and links the agents make show up here.</p>'; return; }
     const imgs = list.filter((a) => a.kind === 'image'); const rest = list.filter((a) => a.kind !== 'image');
@@ -840,5 +924,185 @@ export class AIHubView {
       }
     }, { root });
     root.querySelectorAll('img[data-blob]:not([src]), img[data-file-blob]:not([src])').forEach((i) => io.observe(i));
+  }
+
+  // ------------------------------------------------------------ scheduling
+  paintScheduleModelOptions(selectedValue = null) {
+    const sel = this.$?.schedForm?.querySelector('select[name="model"]');
+    if (!sel) return;
+    const prev = selectedValue ?? sel.value;
+    const cat = this.s.catalog || {};
+    const st = this.s.settings;
+    const groups = [];
+    const seen = new Set();
+    for (const a of AG) {
+      const models = [...new Set([...(cat?.[a]?.models || []), ...(st?.agents?.[a]?.model ? [st.agents[a].model] : [])])].filter(Boolean);
+      if (!models.length) continue;
+      for (const m of models) seen.add(`${a}:${m}`);
+      groups.push(`<optgroup label="${esc(NAME[a])}">${models.map((m) => `<option value="${esc(`${a}:${m}`)}">${esc(m)}</option>`).join('')}</optgroup>`);
+    }
+    if (prev && !seen.has(prev)) {
+      const [ag, ...rest] = prev.split(':');
+      const lbl = rest.length ? `${NAME[ag] || ag} · ${rest.join(':')}` : prev;
+      groups.unshift(`<option value="${esc(prev)}">${esc(lbl)}</option>`);
+    }
+    sel.innerHTML = groups.join('');
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+  openScheduleForm(entry = null) {
+    const form = this.$?.schedForm;
+    if (!form) return;
+    this.schedEditing = entry ? entry.id : 'new';
+    const titleEl = form.querySelector('[data-sched-title]');
+    if (titleEl) titleEl.textContent = entry ? 'Edit schedule' : 'New schedule';
+    const saveBtn = form.querySelector('[data-sched-save]');
+    if (saveBtn) saveBtn.textContent = entry ? 'Update schedule' : 'Save schedule';
+    const targetVal = entry ? `${entry.agent}:${entry.model}` : (this.s.settings?.agents?.local?.model ? `local:${this.s.settings.agents.local.model}` : null);
+    this.paintScheduleModelOptions(targetVal);
+    form.querySelector('textarea[name="prompt"]').value = entry ? entry.prompt : '';
+    const defTime = () => {
+      const d = new Date(Date.now() + 3600_000);
+      return `${String(d.getHours()).padStart(2, '0')}:00`;
+    };
+    form.querySelector('input[name="time"]').value = entry ? entry.time : defTime();
+    const repEl = form.querySelector('input[name="repeat"]');
+    repEl.checked = Boolean(entry?.repeat);
+    const days = new Set(entry?.days || []);
+    for (const cb of form.querySelectorAll('input[name="days"]')) cb.checked = days.has(Number(cb.value));
+    this.$.schedDaysWrap?.classList.toggle('hidden', !repEl.checked);
+    form.classList.remove('hidden');
+    if (this.$.schedNewBtn) this.$.schedNewBtn.textContent = 'Close';
+    form.querySelector('textarea[name="prompt"]').focus();
+  }
+  closeScheduleForm() {
+    this.schedEditing = null;
+    this.$?.schedForm?.classList.add('hidden');
+    if (this.$.schedNewBtn) this.$.schedNewBtn.textContent = '+ New';
+  }
+  applyScheduleDayPreset(preset) {
+    const form = this.$?.schedForm; if (!form) return;
+    const set = new Set(preset === 'all' ? [0, 1, 2, 3, 4, 5, 6] : preset === 'weekdays' ? [1, 2, 3, 4, 5] : preset === 'weekends' ? [0, 6] : []);
+    for (const cb of form.querySelectorAll('input[name="days"]')) cb.checked = set.has(Number(cb.value));
+  }
+  async reloadSchedules() {
+    try {
+      const j = await this.client.hub('/schedules');
+      this.s.schedules = j.schedules || [];
+      this.paintSchedules();
+    } catch { /* next time */ }
+  }
+  async saveSchedule(form) {
+    if (this.schedSaving) return;
+    const rawModel = form.querySelector('select[name="model"]')?.value || '';
+    const prompt = (form.querySelector('textarea[name="prompt"]')?.value || '').trim();
+    const timeVal = (form.querySelector('input[name="time"]')?.value || '').trim();
+    const repeat = Boolean(form.querySelector('input[name="repeat"]')?.checked);
+    const days = [...form.querySelectorAll('input[name="days"]:checked')].map((cb) => Number(cb.value));
+    if (!rawModel) { toast('Choose a model.', 'bad'); return; }
+    if (!prompt) { toast('Enter a prompt to schedule.', 'bad'); return; }
+    if (!timeVal) { toast('Choose a time.', 'bad'); return; }
+    if (repeat && !days.length) { toast('Pick at least one day of the week when repeating.', 'bad'); return; }
+    const [agent, ...mParts] = rawModel.split(':');
+    const body = {
+      agent: mParts.length ? agent : undefined,
+      model: mParts.length ? mParts.join(':') : rawModel,
+      prompt,
+      time: timeVal,
+      repeat,
+      days: repeat ? days : [],
+    };
+    const isEdit = this.schedEditing && this.schedEditing !== 'new';
+    this.schedSaving = true;
+    const saveBtn = form.querySelector('[data-sched-save]');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      if (isEdit) {
+        await this.client.hub(`/schedules/${encodeURIComponent(this.schedEditing)}`, { method: 'PUT', body });
+        toast('Schedule updated');
+      } else {
+        await this.client.hub('/schedules', { method: 'POST', body });
+        toast('Schedule saved');
+      }
+      this.closeScheduleForm();
+      await this.reloadSchedules();
+    } catch (e) {
+      toast(e.message, 'bad');
+    } finally {
+      this.schedSaving = false;
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+  async toggleSchedule(id) {
+    const s = (this.s.schedules || []).find((x) => x.id === id); if (!s) return;
+    try {
+      await this.client.hub(`/schedules/${encodeURIComponent(id)}`, { method: 'PUT', body: { enabled: !s.enabled } });
+      await this.reloadSchedules();
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+  async runScheduleNow(id) {
+    try {
+      await this.client.hub(`/schedules/${encodeURIComponent(id)}/run`, { method: 'POST', body: {} });
+      toast('Scheduled prompt started');
+      await this.reloadSchedules();
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+  async deleteSchedule(id) {
+    const s = (this.s.schedules || []).find((x) => x.id === id); if (!s) return;
+    const ok = await confirmBox(`Delete this scheduled prompt for ${NAME[s.agent] || s.agent} (${s.model}) at ${fmtClock(s.time)}?`, 'Delete schedule');
+    if (!ok) return;
+    try {
+      await this.client.hub(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (this.schedEditing === id) this.closeScheduleForm();
+      toast('Schedule deleted');
+      await this.reloadSchedules();
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+  paintSchedules() {
+    if (!this.$) return;
+    const list = this.s.schedules || [];
+    const activeCount = list.filter((s) => s.enabled).length;
+    const countEl = this.el.querySelector('[data-count="sched"]');
+    if (countEl) countEl.textContent = activeCount ? String(activeCount) : '';
+    const box = this.$.schedList;
+    if (!box) return;
+    if (!list.length) {
+      box.innerHTML = `<div class="hub-sched-empty">
+        <p class="muted sm">No scheduled prompts yet.</p>
+        <p class="muted sm">Run prompts automatically on any local or cloud model — once at a set time, or repeating on chosen days of the week.</p>
+      </div>`;
+      return;
+    }
+    box.innerHTML = list.map((s) => {
+      const statusChip = s.running
+        ? '<span class="chip warn">Running…</span>'
+        : s.lastStatus === 'ok'
+          ? `<span class="chip good" title="Last run succeeded${s.lastRun ? ` at ${new Date(s.lastRun).toLocaleString()}` : ''}">OK</span>`
+          : s.lastStatus === 'error'
+            ? `<span class="chip bad" title="${esc(s.lastError || 'Last run failed')}">Error</span>`
+            : s.lastStatus === 'skipped'
+              ? `<span class="chip" title="${esc(s.lastError || 'Missed while PC was offline')}">Skipped</span>`
+              : '';
+      const nextText = s.enabled && s.nextRun
+        ? `Next: ${fmtNextRun(s.nextRun)}`
+        : (!s.repeat && s.lastStatus === 'ok' ? 'Completed' : 'Paused');
+      const lastText = s.lastRun ? ` · Last: ${time(s.lastRun)}` : '';
+      const errLine = s.lastStatus === 'error' && s.lastError ? `<div class="hub-sched-err">${esc(s.lastError)}</div>` : '';
+      return `<article class="hub-sched-item${s.enabled ? '' : ' off'}" data-id="${esc(s.id)}">
+        <div class="hub-sched-top">
+          <span class="hub-sched-model" style="--c:${COLOR[s.agent] || 'var(--accent)'}"><b class="dot"></b><span>${esc(NAME[s.agent] || s.agent)} · ${esc(s.model)}</span></span>
+          ${statusChip}
+        </div>
+        <div class="hub-sched-when"><b>${esc(fmtClock(s.time))}</b> <span class="muted">· ${esc(fmtDays(s.repeat, s.days))}</span></div>
+        <div class="hub-sched-prompt" title="${esc(s.prompt)}">${esc(s.prompt)}</div>
+        <div class="hub-sched-meta muted sm">${esc(nextText)}${esc(lastText)}</div>
+        ${errLine}
+        <div class="hub-sched-acts">
+          <button type="button" class="linkbtn" data-act="sched-toggle" data-id="${esc(s.id)}">${s.enabled ? 'Pause' : 'Enable'}</button>
+          <button type="button" class="linkbtn" data-act="sched-run" data-id="${esc(s.id)}"${s.running ? ' disabled' : ''}>Run now</button>
+          <button type="button" class="linkbtn" data-act="sched-edit" data-id="${esc(s.id)}">Edit</button>
+          <button type="button" class="linkbtn neg" data-act="sched-del" data-id="${esc(s.id)}">Delete</button>
+        </div>
+      </article>`;
+    }).join('');
   }
 }
