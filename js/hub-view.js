@@ -32,6 +32,7 @@ const ICON = {
   send: '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M3 10l14-6-5 14-2.5-5.5z"/></svg>',
   fresh: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 10a6 6 0 1 0 2-4.5M4 3v3.5h3.5" stroke-linecap="round"/></svg>',
   levers: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h12"/><circle cx="8" cy="5" r="1.6" fill="var(--bg2)"/><circle cx="13" cy="10" r="1.6" fill="var(--bg2)"/><circle cx="7" cy="15" r="1.6" fill="var(--bg2)"/></svg>',
+  models: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L3 7.2l7 3.7 7-3.7z"/><path d="M3 10.6l7 3.7 7-3.7"/><path d="M3 13.8l7 3.7 7-3.7"/></svg>',
   gear: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>',
   clip: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.8 9.2l-5.6 5.6a3.2 3.2 0 0 1-4.5-4.5l6.4-6.4a2.1 2.1 0 0 1 3 3L7.8 13.2a1 1 0 0 1-1.5-1.5l5.4-5.4"/></svg>',
   file: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/></svg>',
@@ -158,7 +159,7 @@ export class AIHubView {
           </span>
           <div class="hub-levers">${AG.map((a) => `<div class="hub-lever" data-agent="${a}" title="${NAME[a]}: ${ROLE[a]}"><b class="dot" style="--c:${COLOR[a]}"></b><select data-model="${a}" aria-label="${NAME[a]} model"></select><select data-effort="${a}" aria-label="${NAME[a]} effort"></select></div>`).join('')}</div>
           <span class="hub-ctl-acts">
-            <button class="icon-btn hub-lv-btn" data-act="levers" title="Models and effort">${ICON.levers}</button>
+            <button class="icon-btn hub-lv-btn" data-act="levers" title="Models and effort">${ICON.models}</button>
             <button class="icon-btn" data-act="reset" title="New conversation">${ICON.fresh}</button>
             <button class="icon-btn" data-act="setup" title="Home PC address">${ICON.gear}</button>
           </span>
@@ -475,7 +476,7 @@ export class AIHubView {
   // ------------------------------------------------------------ Local's model: the Uncensored toggle
   async switchLocal(body) {
     const lm = this.s.localModel;
-    if (lm && SWAP_BUSY.has(lm.phase)) { toast('A model switch is already running.'); return; }
+    if (lm && SWAP_BUSY.has(lm.phase)) { this.paintLevers(); toast('A model switch is already running.'); return; }
     // show the busy state right away; the hub's localModel events take over from here
     this.setLocalModel({ ...(lm || {}), phase: 'unloading', error: '', elapsedMs: 0 }, false);
     try {
@@ -510,6 +511,8 @@ export class AIHubView {
     b.classList.toggle('on', on && !busy);
     b.classList.toggle('busy', busy);
     b.disabled = busy || missing;
+    const localSel = this.el.querySelector('[data-model="local"]');
+    if (localSel) localSel.disabled = busy;
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     b.setAttribute('aria-busy', busy ? 'true' : 'false');
     this.$.root.classList.toggle('unc-on', on);
@@ -644,6 +647,7 @@ export class AIHubView {
       const models = [...new Set([...(cat?.[a]?.models || []), st.agents[a].model])];
       const efforts = cat?.[a]?.efforts || [st.agents[a].effort];
       ms.innerHTML = models.map((m) => `<option${m === st.agents[a].model ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      if (a === 'local') ms.disabled = !!this.s.localModel && SWAP_BUSY.has(this.s.localModel.phase);
       es.innerHTML = efforts.map((x) => `<option value="${esc(x)}"${x === st.agents[a].effort ? ' selected' : ''}>${esc(x)}</option>`).join('');
     }
   }
