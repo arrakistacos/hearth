@@ -35,6 +35,7 @@ const ICON = {
   file: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M5 2.5h6.5L15 6v11.5H5z"/><path d="M11.5 2.5V6H15"/></svg>',
   video: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2.5" y="4.5" width="11" height="11" rx="1.5"/><path d="M13.5 8.5l4-2.5v8l-4-2.5z"/></svg>',
   audio: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h3l4-3.5v11l-4-3.5h-3z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.8 5.5a6.5 6.5 0 0 1 0 9"/></svg>',
+  chev: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
 };
 const MAX_ATT_BYTES = 50 * 1024 * 1024;
 const MAX_ATT_COUNT = 10;
@@ -93,6 +94,7 @@ export class AIHubView {
     this.visible = false; this.built = false; this.stream = null; this.orbs = null;
     this.s = { agents: {}, capabilities: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], metrics: null, mode: 'coordinate', seq: 0 };
     this.sideOpen = get('hearth:hubSide') !== 'closed';
+    this.thinkOpen = get('hearth:hubThink') !== 'closed';
     this.pane = get('hearth:hubPane') === 'art' ? 'art' : 'chat';
     this.thinkFilter = 'all'; this.artFilter = 'all';
     this.blobs = new Map(); // artifact id or file:<path> -> blob: URL promise
@@ -127,12 +129,13 @@ export class AIHubView {
 
   build() {
     this.built = true;
-    this.el.innerHTML = `<div class="hub${this.sideOpen ? '' : ' side-closed'}">
+    const dualMeter = (id) => `<div class="hub-meter hub-meter-dual" data-m="${id}"><span class="k"><b class="dot" style="--c:${COLOR[id]}"></b>${NAME[id]}</span><span class="hub-meter-bars"><span class="hub-bar-row" data-w="five"><span class="wl">5h</span><span class="bar"><i></i></span><span class="v">—</span></span><span class="hub-bar-row" data-w="week"><span class="wl">wk</span><span class="bar"><i></i></span><span class="v">—</span></span></span></div>`;
+    this.el.innerHTML = `<div class="hub${this.sideOpen ? '' : ' side-closed'}${this.thinkOpen ? '' : ' think-closed'}">
       <header class="hub-top">
         <div class="hub-meters">
           <div class="hub-meter" data-m="vram"><span class="k">VRAM</span><span class="bar"><i></i></span><span class="v">—</span></div>
-          <div class="hub-meter" data-m="claude"><span class="k"><b class="dot" style="--c:${COLOR.claude}"></b>Claude</span><span class="bar"><i></i></span><span class="v">—</span></div>
-          <div class="hub-meter" data-m="gemini"><span class="k"><b class="dot" style="--c:${COLOR.gemini}"></b>Gemini</span><span class="bar"><i></i></span><span class="v">—</span></div>
+          ${dualMeter('claude')}
+          ${dualMeter('gemini')}
         </div>
         <label class="hub-share" title="How much Local does itself versus routing work to Claude and Gemini">
           <span class="k">Remote</span><input type="range" min="0" max="100" step="5" data-share><span class="k">Local</span><output data-share-out></output>
@@ -154,8 +157,9 @@ export class AIHubView {
             <div class="hub-fallback hidden">${SPHERES.map((a) => `<div class="hub-fb" data-fb="${a}"${CAPS.includes(a) ? ' data-kind="cap"' : ''} style="--c:${COLOR[a]}"><i></i><b>${NAME[a]}</b><span class="st"></span></div>`).join('')}</div></div>
           <section class="hub-think">
             <div class="hub-think-h"><b>Thinking</b>
-              <span class="hub-chips">${['all', ...AG].map((a) => `<button data-tf="${a}"${a !== 'all' ? ` style="--c:${COLOR[a]}"` : ''}>${a === 'all' ? 'All' : NAME[a]}</button>`).join('')}</span>
-              <span class="hub-sp"></span><button class="linkbtn" data-act="think-clear">Clear</button></div>
+              <span class="hub-chips">${['all', ...AG].map((a) => `<button type="button" data-tf="${a}"${a !== 'all' ? ` style="--c:${COLOR[a]}"` : ''}>${a === 'all' ? 'All' : NAME[a]}</button>`).join('')}</span>
+              <span class="hub-sp"></span><button type="button" class="linkbtn" data-act="think-clear">Clear</button>
+              <button type="button" class="hub-think-toggle" data-act="think-toggle" aria-expanded="${this.thinkOpen ? 'true' : 'false'}" title="${this.thinkOpen ? 'Hide thinking pane' : 'Show thinking pane'}">${ICON.chev}<span>${this.thinkOpen ? 'Hide' : 'Show'}</span></button></div>
             <div class="hub-think-log" tabindex="0"><p class="muted sm hub-think-empty">When an agent works, its reasoning and steps stream here.</p></div>
           </section>
           <form class="hub-quick hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="1" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
@@ -168,7 +172,7 @@ export class AIHubView {
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -394,6 +398,7 @@ export class AIHubView {
     if (act === 'stop-task') return this.client.hub('/stop', { method: 'POST', body: { taskId: b.dataset.task } }).catch((er) => toast(er.message, 'bad'));
     if (act === 'reset') return confirmBox('Start a new conversation? The current one is kept on the home PC, and the shared files stay as they are.', 'New conversation').then((ok) => ok && this.client.hub('/reset', { method: 'POST', body: {} }).then(() => { this.s.messages = []; this.paintMessages(); this.clearThink(); }).catch((er) => toast(er.message, 'bad')));
     if (act === 'think-clear') return this.clearThink();
+    if (act === 'think-toggle') return this.toggleThink();
     if (act === 'art-open') return this.openArtifact(b.dataset.id, false);
     if (act === 'art-save') return this.openArtifact(b.dataset.id, true);
     if (act === 'art-copy') { const a = this.s.artifacts.find((x) => x.id === b.dataset.id); navigator.clipboard?.writeText(a?.text || a?.url || '').then(() => toast('Copied')); }
@@ -427,6 +432,20 @@ export class AIHubView {
     } catch (er) { toast(er.message, 'bad'); }
   }
   toggleSide(open = !this.sideOpen) { this.sideOpen = open; put('hearth:hubSide', open ? 'open' : 'closed'); this.$.root.classList.toggle('side-closed', !open); if (open && this.pane === 'chat') this.$.root.classList.remove('unread'); requestAnimationFrame(() => this.orbs?.resize()); }
+  toggleThink(open = !this.thinkOpen) {
+    this.thinkOpen = open;
+    put('hearth:hubThink', open ? 'open' : 'closed');
+    this.$.root.classList.toggle('think-closed', !open);
+    this.paintThinkToggle();
+    if (open) requestAnimationFrame(() => this.follow(this.$.think));
+    requestAnimationFrame(() => this.orbs?.resize());
+  }
+  paintThinkToggle() {
+    const b = this.$?.thinkToggle; if (!b) return;
+    b.setAttribute('aria-expanded', this.thinkOpen ? 'true' : 'false');
+    b.title = this.thinkOpen ? 'Hide thinking pane' : 'Show thinking pane';
+    b.innerHTML = `${ICON.chev}<span>${this.thinkOpen ? 'Hide' : 'Show'}</span>`;
+  }
   async openArtifact(id, download) {
     const a = this.s.artifacts.find((x) => x.id === id); if (!a) return;
     if (a.url) { window.open(a.url, '_blank', 'noopener'); return; }
@@ -455,16 +474,49 @@ export class AIHubView {
     };
     if (m.vram) set('vram', m.vram.usedMB / m.vram.totalMB, `${(m.vram.usedMB / 1024).toFixed(1)} / ${Math.round(m.vram.totalMB / 1024)} GB`, 'Graphics memory in use on the home PC', m.vram.usedMB / m.vram.totalMB > 0.9 ? 'save' : 'ok');
     else set('vram', 0, '—', 'No GPU reading yet');
-    const age = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? ' · updated just now' : m < 60 ? ` · updated ${m}m ago` : ` · updated ${Math.round(m / 60)}h ago`; };
-    const winLine = (label, w) => (w ? `${label}: ${pct(1 - w.used)} left (${pct(w.used)} used${w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ''})` : `${label}: —`);
+    const age = (t) => { if (!t) return ''; const mins = Math.max(0, Math.round((Date.now() - t) / 60000)); return mins < 1 ? ' · updated just now' : mins < 60 ? ` · updated ${mins}m ago` : ` · updated ${Math.round(mins / 60)}h ago`; };
+    const winInfo = (w, blocked) => {
+      if (!w) return null;
+      const reset = !!(w.resetsAt && Date.now() > w.resetsAt);
+      const used = reset ? 0 : Math.min(1, Math.max(0, w.used ?? 0));
+      const left = reset ? 1 : (w.remaining != null ? Math.min(1, Math.max(0, w.remaining)) : Math.max(0, 1 - used));
+      const level = blocked || used >= 0.95 ? 'out' : used >= 0.80 ? 'save' : 'ok';
+      return { used, left, resetsAt: reset ? null : w.resetsAt, level };
+    };
+    const winLine = (label, info) => (info ? `${label}: ${pct(info.left)} left (${pct(info.used)} used${info.resetsAt ? `, resets in ${until(info.resetsAt)}` : ''})` : `${label}: —`);
+    const setWin = (el, key, label, info, provider) => {
+      const row = el.querySelector(`[data-w="${key}"]`); if (!row) return;
+      if (!info) {
+        row.querySelector('i').style.width = '0%';
+        row.querySelector('.v').textContent = '—';
+        row.dataset.level = '';
+        row.title = `${NAME[provider]} ${label} limit: no data yet`;
+        return;
+      }
+      row.querySelector('i').style.width = `${Math.round(info.left * 100)}%`;
+      row.querySelector('.v').textContent = pct(info.left);
+      row.dataset.level = info.level;
+      row.title = `${NAME[provider]} ${winLine(label, info)}`;
+    };
     for (const p of ['claude', 'gemini']) {
+      const el = this.el.querySelector(`[data-m="${p}"]`); if (!el) continue;
       const u = m[p]; const hub = m.hub?.[p];
       const tok = hub ? ` · this hub: ${hub.tasks} task${hub.tasks === 1 ? '' : 's'}, ${Math.round((hub.in + hub.out) / 1000)}k tokens` : '';
-      if (!u || u.level === 'unknown' || (!u.five && !u.week)) { set(p, 0, '—', `No ${NAME[p]} usage numbers yet${tok}`); continue; }
-      const worstUsed = Math.max(u.five?.used ?? 0, u.week?.used ?? 0);
+      if (!u || u.level === 'unknown' || (!u.five && !u.week)) {
+        el.dataset.level = '';
+        el.title = `No ${NAME[p]} usage numbers yet${tok}`;
+        setWin(el, 'five', '5-hour', null, p);
+        setWin(el, 'week', 'weekly', null, p);
+        continue;
+      }
+      const five = winInfo(u.five, u.blocked);
+      const week = winInfo(u.week, u.blocked);
+      const worstUsed = Math.max(five?.used ?? 0, week?.used ?? 0);
       const leftFrac = u.left != null ? u.left : (u.level === 'out' ? 0 : Math.max(0, 1 - worstUsed));
-      const detail = `${NAME[p]}: ${pct(leftFrac)} left · ${winLine('5h', u.five)} · ${winLine('weekly', u.week)}${age(u.at)}${tok}`;
-      set(p, leftFrac, `${pct(leftFrac)} left`, detail, u.level);
+      el.dataset.level = u.level || '';
+      el.title = `${NAME[p]}: ${pct(leftFrac)} left · ${winLine('5h', five)} · ${winLine('weekly', week)}${age(u.at)}${tok}`;
+      setWin(el, 'five', '5-hour', five, p);
+      setWin(el, 'week', 'weekly', week, p);
     }
   }
   paintShare(v = this.s.settings?.localShare ?? 50) {
