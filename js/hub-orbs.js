@@ -1,13 +1,12 @@
 // The AI network as glowing spheres of spiralling particles (Three.js):
-//   green Local (hub), yellow Claude, blue Gemini, plus Local's local capability spheres: cyan Speech and violet Video.
+//   green Local (hub), yellow Claude, blue Gemini.
 //   idle: slow spin, low glow · thinking: fast spiral, pulsing glow · working: brightest, with an orbit ring
 //   waiting: slow amber breathing · stalled / recovering / error: orange-red flicker · offline: dim and grey
 // Delegations and hand-offs send a stream of particles from one sphere to another.
 import * as THREE from '../vendor/three-0.179.1/three.module.min.js';
 
-export const COLORS = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff', speech: '#2de2e6', video: '#d66bff' };
-const NAMES = { local: 'Local', claude: 'Claude', gemini: 'Gemini', speech: 'Speech', video: 'Video' };
-const CAPABILITIES = new Set(['speech', 'video']);
+export const COLORS = { local: '#3ddc84', claude: '#f5c542', gemini: '#4f9bff' };
+const NAMES = { local: 'Local', claude: 'Claude', gemini: 'Gemini' };
 const LOOK = {
   offline:    { spin: 0.04, glow: 0.18, pulse: 0.0, rate: 0.5, ring: 0, tint: [0.55, 0.55, 0.55], tintAmt: 0.75, flicker: 0 },
   idle:       { spin: 0.16, glow: 0.45, pulse: 0.12, rate: 1.0, ring: 0, tint: null, tintAmt: 0, flicker: 0 },
@@ -105,13 +104,10 @@ export function createOrbs(canvas, { onPick } = {}) {
     local: makeOrb('local', tex, 1.0),
     claude: makeOrb('claude', tex, 1.0),
     gemini: makeOrb('gemini', tex, 1.0),
-    speech: makeOrb('speech', tex, 0.78),
-    video: makeOrb('video', tex, 0.78),
   };
   Object.values(orbs).forEach((o) => scene.add(o.g));
-  // colored network links from Local to every connected sphere, plus live particle conduits for Local's capability spheres
-  const links = ['claude', 'gemini', 'speech', 'video'].map((id) => {
-    const isCap = CAPABILITIES.has(id);
+  // colored network links from Local to every connected sphere
+  const links = ['claude', 'gemini'].map((id) => {
     const segs = 24;
     const lpos = new Float32Array((segs + 1) * 3);
     const lcol = new Float32Array((segs + 1) * 3);
@@ -122,33 +118,17 @@ export function createOrbs(canvas, { onPick } = {}) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(lpos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(lcol, 3));
-    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: isCap ? 0.34 : 0.12, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false }));
     scene.add(line);
-    let flow = null;
-    if (isCap) {
-      const n = 22;
-      const fpos = new Float32Array(n * 3);
-      const fcol = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) {
-        const c = orbs.local.base.clone().lerp(orbs[id].base, i / (n - 1));
-        fcol.set([c.r, c.g, c.b], i * 3);
-      }
-      const fgeo = new THREE.BufferGeometry();
-      fgeo.setAttribute('position', new THREE.BufferAttribute(fpos, 3));
-      fgeo.setAttribute('color', new THREE.BufferAttribute(fcol, 3));
-      const fpts = new THREE.Points(fgeo, new THREE.PointsMaterial({ size: 0.11, map: tex, vertexColors: true, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending }));
-      scene.add(fpts);
-      flow = { pts: fpts, n, phases: Array.from({ length: n }, (_, i) => ({ phase: i / n, dir: i % 2 === 0 ? 1 : -1, jitter: (Math.random() - 0.5) * 0.08 })) };
-    }
-    return { id, isCap, segs, line, flow };
+    return { id, segs, line };
   });
   const beams = [];
   let w = 1, hgt = 1, raf = 0, running = false, t0 = performance.now(), last = t0;
 
-  function linkPoint(a, b, s, isCap, out) {
+  function linkPoint(a, b, s, out) {
     const midX = (a.x + b.x) * 0.5;
-    const midY = (a.y + b.y) * 0.5 + (isCap ? 0.32 : -0.18);
-    const midZ = (a.z + b.z) * 0.5 + (isCap ? 0.18 : 0);
+    const midY = (a.y + b.y) * 0.5 - 0.18;
+    const midZ = (a.z + b.z) * 0.5;
     const u = 1 - s;
     out[0] = u * u * a.x + 2 * u * s * midX + s * s * b.x;
     out[1] = u * u * a.y + 2 * u * s * midY + s * s * b.y;
@@ -159,14 +139,10 @@ export function createOrbs(canvas, { onPick } = {}) {
     const aspect = w / hgt;
     if (aspect >= 1.15) {
       orbs.local.g.position.set(0, 0.05, 0);
-      orbs.speech.g.position.set(-2.55, 1.5, 0);
-      orbs.video.g.position.set(2.55, 1.5, 0);
       orbs.claude.g.position.set(-3.1, -1.55, 0);
       orbs.gemini.g.position.set(3.1, -1.55, 0);
     } else {
       orbs.local.g.position.set(0, 0.25, 0);
-      orbs.speech.g.position.set(-1.65, 2.25, 0);
-      orbs.video.g.position.set(1.65, 2.25, 0);
       orbs.claude.g.position.set(-1.65, -2.05, 0);
       orbs.gemini.g.position.set(1.65, -2.05, 0);
     }
@@ -187,7 +163,7 @@ export function createOrbs(canvas, { onPick } = {}) {
       const a = orbs.local.g.position, b = orbs[l.id].g.position;
       const arr = l.line.geometry.attributes.position.array;
       for (let i = 0; i <= l.segs; i++) {
-        linkPoint(a, b, i / l.segs, l.isCap, tmp);
+        linkPoint(a, b, i / l.segs, tmp);
         arr[i * 3] = tmp[0]; arr[i * 3 + 1] = tmp[1]; arr[i * 3 + 2] = tmp[2];
       }
       l.line.geometry.attributes.position.needsUpdate = true;
@@ -234,38 +210,13 @@ export function createOrbs(canvas, { onPick } = {}) {
       o.ring.material.color.copy(col); o.ring.material.opacity = 0.55 * c.ring; o.ring.rotation.z = t * 1.4; o.ring.rotation.y = Math.sin(t * 0.6) * 0.3;
       o.g.rotation.y = Math.sin(t * 0.15 + o.base.r) * 0.25; o.g.position.y += Math.sin(t * 0.8 + o.base.g * 6) * 0.0008;
     }
-    const tmp = [0, 0, 0];
-    const tmpCol = new THREE.Color();
     for (const l of links) {
       const target = orbs[l.id];
       const active = target.state !== 'idle' && target.state !== 'offline';
       const offline = target.state === 'offline' || orbs.local.state === 'offline';
       l.line.material.opacity = offline
         ? 0.05
-        : l.isCap
-          ? 0.28 + 0.22 * Math.max(orbs.local.cur.glow, target.cur.glow) * (active ? 1.25 : 0.7)
-          : 0.09 + 0.14 * Math.max(orbs.local.cur.glow, target.cur.glow) * (active ? 1 : 0.5);
-      if (l.flow) {
-        const a = orbs.local.g.position, b = target.g.position;
-        const speed = active ? 0.55 : 0.18;
-        const arr = l.flow.pts.geometry.attributes.position.array;
-        const colArr = l.flow.pts.geometry.attributes.color.array;
-        for (let j = 0; j < l.flow.n; j++) {
-          const ph = l.flow.phases[j];
-          const raw = (ph.phase + t * speed * ph.dir) % 1;
-          const s = raw < 0 ? raw + 1 : raw;
-          linkPoint(a, b, s, true, tmp);
-          const sway = Math.sin(s * Math.PI);
-          arr[j * 3] = tmp[0];
-          arr[j * 3 + 1] = tmp[1] + ph.jitter * sway;
-          arr[j * 3 + 2] = tmp[2] + ph.jitter * 0.5 * sway;
-          tmpCol.copy(orbs.local.base).lerp(target.base, s);
-          colArr[j * 3] = tmpCol.r; colArr[j * 3 + 1] = tmpCol.g; colArr[j * 3 + 2] = tmpCol.b;
-        }
-        l.flow.pts.geometry.attributes.position.needsUpdate = true;
-        l.flow.pts.geometry.attributes.color.needsUpdate = true;
-        l.flow.pts.material.opacity = offline ? 0.06 : active ? 0.92 : 0.68;
-      }
+        : 0.09 + 0.14 * Math.max(orbs.local.cur.glow, target.cur.glow) * (active ? 1 : 0.5);
     }
     for (let i = beams.length - 1; i >= 0; i--) {
       const b = beams[i]; const p = (now - b.start) / b.dur;
