@@ -1,7 +1,8 @@
 // The AI tab (v2): Local, Claude and Gemini working together on the home PC.
 //   top:    VRAM and Claude / Gemini consumption; a Controls toggle opens the row with the Local vs. remote slider,
 //           Solo, Uncensored (swaps Local's model, unload-first) and model + effort per agent
-//   main:   the three orbs (Three.js) and the live thinking panel
+//   main:   the stage, switchable between Pipelines (the node-and-graph editor in hub-pipes.js, the default) and
+//           Team (the three orbs, Three.js), and the live thinking panel
 //   right:  Chat, Artifacts, Schedule and the Magic 8 Ball (can be hidden completely)
 // Everything comes from the hub on the home PC (/api/hub/*); see C:\HearthAI\docs\AI-HUB-DESIGN.md there.
 // The old Mission Control view is in archive/ai-v1/.
@@ -131,6 +132,9 @@ export class AIHubView {
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.thinkOpen = get('hearth:hubThink') !== 'closed';
     this.ctlOpen = get('hearth:hubCtl') === 'open'; // the controls row starts hidden
+    // the main stage: the Pipelines node editor (default) or the Team orbs
+    this.stage = get('hearth:hubStage') === 'team' ? 'team' : 'pipes';
+    this.pipes = null; this.pipesLoading = null;
     this.swapT0 = 0; this.swapTimer = null;
     const savedPane = get('hearth:hubPane');
     this.pane = ['chat', 'art', 'sched', 'ball'].includes(savedPane) ? savedPane : 'chat';
@@ -154,10 +158,41 @@ export class AIHubView {
     if (!this.app.fb) { this.el.innerHTML = '<div class="hub-empty"><p>AI needs Hearth\'s Google sign-in, so it isn\'t available in local mode.</p></div>'; return; }
     if (!this.url) { this.setup(); return; }
     if (!this.built) this.build();
-    this.orbs?.start();
+    if (this.stage === 'team') this.orbs?.start();
+    this.paintStage();
     this.load();
   }
-  hide() { this.visible = false; clearInterval(this.swapTimer); this.swapTimer = null; this.orbs?.stop(); this.stream?.stop(); this.stream = null; }
+  hide() { this.visible = false; clearInterval(this.swapTimer); this.swapTimer = null; this.orbs?.stop(); this.pipes?.hide(); this.stream?.stop(); this.stream = null; }
+
+  // ------------------------------------------------------------ stage: Pipelines (node editor) or Team (orbs)
+  setStage(stage) {
+    this.stage = stage === 'team' ? 'team' : 'pipes'; put('hearth:hubStage', this.stage);
+    this.paintStage();
+  }
+  paintStage() {
+    if (!this.$) return;
+    const pipes = this.stage === 'pipes';
+    for (const b of this.el.querySelectorAll('[data-stage]')) b.setAttribute('aria-pressed', String(b.dataset.stage === this.stage));
+    this.$.root.classList.toggle('stage-pipes', pipes);
+    this.$.pipes.classList.toggle('hidden', !pipes);
+    if (pipes) {
+      this.orbs?.stop();
+      this.loadPipes().then((p) => { if (p && this.visible && this.stage === 'pipes') p.show(); });
+    } else {
+      this.pipes?.hide();
+      if (this.visible) { this.orbs?.start(); requestAnimationFrame(() => this.orbs?.resize()); }
+    }
+  }
+  // the editor loads on demand: without it (an old cached file, no network) the rest of the tab still works
+  loadPipes() {
+    if (this.pipes) return Promise.resolve(this.pipes);
+    this.pipesLoading ||= import('./hub-pipes.js').then((m) => {
+      this.pipes = new m.PipeEditor(this.$.pipes, { client: this.client, settings: () => this.s.settings || {} });
+      if (this.s.pipelineRun) this.pipes.onRun(this.s.pipelineRun);
+      return this.pipes;
+    }).catch((e) => { console.warn('pipelines unavailable:', e?.message || e); this.$.pipes.innerHTML = `<div class="hub-empty"><p>The pipeline editor could not load (${esc(e?.message || 'unknown error')}). Reload the page.</p></div>`; return null; });
+    return this.pipesLoading;
+  }
 
   setup(err = '') {
     this.built = false; this.stream?.stop(); this.stream = null; this.clearPending();
@@ -204,7 +239,7 @@ export class AIHubView {
       </header>
       <div class="hub-body">
         <main class="hub-main">
-          <div class="hub-stage"><canvas></canvas><div class="hub-labels">${AG.map((a) => `<div class="hub-label" data-label="${a}" style="--c:${COLOR[a]}"><b>${NAME[a]}</b><span class="st">idle</span><span class="dt">${ROLE[a]}</span></div>`).join('')}</div>
+          <div class="hub-stage"><div class="hub-stage-tabs" role="group" aria-label="Main view"><button type="button" data-stage="pipes" aria-pressed="false" title="Pipelines: link AI models, tools and agents into a graph and run it">Pipelines</button><button type="button" data-stage="team" aria-pressed="false" title="Team: Local, Claude and Gemini as live orbs">Team${AG.map((a) => `<i class="hub-team-dot" data-team-dot="${a}" style="--c:${COLOR[a]}"></i>`).join('')}</button></div><div class="pipes hidden"></div><canvas></canvas><div class="hub-labels">${AG.map((a) => `<div class="hub-label" data-label="${a}" style="--c:${COLOR[a]}"><b>${NAME[a]}</b><span class="st">idle</span><span class="dt">${ROLE[a]}</span></div>`).join('')}</div>
             <div class="hub-fallback hidden">${AG.map((a) => `<div class="hub-fb" data-fb="${a}" style="--c:${COLOR[a]}"><i></i><b>${NAME[a]}</b><span class="st"></span></div>`).join('')}</div></div>
           <section class="hub-think">
             <div class="hub-think-h"><b>Thinking</b>
@@ -279,7 +314,7 @@ export class AIHubView {
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballStage: q('.hub-ball-stage'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), ballAtt: q('.hub-ball-att'), ballFile: q('[data-ball-file]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballStage: q('.hub-ball-stage'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), ballAtt: q('.hub-ball-att'), ballFile: q('[data-ball-file]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('.hub-stage > canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]'), pipes: q('.hub-stage > .pipes') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules(); this.paintBall();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -332,7 +367,7 @@ export class AIHubView {
         });
         this.orbs.onFrame = () => this.placeLabels();
         for (const a of AG) this.orbs.setState(a, this.s.agents[a]?.state || 'idle');
-        if (this.visible) this.orbs.start();
+        if (this.visible && this.stage === 'team') this.orbs.start();
       } catch (e) { this.fallback(e); }
     }).catch((e) => this.fallback(e));
   }
@@ -362,6 +397,7 @@ export class AIHubView {
     this.s.agents = st.agents; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
     this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.schedules = st.schedules || []; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
     this.setLocalModel(st.localModel || null, false);
+    if (st.pipelineRun) { this.s.pipelineRun = st.pipelineRun; this.pipes?.onRun(st.pipelineRun); }
     this.paintLevers(); this.paintShare(); this.paintLock(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintSchedules(); this.paintComposer();
     this.stream?.stop();
     this.stream = this.client.stream(st.seq, {
@@ -391,6 +427,9 @@ export class AIHubView {
       case 'localModel': this.setLocalModel(ev.localModel, true); break;
       case 'schedules': this.s.schedules = ev.schedules || []; this.paintSchedules(); break;
       case 'round': if (ev.round?.reset) { this.s.messages = []; this.paintMessages(); } break;
+      case 'pipeline': this.s.pipelineRun = ev.run; this.pipes?.onRun(ev.run); break;
+      case 'pipelines': if (this.pipes?.opened) this.pipes.loadList(); break;
+      case 'capabilities': if (this.pipes?.inv) this.pipes.loadInventory(); break;
       default: break;
     }
   }
@@ -482,6 +521,7 @@ export class AIHubView {
   click(e) {
     const b = e.target.closest('button'); if (!b) return;
     const act = b.dataset.act;
+    if (b.dataset.stage) return this.setStage(b.dataset.stage);
     if (b.dataset.pane) { this.pane = b.dataset.pane; put('hearth:hubPane', this.pane); if (!this.sideOpen) this.toggleSide(true); this.paintPane(); return; }
     if (b.dataset.tf) { this.thinkFilter = b.dataset.tf; this.paintThinkFilter(); return; }
     if (b.dataset.af) { this.artFilter = b.dataset.af; this.paintArtFilter(); this.paintArtifacts(); return; }
@@ -794,6 +834,9 @@ export class AIHubView {
         }
       }
       this.el.querySelector(`.hub-lever[data-agent="${a}"]`)?.setAttribute('data-state', s.state);
+      // while the Pipelines editor fills the stage, the Team button keeps a live dot per agent
+      const dot = this.el.querySelector(`[data-team-dot="${a}"]`);
+      if (dot) { dot.dataset.state = s.state; dot.title = `${NAME[a]}: ${STATE_LABEL[s.state] || s.state}`; }
     }
   }
 
