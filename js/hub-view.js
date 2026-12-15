@@ -65,6 +65,8 @@ const until = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((t - 
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const size = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const BALL_KEY = 'hearth:hub8ball'; const BALL_MAX = 12;
+const BALL_HINT = 'Ask a yes-or-no question. Local\'s model turns it into numbers, Google TimesFM forecasts them, and the odds come from that forecast.';
+const BALL_SRC = { dataset: 'Dataset:', knowledge: 'Known figures:', estimate: 'Estimate:' };
 const BALL_PHRASES = { certain: ['It is certain', 'It is decidedly so', 'Without a doubt', 'Yes definitely', 'You may rely on it'], likely: ['As I see it, yes', 'Most likely', 'Outlook good', 'Yes', 'Signs point to yes'], hazy: ['Reply hazy, try again', 'Ask again later', 'Better not tell you now', 'Cannot predict now', 'Concentrate and ask again'], unlikely: ['Outlook not so good', 'Very doubtful', 'My sources say no'], no: ["Don't count on it", 'My reply is no'] };
 const ballBand = (p) => (p >= 85 ? 'certain' : p >= 60 ? 'likely' : p >= 41 ? 'hazy' : p >= 16 ? 'unlikely' : 'no');
 const ballColor = (p) => `hsl(${Math.round(Math.max(0, Math.min(100, p)) * 1.2)} 70% 48%)`; // red -> amber -> green
@@ -260,9 +262,11 @@ export class AIHubView {
                 <div class="hub-ball-scale muted"><span>No</span><span>Maybe</span><span>Yes</span></div>
                 <p class="hub-ball-q"></p>
                 <p class="hub-ball-why muted sm"></p>
+                <p class="hub-ball-fc muted sm hidden"></p>
+                <p class="hub-ball-src sm hidden"></p>
                 <p class="hub-ball-note sm hidden"></p>
               </div>
-              <p class="hub-ball-hint muted sm">Ask a yes-or-no question. Local's model gives the odds and the 8 Ball's answer.</p>
+              <p class="hub-ball-hint muted sm">${BALL_HINT}</p>
             </div>
             <div class="hub-ball-hist"></div>
             <form class="hub-ball-form"><div class="hub-comp-row"><textarea rows="2" maxlength="500" placeholder="Ask the Magic 8 Ball…" aria-label="Your question"></textarea><button type="submit" class="btn primary" title="Shake the 8 Ball">Shake</button></div></form>
@@ -1121,7 +1125,8 @@ export class AIHubView {
     }).join('');
   }
   // ------------------------------------------------------------ Magic 8 Ball
-  // POST /api/hub/eightball { question } -> { verdict: { likelihood, phrase, reason, model, fallback, error? } }
+  // POST /api/hub/eightball { question } -> { verdict: { likelihood, phrase, reason, model, engine, engineModel?, sources, forecast?, fallback, error? } }
+  // Local's model frames the question as a numeric series; Google TimesFM forecasts it and the odds come from that forecast.
   async askBall(ta) {
     if (this.ball.busy) return;
     const question = ta.value.replace(/\s+/g, ' ').trim();
@@ -1155,8 +1160,8 @@ export class AIHubView {
     btn.disabled = busy; btn.textContent = busy ? 'Shaking…' : 'Shake';
     this.$.ballForm.querySelector('textarea').disabled = busy;
     this.$.ballHint.classList.toggle('hidden', !!cur || busy);
-    if (busy && !cur) { this.$.ballHint.classList.remove('hidden'); this.$.ballHint.textContent = 'The 8 Ball is thinking… (the first answer can take a moment while Local\'s model loads)'; }
-    else this.$.ballHint.textContent = 'Ask a yes-or-no question. Local\'s model gives the odds and the 8 Ball\'s answer.';
+    if (busy && !cur) { this.$.ballHint.classList.remove('hidden'); this.$.ballHint.textContent = 'The 8 Ball is thinking… Local\'s model is framing your question, then TimesFM forecasts it (the first answer can take a moment).'; }
+    else this.$.ballHint.textContent = BALL_HINT;
     const read = this.$.ballRead;
     read.classList.toggle('hidden', !cur);
     if (cur) {
@@ -1167,9 +1172,20 @@ export class AIHubView {
       g.querySelector('i').style.width = `${p}%`;
       read.querySelector('.hub-ball-q').textContent = `“${cur.question}”`;
       read.querySelector('.hub-ball-why').textContent = cur.reason || '';
+      const fc = read.querySelector('.hub-ball-fc');
+      fc.textContent = cur.engine === 'timesfm' && cur.forecast?.summary ? `Forecast: ${cur.forecast.summary}` : '';
+      fc.classList.toggle('hidden', !fc.textContent);
+      // what the local model built the TimesFM input from: a dataset Hearth has, remembered figures, or its own estimate
+      const src = read.querySelector('.hub-ball-src');
+      const srcs = Array.isArray(cur.sources) ? cur.sources.filter((x) => x && x.detail) : [];
+      src.innerHTML = srcs.length ? `<b>Sources:</b> ${srcs.map((x) => `<span class="hub-ball-src-i" data-type="${esc(x.type || '')}"><em>${esc(BALL_SRC[x.type] || 'Source:')}</em> ${esc(x.detail)}</span>`).join(' · ')}` : '';
+      src.classList.toggle('hidden', !srcs.length);
       const note = read.querySelector('.hub-ball-note');
       const fb = cur.fallback ? `Random shake: ${cur.error || 'the local model gave no usable answer'}.${cur.raw ? ` It said: “${String(cur.raw).slice(0, 200)}”` : ''}` : '';
-      note.textContent = fb || (cur.model ? `Answered by ${cur.model}` : '');
+      const by = cur.engine === 'timesfm'
+        ? `Answered by Google TimesFM${cur.engineModel ? ` (${cur.engineModel})` : ''} · question framed by ${cur.model || 'Local\'s model'}`
+        : cur.model ? `Not a TimesFM forecast: ${cur.model}'s own guess${cur.error ? ` (${cur.error})` : ''}` : '';
+      note.textContent = fb || by;
       note.classList.toggle('hidden', !note.textContent);
       note.classList.toggle('neg', !!cur.fallback); note.classList.toggle('muted', !cur.fallback);
     }
