@@ -65,8 +65,10 @@ const until = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((t - 
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const size = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const BALL_KEY = 'hearth:hub8ball'; const BALL_MAX = 12;
-const BALL_HINT = 'Ask a yes-or-no question. Local\'s model turns it into numbers, Google TimesFM forecasts them, and the odds come from that forecast.';
-const BALL_SRC = { dataset: 'Dataset:', knowledge: 'Known figures:', estimate: 'Estimate:' };
+const BALL_HINT = 'Ask a yes-or-no question (you can attach a picture). A fast Claude or Gemini model researches real data, Local\'s model turns it into numbers, Google TimesFM forecasts them, and the odds come from that forecast.';
+const BALL_SRC = { dataset: 'Dataset:', research: 'Research:', image: 'Picture:', knowledge: 'Known figures:', estimate: 'Estimate:' };
+// pictures Gemini can read for the 8 Ball (matches the gateway's check)
+const BALL_IMG_MAX = 10 * 1024 * 1024; const BALL_IMG_RX = /^image\/(png|jpeg|webp|gif)$/i; const BALL_IMG_EXT = /\.(png|jpe?g|webp|gif)$/i;
 const BALL_PHRASES = { certain: ['It is certain', 'It is decidedly so', 'Without a doubt', 'Yes definitely', 'You may rely on it'], likely: ['As I see it, yes', 'Most likely', 'Outlook good', 'Yes', 'Signs point to yes'], hazy: ['Reply hazy, try again', 'Ask again later', 'Better not tell you now', 'Cannot predict now', 'Concentrate and ask again'], unlikely: ['Outlook not so good', 'Very doubtful', 'My sources say no'], no: ["Don't count on it", 'My reply is no'] };
 const ballBand = (p) => (p >= 85 ? 'certain' : p >= 60 ? 'likely' : p >= 41 ? 'hazy' : p >= 16 ? 'unlikely' : 'no');
 const ballColor = (p) => `hsl(${Math.round(Math.max(0, Math.min(100, p)) * 1.2)} 70% 48%)`; // red -> amber -> green
@@ -132,7 +134,7 @@ export class AIHubView {
     this.swapT0 = 0; this.swapTimer = null;
     const savedPane = get('hearth:hubPane');
     this.pane = ['chat', 'art', 'sched', 'ball'].includes(savedPane) ? savedPane : 'chat';
-    this.ball = { busy: false, cur: null, hist: (() => { try { return JSON.parse(get(BALL_KEY) || '[]').slice(0, BALL_MAX); } catch { return []; } })() };
+    this.ball = { busy: false, cur: null, img: null, hist: (() => { try { return JSON.parse(get(BALL_KEY) || '[]').slice(0, BALL_MAX); } catch { return []; } })() };
     this.schedEditing = null; // null | 'new' | scheduleId
     this.schedSaving = false;
     this.thinkFilter = 'all'; this.artFilter = 'all';
@@ -269,13 +271,13 @@ export class AIHubView {
               <p class="hub-ball-hint muted sm">${BALL_HINT}</p>
             </div>
             <div class="hub-ball-hist"></div>
-            <form class="hub-ball-form"><div class="hub-comp-row"><textarea rows="2" maxlength="500" placeholder="Ask the Magic 8 Ball…" aria-label="Your question"></textarea><button type="submit" class="btn primary" title="Shake the 8 Ball">Shake</button></div></form>
+            <form class="hub-ball-form"><div class="hub-att-bar hub-ball-att"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="ball-attach" title="Attach a picture (Gemini describes it for the 8 Ball)" aria-label="Attach a picture">${ICON.clip}</button><textarea rows="2" maxlength="500" placeholder="Ask the Magic 8 Ball…" aria-label="Your question"></textarea><button type="submit" class="btn primary" title="Shake the 8 Ball">Shake</button></div><input type="file" class="hidden" data-ball-file accept="image/png,image/jpeg,image/webp,image/gif"></form>
           </div>
           <form class="hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="2" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), ballAtt: q('.hub-ball-att'), ballFile: q('[data-ball-file]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules(); this.paintBall();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -292,10 +294,21 @@ export class AIHubView {
     });
     this.el.addEventListener('input', (e) => { if (e.target.matches('.hub-comp textarea')) { const t = e.target; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 180)}px`; } if (e.target === this.$.share) this.paintShare(Number(e.target.value)); });
     this.el.addEventListener('paste', (e) => {
-      if (!e.target.matches('.hub-comp textarea')) return;
+      const ball = e.target.matches('.hub-ball-form textarea');
+      if (!ball && !e.target.matches('.hub-comp textarea')) return;
       const files = [...(e.clipboardData?.files || [])];
-      if (files.length) { e.preventDefault(); this.addFiles(files); }
+      if (files.length) { e.preventDefault(); if (ball) this.setBallImage(files[0]); else this.addFiles(files); }
     });
+    // the 8 Ball pane takes one dropped picture
+    const ballPane = this.el.querySelector('.hub-ball');
+    if (ballPane) {
+      ballPane.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); ballPane.classList.add('drag-over'); } });
+      ballPane.addEventListener('dragleave', (e) => { if (!ballPane.contains(e.relatedTarget)) ballPane.classList.remove('drag-over'); });
+      ballPane.addEventListener('drop', (e) => {
+        ballPane.classList.remove('drag-over');
+        if (e.dataTransfer?.files?.length) { e.preventDefault(); this.setBallImage(e.dataTransfer.files[0]); }
+      });
+    }
     for (const dropZone of this.el.querySelectorAll('.hub-comp, .hub-chat')) {
       dropZone.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); dropZone.classList.add('drag-over'); } });
       dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over'); });
@@ -422,7 +435,7 @@ export class AIHubView {
         : `<span class="hub-att-ico">${p.kind === 'video' ? ICON.video : p.kind === 'audio' ? ICON.audio : ICON.file}</span>`;
       return `<span class="hub-att-pill" title="${esc(p.name)} (${size(p.size)})">${thumb}<span class="hub-att-name">${esc(p.name)}</span><span class="hub-att-sz">${size(p.size)}</span><button type="button" class="hub-att-x" data-act="att-remove" data-att-id="${esc(p.id)}" title="Remove" aria-label="Remove ${esc(p.name)}"${this.sending ? ' disabled' : ''}>✕</button></span>`;
     }).join('') + (this.uploadStatus ? `<span class="hub-att-st muted sm">${esc(this.uploadStatus)}</span>` : '');
-    for (const bar of this.el.querySelectorAll('.hub-att-bar')) bar.innerHTML = html;
+    for (const bar of this.el.querySelectorAll('.hub-comp .hub-att-bar')) bar.innerHTML = html;
     for (const btn of this.el.querySelectorAll('.hub-comp .hub-att-btn, .hub-comp button[type="submit"]')) btn.disabled = this.sending;
   }
   async send(ta) {
@@ -512,10 +525,13 @@ export class AIHubView {
     if (act === 'sched-del') return this.deleteSchedule(b.dataset.id);
     if (act === 'ball-show') { const v = this.ball.hist[Number(b.dataset.i)]; if (v && !this.ball.busy) { this.ball.cur = v; this.paintBall(); } return; }
     if (act === 'ball-clear') { this.ball.hist = []; put(BALL_KEY, '[]'); this.paintBall(); return; }
+    if (act === 'ball-attach') { if (!this.ball.busy && this.$.ballFile) { this.$.ballFile.value = ''; this.$.ballFile.click(); } return; }
+    if (act === 'ball-img-remove') { if (!this.ball.busy) this.setBallImage(null); return; }
   }
   change(e) {
     const t = e.target;
     if (t === this.$.fileInput) { this.addFiles(t.files); t.value = ''; return; }
+    if (t === this.$.ballFile) { this.setBallImage(t.files?.[0] || null); t.value = ''; return; }
     if (t === this.$.share) return this.setSettings({ localShare: Number(t.value) });
     if (t.name === 'repeat' && t.closest('.hub-sched-form')) {
       this.$.schedDaysWrap?.classList.toggle('hidden', !t.checked);
@@ -1125,27 +1141,60 @@ export class AIHubView {
     }).join('');
   }
   // ------------------------------------------------------------ Magic 8 Ball
-  // POST /api/hub/eightball { question } -> { verdict: { likelihood, phrase, reason, model, engine, engineModel?, sources, forecast?, fallback, error? } }
-  // Local's model frames the question as a numeric series; Google TimesFM forecasts it and the odds come from that forecast.
+  // POST /api/hub/eightball { question, image?: { path, name } } -> { verdict: { likelihood, phrase, reason, model, engine,
+  //   engineModel?, sources, research?, image?, forecast?, fallback, error? } }
+  // A picture is uploaded first (POST /attachments) and described by Gemini. A cheap Claude/Gemini model researches,
+  // Local's model frames the question as a numeric series, Google TimesFM forecasts it and the odds come from that.
+  setBallImage(file) {
+    const old = this.ball.img; if (old?.previewUrl) URL.revokeObjectURL(old.previewUrl);
+    this.ball.img = null;
+    if (file) {
+      const name = file.name || 'picture';
+      if (!(BALL_IMG_RX.test(file.type || '') || BALL_IMG_EXT.test(name))) toast(`${name}: the 8 Ball can only read PNG, JPG, WEBP or GIF pictures. You can still ask without one.`, 'bad');
+      else if (!file.size) toast(`${name} is empty.`, 'bad');
+      else if (file.size > BALL_IMG_MAX) toast(`${name} is too large for the 8 Ball (${size(file.size)}; 10 MB at most). You can still ask without it.`, 'bad');
+      else this.ball.img = { file, name, size: file.size, previewUrl: URL.createObjectURL(file) };
+    }
+    this.paintBallImage();
+  }
+  paintBallImage() {
+    const bar = this.$?.ballAtt; if (!bar) return;
+    const p = this.ball.img; const busy = this.ball.busy;
+    bar.innerHTML = p ? `<span class="hub-att-pill" title="${esc(p.name)} (${size(p.size)}) · Gemini will describe it"><img class="hub-att-pimg" src="${p.previewUrl}" alt=""><span class="hub-att-name">${esc(p.name)}</span><span class="hub-att-sz">${size(p.size)}</span><button type="button" class="hub-att-x" data-act="ball-img-remove" title="Remove" aria-label="Remove ${esc(p.name)}"${busy ? ' disabled' : ''}>✕</button></span>${busy && p.status ? `<span class="hub-att-st muted sm">${esc(p.status)}</span>` : ''}` : '';
+    const btn = this.$.ballForm?.querySelector('[data-act="ball-attach"]'); if (btn) btn.disabled = busy;
+  }
   async askBall(ta) {
     if (this.ball.busy) return;
     const question = ta.value.replace(/\s+/g, ' ').trim();
     if (!question) { ta.focus(); return; }
     this.ball.busy = true; this.ball.cur = null; this.paintBall();
     const t0 = Date.now();
-    let v;
+    const pic = this.ball.img;
+    let v; let image = null; let picError = null;
+    // the picture first; if it can't be uploaded, the question is still answered from the text
+    if (pic) {
+      if (!pic.uploaded) {
+        pic.status = 'Uploading picture…'; this.paintBallImage();
+        try { pic.uploaded = (await this.client.uploadAttachment(pic.file)).attachment; } catch (e) { picError = `the picture could not be uploaded (${e.message})`; }
+        pic.status = ''; this.paintBallImage();
+      }
+      if (pic.uploaded) image = { path: pic.uploaded.path, name: pic.uploaded.name || pic.name };
+    }
     try {
-      v = (await this.client.hub('/eightball', { method: 'POST', body: { question } })).verdict;
+      v = (await this.client.hub('/eightball', { method: 'POST', body: { question, ...(image ? { image } : {}) } })).verdict;
     } catch (e) {
       // 4xx: a real "not now" (empty, too long, model switching, still shaking) -> say so and keep the question
       if (e.status && e.status < 500) { this.ball.busy = false; this.paintBall(); toast(e.message, 'bad'); return; }
       const p = Math.round(Math.random() * 100); const opts = BALL_PHRASES[ballBand(p)];
       v = { question, likelihood: p, phrase: opts[Math.floor(Math.random() * opts.length)], reason: '', fallback: true, error: e.message };
     }
+    if (pic && picError && !v.image) v = { ...v, image: { ok: false, name: pic.name, error: picError } };
     await new Promise((r) => setTimeout(r, Math.max(0, 900 - (Date.now() - t0)))); // let the shake play
     v = { ...v, question, at: Date.now() };
     ta.value = '';
     this.ball.busy = false; this.ball.cur = v;
+    if (pic) this.setBallImage(null);
+    if (v.image && !v.image.ok) toast(`Answered from your text only: ${v.image.error}.`, 'bad');
     this.ball.hist = [v, ...this.ball.hist].slice(0, BALL_MAX);
     put(BALL_KEY, JSON.stringify(this.ball.hist.map(({ raw, ...x }) => x)));
     this.paintBall();
@@ -1160,8 +1209,9 @@ export class AIHubView {
     btn.disabled = busy; btn.textContent = busy ? 'Shaking…' : 'Shake';
     this.$.ballForm.querySelector('textarea').disabled = busy;
     this.$.ballHint.classList.toggle('hidden', !!cur || busy);
-    if (busy && !cur) { this.$.ballHint.classList.remove('hidden'); this.$.ballHint.textContent = 'The 8 Ball is thinking… Local\'s model is framing your question, then TimesFM forecasts it (the first answer can take a moment).'; }
+    if (busy && !cur) { this.$.ballHint.classList.remove('hidden'); this.$.ballHint.textContent = `The 8 Ball is thinking…${this.ball.img ? ' Gemini is looking at your picture,' : ''} a fast Claude or Gemini model is researching data, Local's model turns it into numbers, then TimesFM forecasts them (this can take a minute or two).`; }
     else this.$.ballHint.textContent = BALL_HINT;
+    this.paintBallImage();
     const read = this.$.ballRead;
     read.classList.toggle('hidden', !cur);
     if (cur) {
@@ -1170,22 +1220,34 @@ export class AIHubView {
       read.querySelector('[data-ball-pct]').textContent = `${p}%`;
       const g = read.querySelector('.hub-ball-gauge'); g.setAttribute('aria-valuenow', String(p));
       g.querySelector('i').style.width = `${p}%`;
-      read.querySelector('.hub-ball-q').textContent = `“${cur.question}”`;
+      read.querySelector('.hub-ball-q').textContent = `“${cur.question}”${cur.image?.name ? ` · with picture ${cur.image.name}` : ''}`;
       read.querySelector('.hub-ball-why').textContent = cur.reason || '';
       const fc = read.querySelector('.hub-ball-fc');
       fc.textContent = cur.engine === 'timesfm' && cur.forecast?.summary ? `Forecast: ${cur.forecast.summary}` : '';
       fc.classList.toggle('hidden', !fc.textContent);
-      // what the local model built the TimesFM input from: a dataset Hearth has, remembered figures, or its own estimate
+      // what the TimesFM input was built from: a dataset Hearth has, the research agent's findings (with links), the
+      // picture's description, remembered figures, or the local model's own estimate
       const src = read.querySelector('.hub-ball-src');
       const srcs = Array.isArray(cur.sources) ? cur.sources.filter((x) => x && x.detail) : [];
-      src.innerHTML = srcs.length ? `<b>Sources:</b> ${srcs.map((x) => `<span class="hub-ball-src-i" data-type="${esc(x.type || '')}"><em>${esc(BALL_SRC[x.type] || 'Source:')}</em> ${esc(x.detail)}</span>`).join(' · ')}` : '';
+      const links = (x) => (Array.isArray(x.urls) ? x.urls.filter((u) => /^https?:\/\//i.test(String(u))).slice(0, 3) : [])
+        .map((u) => { let host = u; try { host = new URL(u).hostname.replace(/^www\./, ''); } catch { /* keep the url */ } return ` <a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(host)}</a>`; }).join('');
+      src.innerHTML = srcs.length ? `<b>Sources:</b> ${srcs.map((x) => `<span class="hub-ball-src-i" data-type="${esc(x.type || '')}"><em>${esc(BALL_SRC[x.type] || 'Source:')}</em> ${esc(x.detail)}${links(x)}</span>`).join(' · ')}` : '';
       src.classList.toggle('hidden', !srcs.length);
       const note = read.querySelector('.hub-ball-note');
       const fb = cur.fallback ? `Random shake: ${cur.error || 'the local model gave no usable answer'}.${cur.raw ? ` It said: “${String(cur.raw).slice(0, 200)}”` : ''}` : '';
+      // provenance: who looked at the picture, who researched, who framed, who forecast
+      const helpers = [
+        cur.image?.ok ? `picture described by ${cur.image.label || 'Gemini'}` : '',
+        cur.research?.ok ? `researched by ${cur.research.label || 'a cloud model'}` : '',
+      ].filter(Boolean).join(' · ');
       const by = cur.engine === 'timesfm'
-        ? `Answered by Google TimesFM${cur.engineModel ? ` (${cur.engineModel})` : ''} · question framed by ${cur.model || 'Local\'s model'}`
-        : cur.model ? `Not a TimesFM forecast: ${cur.model}'s own guess${cur.error ? ` (${cur.error})` : ''}` : '';
-      note.textContent = fb || by;
+        ? `Answered by Google TimesFM${cur.engineModel ? ` (${cur.engineModel})` : ''}${helpers ? ` · ${helpers}` : ''} · question framed by ${cur.model || 'Local\'s model'}`
+        : cur.model ? `Not a TimesFM forecast: ${cur.model}'s own guess${cur.error ? ` (${cur.error})` : ''}${helpers ? ` · ${helpers}` : ''}` : '';
+      const issues = [
+        cur.image && !cur.image.ok ? `Picture not used: ${cur.image.error}.` : '',
+        cur.research && !cur.research.ok ? (cur.research.skipped ? `No outside research: ${String(cur.research.error || '').replace(/^no research: /, '')}.` : `Research unavailable, so the local model used its own knowledge (${String(cur.research.error || '').replace(/^research failed: /, '')}).`) : '',
+      ].filter(Boolean).join(' ');
+      note.textContent = [fb || by, issues].filter(Boolean).join(fb ? ' ' : '. ');
       note.classList.toggle('hidden', !note.textContent);
       note.classList.toggle('neg', !!cur.fallback); note.classList.toggle('muted', !cur.fallback);
     }

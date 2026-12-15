@@ -944,6 +944,13 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-ball-form { flex: none; padding: 8px; border-top: 1px solid var(--line); background: var(--bg2); }
 .hub-ball-form textarea { flex: 1; min-width: 0; resize: none; padding: 7px 9px; line-height: 1.4; }
 .hub-ball-form .btn { padding: 7px 12px; }
+.hub-ball-form .hub-ball-att:not(:empty) { margin-bottom: 6px; }
+.hub-ball-form .hub-att-btn { display: inline-grid; place-items: center; padding: 7px 8px; flex: none; color: var(--text2); border-radius: 6px; }
+.hub-ball-form .hub-att-btn:hover { color: var(--text); background: var(--hover); }
+.hub-ball.drag-over { outline: 2px dashed var(--accent); outline-offset: -3px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.hub-ball-src a { color: var(--accent); text-decoration: none; }
+.hub-ball-src a:hover { text-decoration: underline; }
+.hub-ball-src-i[data-type="research"] em, .hub-ball-src-i[data-type="image"] em { color: var(--accent); }
 /* narrow screens: the right pane covers the main panel instead of squeezing it */
 @media (max-width: 860px) {
   .hub-top { gap: 8px; padding: 5px 8px; }
