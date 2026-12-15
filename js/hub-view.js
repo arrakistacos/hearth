@@ -256,7 +256,8 @@ export class AIHubView {
             <div class="hub-sched-list"></div>
           </div>
           <div class="hub-pane hub-ball">
-            <div class="hub-ball-stage">
+            <div class="hub-ball-split">
+            <div class="hub-ball-stage" aria-label="Current answer">
               <div class="hub-8ball" data-ball-state="idle" aria-live="polite"><div class="hub-8ball-win"><span class="hub-8ball-eight">8</span><div class="hub-8ball-tri"><span data-ball-phrase></span></div></div></div>
               <div class="hub-ball-read hidden">
                 <div class="hub-ball-pct"><b data-ball-pct>—</b><span class="muted sm">likely</span></div>
@@ -270,14 +271,15 @@ export class AIHubView {
               </div>
               <p class="hub-ball-hint muted sm">${BALL_HINT}</p>
             </div>
-            <div class="hub-ball-hist"></div>
+            <div class="hub-ball-hist" aria-label="Previous questions"></div>
+            </div>
             <form class="hub-ball-form"><div class="hub-att-bar hub-ball-att"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="ball-attach" title="Attach a picture (Gemini describes it for the 8 Ball)" aria-label="Attach a picture">${ICON.clip}</button><textarea rows="2" maxlength="500" placeholder="Ask the Magic 8 Ball…" aria-label="Your question"></textarea><button type="submit" class="btn primary" title="Shake the 8 Ball">Shake</button></div><input type="file" class="hidden" data-ball-file accept="image/png,image/jpeg,image/webp,image/gif"></form>
           </div>
           <form class="hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="2" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), ballAtt: q('.hub-ball-att'), ballFile: q('[data-ball-file]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballStage: q('.hub-ball-stage'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), ballAtt: q('.hub-ball-att'), ballFile: q('[data-ball-file]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
     this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules(); this.paintBall();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
@@ -1251,8 +1253,10 @@ export class AIHubView {
       note.classList.toggle('hidden', !note.textContent);
       note.classList.toggle('neg', !!cur.fallback); note.classList.toggle('muted', !cur.fallback);
     }
-    this.$.ballHist.innerHTML = hist.length
-      ? `<div class="hub-ball-hist-h"><span class="muted sm">Recent questions</span><button type="button" class="linkbtn" data-act="ball-clear">Clear</button></div>${hist.map((h, i) => `<button type="button" class="hub-ball-item${h === cur ? ' on' : ''}" data-act="ball-show" data-i="${i}" title="${esc(h.question)}" style="--ball-c:${ballColor(h.likelihood)}"><b>${Math.round(h.likelihood)}%</b><span class="q">${esc(h.question)}</span><span class="p">${esc(h.phrase)}</span></button>`).join('')}`
-      : '';
+    // answer and history are side-by-side scroll panes: start a newly shown answer at its top
+    if (cur !== this.ball.shown) { this.ball.shown = cur; if (this.$.ballStage) this.$.ballStage.scrollTop = 0; }
+    this.$.ballHist.innerHTML = `<div class="hub-ball-hist-h"><span class="muted sm">Previous questions</span>${hist.length ? '<button type="button" class="linkbtn" data-act="ball-clear">Clear</button>' : ''}</div>${hist.length
+      ? hist.map((h, i) => `<button type="button" class="hub-ball-item${h === cur ? ' on' : ''}" data-act="ball-show" data-i="${i}" title="${esc(h.question)}" style="--ball-c:${ballColor(h.likelihood)}"><b>${Math.round(h.likelihood)}%</b><span class="q">${esc(h.question)}</span><span class="p">${esc(h.phrase)}</span></button>`).join('')
+      : '<p class="hub-ball-hist-empty muted sm">Your past questions will show up here. Tap one to see its answer again.</p>'}`;
   }
 }

@@ -901,9 +901,12 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-sched-acts { display: flex; align-items: center; gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); margin-top: 2px; }
 .hub-sched-acts .linkbtn:last-child { margin-left: auto; }
 .hub-sched-tag { font-size: 10px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-/* magic 8 ball tab */
-.hub-ball-stage { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 12px 10px; border-bottom: 1px solid var(--line); }
-.hub-8ball { position: relative; width: 180px; aspect-ratio: 1; border-radius: 50%; flex: none; display: grid; place-items: center;
+/* magic 8 ball tab: current answer (left) and previous questions (right) are side-by-side panes that each scroll on
+   their own and fill the tab's height; the question form stays pinned underneath both */
+.hub-ball { container-type: inline-size; }
+.hub-ball-split { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(136px, 38%); grid-template-rows: minmax(0, 1fr); }
+.hub-ball-stage { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 10px 14px; }
+.hub-8ball { position: relative; width: 180px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; flex: none; display: grid; place-items: center;
   background: radial-gradient(circle at 34% 28%, #6a6a6a 0, #2a2a2a 18%, #0b0b0b 52%, #000 100%); box-shadow: 0 10px 24px rgba(0,0,0,.45), inset -8px -12px 24px rgba(0,0,0,.7); }
 .hub-8ball-win { position: relative; width: 56%; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; overflow: hidden;
   background: radial-gradient(circle at 50% 40%, #1b2a6b 0, #0a1236 70%, #050820 100%); box-shadow: inset 0 3px 8px rgba(0,0,0,.8); transition: background .3s; }
@@ -933,13 +936,14 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-ball-src em { font-style: normal; color: var(--text3); }
 .hub-ball-src-i[data-type="estimate"] em { color: var(--s4); }
 .hub-ball-hint { margin: 0; text-align: center; max-width: 300px; }
-.hub-ball-hist { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; }
-.hub-ball-hist-h { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 4px; }
-.hub-ball-item { display: grid; grid-template-columns: 42px 1fr; grid-template-rows: auto auto; column-gap: 8px; align-items: center; text-align: left; padding: 5px 6px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); }
+.hub-ball-hist { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 0 6px 8px; display: flex; flex-direction: column; gap: 3px; border-left: 1px solid var(--line); background: var(--bg); }
+.hub-ball-hist-h { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 4px 6px; background: var(--bg); border-bottom: 1px solid var(--line); margin-bottom: 3px; }
+.hub-ball-hist-empty { margin: 8px 4px; line-height: 1.4; }
+.hub-ball-item { flex: none; display: grid; grid-template-columns: 34px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 6px; align-items: center; text-align: left; padding: 5px 6px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); }
 .hub-ball-item:hover { background: var(--hover); }
 .hub-ball-item.on { border-color: var(--line2); background: var(--panel); }
 .hub-ball-item b { grid-row: span 2; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--ball-c); }
-.hub-ball-item .q { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hub-ball-item .q { font-size: 12px; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hub-ball-item .p { font-size: 10.5px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hub-ball-form { flex: none; padding: 8px; border-top: 1px solid var(--line); background: var(--bg2); }
 .hub-ball-form textarea { flex: 1; min-width: 0; resize: none; padding: 7px 9px; line-height: 1.4; }
@@ -951,6 +955,13 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-ball-src a { color: var(--accent); text-decoration: none; }
 .hub-ball-src a:hover { text-decoration: underline; }
 .hub-ball-src-i[data-type="research"] em, .hub-ball-src-i[data-type="image"] em { color: var(--accent); }
+/* a very narrow pane (tiny phones, or the side pane squeezed on a ~900px desktop window): stack the panes, answer on
+   top with most of the height, history below it, still scrolling separately */
+@container (max-width: 330px) {
+  .hub-ball-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.7fr) minmax(0, 1fr); }
+  .hub-ball-hist { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (pointer: coarse) { .hub-ball-form textarea { font-size: 16px; } .hub-ball-item { padding: 7px 6px; } }
 /* narrow screens: the right pane covers the main panel instead of squeezing it */
 @media (max-width: 860px) {
   .hub-top { gap: 8px; padding: 5px 8px; }
