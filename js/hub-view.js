@@ -2,7 +2,7 @@
 //   top:    VRAM and Claude / Gemini consumption; a Controls toggle opens the row with the Local vs. remote slider,
 //           Solo, Uncensored (swaps Local's model, unload-first) and model + effort per agent
 //   main:   the three orbs (Three.js) and the live thinking panel
-//   right:  Chat, Artifacts and Schedule (can be hidden completely)
+//   right:  Chat, Artifacts, Schedule and the Magic 8 Ball (can be hidden completely)
 // Everything comes from the hub on the home PC (/api/hub/*); see C:\HearthAI\docs\AI-HUB-DESIGN.md there.
 // The old Mission Control view is in archive/ai-v1/.
 import { esc } from './util.js';
@@ -24,6 +24,7 @@ const ICON = {
   chat: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5h14v9H8l-4 3v-3H3z" stroke-linejoin="round"/></svg>',
   art: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>',
   sched: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.8 1.8"/></svg>',
+  ball: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><circle cx="10" cy="8.6" r="3.4"/><path d="M8.6 9.8l1.4-2.6 1.4 2.6z" fill="currentColor" stroke="none"/></svg>',
   side: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg>',
   stop: '<svg viewBox="0 0 20 20" width="14" height="14"><rect x="5" y="5" width="10" height="10" rx="1.5" fill="currentColor"/></svg>',
   send: '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M3 10l14-6-5 14-2.5-5.5z"/></svg>',
@@ -63,6 +64,10 @@ const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 const until = (t) => { if (!t) return ''; const m = Math.max(0, Math.round((t - Date.now()) / 60000)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const size = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const BALL_KEY = 'hearth:hub8ball'; const BALL_MAX = 12;
+const BALL_PHRASES = { certain: ['It is certain', 'It is decidedly so', 'Without a doubt', 'Yes definitely', 'You may rely on it'], likely: ['As I see it, yes', 'Most likely', 'Outlook good', 'Yes', 'Signs point to yes'], hazy: ['Reply hazy, try again', 'Ask again later', 'Better not tell you now', 'Cannot predict now', 'Concentrate and ask again'], unlikely: ['Outlook not so good', 'Very doubtful', 'My sources say no'], no: ["Don't count on it", 'My reply is no'] };
+const ballBand = (p) => (p >= 85 ? 'certain' : p >= 60 ? 'likely' : p >= 41 ? 'hazy' : p >= 16 ? 'unlikely' : 'no');
+const ballColor = (p) => `hsl(${Math.round(Math.max(0, Math.min(100, p)) * 1.2)} 70% 48%)`; // red -> amber -> green
 const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const fmtClock = (hhmm) => {
@@ -124,7 +129,8 @@ export class AIHubView {
     this.ctlOpen = get('hearth:hubCtl') === 'open'; // the controls row starts hidden
     this.swapT0 = 0; this.swapTimer = null;
     const savedPane = get('hearth:hubPane');
-    this.pane = ['chat', 'art', 'sched'].includes(savedPane) ? savedPane : 'chat';
+    this.pane = ['chat', 'art', 'sched', 'ball'].includes(savedPane) ? savedPane : 'chat';
+    this.ball = { busy: false, cur: null, hist: (() => { try { return JSON.parse(get(BALL_KEY) || '[]').slice(0, BALL_MAX); } catch { return []; } })() };
     this.schedEditing = null; // null | 'new' | scheduleId
     this.schedSaving = false;
     this.thinkFilter = 'all'; this.artFilter = 'all';
@@ -210,6 +216,7 @@ export class AIHubView {
             <button type="button" data-pane="chat" title="Chat">${ICON.chat}<span>Chat</span></button>
             <button type="button" data-pane="art" title="Artifacts">${ICON.art}<span>Artifacts</span><span class="hub-count" data-count="art"></span></button>
             <button type="button" data-pane="sched" title="Scheduled prompts">${ICON.sched}<span>Schedule</span><span class="hub-count" data-count="sched"></span></button>
+            <button type="button" data-pane="ball" title="Magic 8 Ball: ask the local model a yes-or-no question">${ICON.ball}<span>8 Ball</span></button>
           </nav>
           <div class="hub-pane hub-chat"><div class="hub-msgs"></div></div>
           <div class="hub-pane hub-art"><div class="hub-chips hub-art-f">${['all', 'image', 'file', 'code', 'link'].map((k) => `<button data-af="${k}">${{ all: 'All', image: 'Pictures', file: 'Files', code: 'Code', link: 'Links' }[k]}</button>`).join('')}</div><div class="hub-art-list"></div></div>
@@ -244,20 +251,41 @@ export class AIHubView {
             </form>
             <div class="hub-sched-list"></div>
           </div>
+          <div class="hub-pane hub-ball">
+            <div class="hub-ball-stage">
+              <div class="hub-8ball" data-ball-state="idle" aria-live="polite"><div class="hub-8ball-win"><span class="hub-8ball-eight">8</span><div class="hub-8ball-tri"><span data-ball-phrase></span></div></div></div>
+              <div class="hub-ball-read hidden">
+                <div class="hub-ball-pct"><b data-ball-pct>—</b><span class="muted sm">likely</span></div>
+                <div class="hub-ball-gauge" role="meter" aria-valuemin="0" aria-valuemax="100" aria-label="Likelihood"><i></i></div>
+                <div class="hub-ball-scale muted"><span>No</span><span>Maybe</span><span>Yes</span></div>
+                <p class="hub-ball-q"></p>
+                <p class="hub-ball-why muted sm"></p>
+                <p class="hub-ball-note sm hidden"></p>
+              </div>
+              <p class="hub-ball-hint muted sm">Ask a yes-or-no question. Local's model gives the odds and the 8 Ball's answer.</p>
+            </div>
+            <div class="hub-ball-hist"></div>
+            <form class="hub-ball-form"><div class="hub-comp-row"><textarea rows="2" maxlength="500" placeholder="Ask the Magic 8 Ball…" aria-label="Your question"></textarea><button type="submit" class="btn primary" title="Shake the 8 Ball">Shake</button></div></form>
+          </div>
           <form class="hub-comp"><div class="hub-att-bar"></div><div class="hub-comp-row"><button type="button" class="icon-btn hub-att-btn" data-act="attach" title="Attach files (images, video, documents)">${ICON.clip}</button><textarea rows="2" placeholder="Message the team…"></textarea><button type="submit" class="btn primary" title="Send">${ICON.send}</button></div></form>
         </aside>
       </div><input type="file" class="hidden" data-file-input multiple accept="${ACCEPT}"></div>`;
     const q = (s) => this.el.querySelector(s);
-    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
-    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules();
+    this.$ = { root: q('.hub'), msgs: q('.hub-msgs'), think: q('.hub-think-log'), thinkToggle: q('[data-act="think-toggle"]'), art: q('.hub-art-list'), schedList: q('.hub-sched-list'), schedForm: q('.hub-sched-form'), schedDaysWrap: q('.hub-sched-days-wrap'), schedNewBtn: q('[data-act="sched-new"]'), ball: q('.hub-8ball'), ballRead: q('.hub-ball-read'), ballHint: q('.hub-ball-hint'), ballHist: q('.hub-ball-hist'), ballForm: q('.hub-ball-form'), sideComp: q('.hub-side > .hub-comp'), share: q('[data-share]'), shareOut: q('[data-share-out]'), soloBtn: q('[data-act="solo"]'), uncBtn: q('[data-act="uncensored"]'), lockBtn: q('[data-act="local-lock"]'), ctlToggle: q('[data-act="controls"]'), flags: q('.hub-flags'), conn: q('.hub-conn'), canvas: q('canvas'), labels: q('.hub-labels'), fileInput: q('[data-file-input]') };
+    this.paintPane(); this.paintThinkFilter(); this.paintArtFilter(); this.paintPending(); this.paintSchedules(); this.paintBall();
     this.el.addEventListener('click', (e) => this.click(e));
     this.el.addEventListener('change', (e) => this.change(e));
     this.el.addEventListener('submit', (e) => {
       e.preventDefault();
       if (e.target.matches('.hub-sched-form')) return this.saveSchedule(e.target);
+      if (e.target.matches('.hub-ball-form')) return this.askBall(e.target.querySelector('textarea'));
       if (e.target.matches('.hub-comp')) return this.send(e.target.querySelector('textarea'));
     });
-    this.el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.hub-comp textarea') && !e.isComposing) { e.preventDefault(); this.send(e.target); } });
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      if (e.target.matches('.hub-comp textarea')) { e.preventDefault(); this.send(e.target); }
+      else if (e.target.matches('.hub-ball-form textarea')) { e.preventDefault(); this.askBall(e.target); }
+    });
     this.el.addEventListener('input', (e) => { if (e.target.matches('.hub-comp textarea')) { const t = e.target; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 180)}px`; } if (e.target === this.$.share) this.paintShare(Number(e.target.value)); });
     this.el.addEventListener('paste', (e) => {
       if (!e.target.matches('.hub-comp textarea')) return;
@@ -478,6 +506,8 @@ export class AIHubView {
     if (act === 'sched-toggle') return this.toggleSchedule(b.dataset.id);
     if (act === 'sched-run') return this.runScheduleNow(b.dataset.id);
     if (act === 'sched-del') return this.deleteSchedule(b.dataset.id);
+    if (act === 'ball-show') { const v = this.ball.hist[Number(b.dataset.i)]; if (v && !this.ball.busy) { this.ball.cur = v; this.paintBall(); } return; }
+    if (act === 'ball-clear') { this.ball.hist = []; put(BALL_KEY, '[]'); this.paintBall(); return; }
   }
   change(e) {
     const t = e.target;
@@ -551,8 +581,9 @@ export class AIHubView {
     this.s.localModel = lm;
     if (lm && SWAP_BUSY.has(lm.phase)) this.swapT0 = Date.now() - (lm.elapsedMs || 0);
     if (announce && prev && SWAP_BUSY.has(prev.phase) && lm) {
-      const name = (lm.uncensoredOn ? lm.uncensored?.name : lm.model === lm.normal?.id ? lm.normal?.name : lm.model) || lm.model;
-      if (lm.phase === 'ready') toast(`${lm.uncensoredOn ? 'Uncensored ON' : 'Uncensored OFF'} — Local now runs ${name}`);
+      const name = (lm.uncensoredOn ? lm.uncensored?.name : lm.model === lm.normal?.id ? lm.normal?.name : lm.chat?.find((x) => x.id === lm.model)?.name) || lm.model;
+      const flag = lm.uncensoredOn ? 'Uncensored ON — ' : lm.model === lm.normal?.id ? 'Uncensored OFF — ' : '';
+      if (lm.phase === 'ready') toast(`${flag}Local now runs ${name}`);
       else if (lm.phase === 'error') toast(`Model switch failed: ${lm.error || 'unknown error'}`, 'bad');
     }
     this.paintLocalModel();
@@ -576,7 +607,7 @@ export class AIHubView {
     this.$.root.classList.toggle('unc-on', on);
     this.$.root.classList.toggle('swapping', busy);
     if (busy) {
-      const target = lm.to === lm.uncensored?.id ? 'uncensored model' : lm.to === lm.normal?.id ? 'standard model' : (lm.to || 'model');
+      const target = lm.to === lm.uncensored?.id ? 'uncensored model' : lm.to === lm.normal?.id ? 'standard model' : (lm.chat?.find((x) => x.id === lm.to)?.name || lm.to || 'model');
       b.textContent = label();
       b.title = lm.phase === 'unloading' ? `Freeing memory: unloading the current model before the ${target} loads` : `Loading the ${target} into memory (can take a minute or two)`;
       this.swapTimer = setInterval(() => { if (this.$?.uncBtn) this.$.uncBtn.textContent = label(); this.paintFlags(); }, 1000);
@@ -587,7 +618,7 @@ export class AIHubView {
       b.textContent = on ? 'Uncensored ON' : 'Uncensored';
       b.title = on
         ? `Local runs ${lm.uncensored.name}. Click to unload it and go back to ${lm.normal?.name || 'the standard model'}.`
-        : `Local runs ${lm.normal?.name || lm.model}. Click to unload it and load ${lm.uncensored.name} (only one fits in memory, so this takes a minute or two).`;
+        : `Local runs ${lm.chat?.find((x) => x.id === lm.model)?.name || lm.model}. Click to unload it and load ${lm.uncensored.name} (only one fits in memory, so this takes a minute or two).`;
       if (lm.phase === 'error' && lm.error) b.title += `\nLast switch failed: ${lm.error}`;
     }
     this.paintFlags();
@@ -716,7 +747,7 @@ export class AIHubView {
       const ms = this.el.querySelector(`[data-model="${a}"]`); const es = this.el.querySelector(`[data-effort="${a}"]`);
       const models = [...new Set([...(cat?.[a]?.models || []), st.agents[a].model])];
       const efforts = cat?.[a]?.efforts || [st.agents[a].effort];
-      ms.innerHTML = models.map((m) => `<option${m === st.agents[a].model ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      ms.innerHTML = models.map((m) => `<option value="${esc(m)}"${m === st.agents[a].model ? ' selected' : ''}>${esc(m)}</option>`).join('');
       if (a === 'local') ms.disabled = !!this.s.localModel && SWAP_BUSY.has(this.s.localModel.phase);
       es.innerHTML = efforts.map((x) => `<option value="${esc(x)}"${x === st.agents[a].effort ? ' selected' : ''}>${esc(x)}</option>`).join('');
     }
@@ -800,7 +831,8 @@ export class AIHubView {
     this.el.querySelector('.hub-chat').classList.toggle('hidden', this.pane !== 'chat');
     this.el.querySelector('.hub-art').classList.toggle('hidden', this.pane !== 'art');
     this.el.querySelector('.hub-sched').classList.toggle('hidden', this.pane !== 'sched');
-    this.$.sideComp?.classList.toggle('hidden', this.pane === 'sched');
+    this.el.querySelector('.hub-ball').classList.toggle('hidden', this.pane !== 'ball');
+    this.$.sideComp?.classList.toggle('hidden', this.pane === 'sched' || this.pane === 'ball');
     if (this.pane === 'chat') { if (this.sideOpen) this.$.root.classList.remove('unread'); requestAnimationFrame(() => this.follow(this.$.msgs)); }
   }
   messageHTML(m) {
@@ -1087,5 +1119,62 @@ export class AIHubView {
         </div>
       </article>`;
     }).join('');
+  }
+  // ------------------------------------------------------------ Magic 8 Ball
+  // POST /api/hub/eightball { question } -> { verdict: { likelihood, phrase, reason, model, fallback, error? } }
+  async askBall(ta) {
+    if (this.ball.busy) return;
+    const question = ta.value.replace(/\s+/g, ' ').trim();
+    if (!question) { ta.focus(); return; }
+    this.ball.busy = true; this.ball.cur = null; this.paintBall();
+    const t0 = Date.now();
+    let v;
+    try {
+      v = (await this.client.hub('/eightball', { method: 'POST', body: { question } })).verdict;
+    } catch (e) {
+      // 4xx: a real "not now" (empty, too long, model switching, still shaking) -> say so and keep the question
+      if (e.status && e.status < 500) { this.ball.busy = false; this.paintBall(); toast(e.message, 'bad'); return; }
+      const p = Math.round(Math.random() * 100); const opts = BALL_PHRASES[ballBand(p)];
+      v = { question, likelihood: p, phrase: opts[Math.floor(Math.random() * opts.length)], reason: '', fallback: true, error: e.message };
+    }
+    await new Promise((r) => setTimeout(r, Math.max(0, 900 - (Date.now() - t0)))); // let the shake play
+    v = { ...v, question, at: Date.now() };
+    ta.value = '';
+    this.ball.busy = false; this.ball.cur = v;
+    this.ball.hist = [v, ...this.ball.hist].slice(0, BALL_MAX);
+    put(BALL_KEY, JSON.stringify(this.ball.hist.map(({ raw, ...x }) => x)));
+    this.paintBall();
+  }
+  paintBall() {
+    if (!this.$?.ball) return;
+    const { busy, cur, hist } = this.ball;
+    const ball = this.$.ball;
+    ball.dataset.ballState = busy ? 'shaking' : cur ? 'answer' : 'idle';
+    ball.querySelector('[data-ball-phrase]').textContent = cur ? cur.phrase : '';
+    const btn = this.$.ballForm.querySelector('button[type="submit"]');
+    btn.disabled = busy; btn.textContent = busy ? 'Shaking…' : 'Shake';
+    this.$.ballForm.querySelector('textarea').disabled = busy;
+    this.$.ballHint.classList.toggle('hidden', !!cur || busy);
+    if (busy && !cur) { this.$.ballHint.classList.remove('hidden'); this.$.ballHint.textContent = 'The 8 Ball is thinking… (the first answer can take a moment while Local\'s model loads)'; }
+    else this.$.ballHint.textContent = 'Ask a yes-or-no question. Local\'s model gives the odds and the 8 Ball\'s answer.';
+    const read = this.$.ballRead;
+    read.classList.toggle('hidden', !cur);
+    if (cur) {
+      const p = Math.max(0, Math.min(100, Math.round(Number(cur.likelihood) || 0)));
+      read.style.setProperty('--ball-c', ballColor(p));
+      read.querySelector('[data-ball-pct]').textContent = `${p}%`;
+      const g = read.querySelector('.hub-ball-gauge'); g.setAttribute('aria-valuenow', String(p));
+      g.querySelector('i').style.width = `${p}%`;
+      read.querySelector('.hub-ball-q').textContent = `“${cur.question}”`;
+      read.querySelector('.hub-ball-why').textContent = cur.reason || '';
+      const note = read.querySelector('.hub-ball-note');
+      const fb = cur.fallback ? `Random shake: ${cur.error || 'the local model gave no usable answer'}.${cur.raw ? ` It said: “${String(cur.raw).slice(0, 200)}”` : ''}` : '';
+      note.textContent = fb || (cur.model ? `Answered by ${cur.model}` : '');
+      note.classList.toggle('hidden', !note.textContent);
+      note.classList.toggle('neg', !!cur.fallback); note.classList.toggle('muted', !cur.fallback);
+    }
+    this.$.ballHist.innerHTML = hist.length
+      ? `<div class="hub-ball-hist-h"><span class="muted sm">Recent questions</span><button type="button" class="linkbtn" data-act="ball-clear">Clear</button></div>${hist.map((h, i) => `<button type="button" class="hub-ball-item${h === cur ? ' on' : ''}" data-act="ball-show" data-i="${i}" title="${esc(h.question)}" style="--ball-c:${ballColor(h.likelihood)}"><b>${Math.round(h.likelihood)}%</b><span class="q">${esc(h.question)}</span><span class="p">${esc(h.phrase)}</span></button>`).join('')}`
+      : '';
   }
 }
