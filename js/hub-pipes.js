@@ -20,6 +20,17 @@ const W = 236;
 const ZMIN = 0.15, ZMAX = 2.5;
 const MAX_UPLOAD = 100 * 1024 * 1024; // the hub's pipeline upload limit
 const ATTACH_ACCEPT = 'image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+export const HEARTH_DRAG_MIME = 'application/x-hearth-attachment';
+const kindOfAtt = (name, mime, kind) => {
+  if (['image', 'audio', 'video'].includes(kind)) return kind;
+  const m = String(mime || '').toLowerCase();
+  const e = /(\.[a-z0-9]+)$/i.exec(String(name || ''))?.[1]?.toLowerCase() || '';
+  if (m.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'].includes(e)) return 'image';
+  if (m.startsWith('video/') || ['.mp4', '.webm', '.mov', '.m4v', '.mkv'].includes(e)) return 'video';
+  if (m.startsWith('audio/') || ['.mp3', '.wav', '.ogg', '.m4a', '.flac'].includes(e)) return 'audio';
+  return 'file';
+};
+const cleanAttLabel = (name, fallback = 'Attachment') => clip(String(name || '').replace(/^\d{8}-\d{6}-[0-9a-f]{6}-/i, '').replace(/\.[^.]+$/, '').trim() || fallback, 40);
 const rand = () => Math.random().toString(36).slice(2, 7);
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
@@ -41,7 +52,7 @@ export class PipeEditor {
     this.root = root; this.client = o.client; this.settings = o.settings || (() => ({}));
     this.inv = null; this.caps = new Map(); this.list = []; this.templatesList = null;
     this.g = blank(); this.dirty = false; this.sel = { node: null, edge: null };
-    this.run = null; this.problems = new Map(); this.blobs = new Map(); this.fullRuns = new Map();
+    this.run = null; this.cache = {}; this.problems = new Map(); this.blobs = new Map(); this.fullRuns = new Map();
     this.view = { x: 60, y: 60, z: 0.9 };
     this.els = new Map();
     this.build();
@@ -96,10 +107,23 @@ export class PipeEditor {
     const ptrMove = (e) => { if (!this.ptrs.has(e.pointerId)) return; this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (this.pinching) this.movePinch(); };
     const ptrEnd = (e) => { if (!this.ptrs.delete(e.pointerId)) return; if (this.ptrs.size < 2 && this.pinching) { this.pinching = false; this.$.canvas.classList.remove('panning'); } };
     window.addEventListener('pointermove', ptrMove); window.addEventListener('pointerup', ptrEnd); window.addEventListener('pointercancel', ptrEnd);
-    // files dropped on the canvas become attachment nodes
-    c.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); c.classList.add('dropping'); } });
-    c.addEventListener('dragleave', (e) => { if (e.target === c) c.classList.remove('dropping'); });
-    c.addEventListener('drop', (e) => { c.classList.remove('dropping'); const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return; e.preventDefault(); this.dropFiles(files, e.clientX, e.clientY); });
+    // files or side-panel attachments/artifacts dropped on the canvas become input nodes
+    const canDrop = (dt) => {
+      const types = [...(dt?.types || [])];
+      return types.includes('Files') || types.includes(HEARTH_DRAG_MIME) || !!window.__hearthDrag;
+    };
+    c.addEventListener('dragover', (e) => { if (canDrop(e.dataTransfer)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; c.classList.add('dropping'); } });
+    c.addEventListener('dragleave', (e) => { if (!c.contains(e.relatedTarget)) c.classList.remove('dropping'); });
+    c.addEventListener('drop', (e) => {
+      c.classList.remove('dropping');
+      const raw = e.dataTransfer?.getData(HEARTH_DRAG_MIME);
+      let item = null;
+      if (raw) { try { item = JSON.parse(raw); } catch { item = null; } }
+      if (!item && window.__hearthDrag) item = window.__hearthDrag;
+      if (item) { window.__hearthDrag = null; e.preventDefault(); this.dropHubAttachment(item, e.clientX, e.clientY); return; }
+      const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return;
+      e.preventDefault(); this.dropFiles(files, e.clientX, e.clientY);
+    });
     // full screen: keep the view centred when the canvas changes size; leave our mode when the browser leaves its own
     const onFs = () => { if (this.fs && this.fsApi && !(document.fullscreenElement || document.webkitFullscreenElement)) this.setFullscreen(false); };
     document.addEventListener('fullscreenchange', onFs); document.addEventListener('webkitfullscreenchange', onFs);
@@ -113,7 +137,12 @@ export class PipeEditor {
     }
     c.addEventListener('pointerdown', (e) => this.onDown(e));
     c.addEventListener('wheel', (e) => { e.preventDefault(); const f = Math.exp(-(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0015); this.zoomAt(e.clientX, e.clientY, f); }, { passive: false });
-    c.addEventListener('contextmenu', (e) => { if (e.target.closest('.pp-node')) return; e.preventDefault(); this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY)); });
+    c.addEventListener('contextmenu', (e) => {
+      const nodeEl = e.target.closest('.pp-node');
+      e.preventDefault();
+      if (nodeEl) { this.select(nodeEl.dataset.id); this.nodeMenu(nodeEl.dataset.id, e.clientX, e.clientY); return; }
+      this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY));
+    });
     c.addEventListener('dblclick', (e) => { if (e.target.closest('.pp-node, path')) return; this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY)); });
     this.root.addEventListener('keydown', (e) => this.onKey(e));
     this.$.insp.addEventListener('input', (e) => this.onInsp(e, false));
@@ -155,11 +184,11 @@ export class PipeEditor {
   }
   async leaveOk() { return !this.dirty || confirmBox('This pipeline has unsaved changes. Leave it anyway?', 'Leave', true); }
   async open(id) {
-    try { const j = await this.client.hub(`/pipelines/${encodeURIComponent(id)}`); this.load(j.pipeline); this.loadLatestRun(); } catch (e) { toast(e.message, 'bad'); }
+    try { const j = await this.client.hub(`/pipelines/${encodeURIComponent(id)}`); this.load(j.pipeline, { cache: j.cache || {} }); this.loadLatestRun(); } catch (e) { toast(e.message, 'bad'); }
   }
-  load(g, { fit = true } = {}) {
-    this.g = { id: g.id || null, name: g.name || 'Untitled pipeline', description: g.description || '', nodes: (g.nodes || []).map((n) => ({ ...n, config: { ...(n.config || {}) } })), edges: (g.edges || []).map((e) => ({ ...e })) };
-    this.dirty = false; this.sel = { node: null, edge: null }; this.problems.clear(); this.plan = null;
+  load(g, { fit = true, cache = null } = {}) {
+    this.g = { id: g.id || null, name: g.name || 'Untitled pipeline', description: g.description || '', nodes: (g.nodes || []).map((n) => ({ ...n, ...(n.frozen === true ? { frozen: true } : {}), config: { ...(n.config || {}) } })), edges: (g.edges || []).map((e) => ({ ...e })) };
+    this.dirty = false; this.sel = { node: null, edge: null }; this.problems.clear(); this.plan = null; this.cache = cache || {};
     if (this.run?.graphId !== this.g.id) this.run = null;
     if (this.g.id) put(LAST_KEY, this.g.id);
     this.$.name.value = this.g.name;
@@ -229,6 +258,12 @@ export class PipeEditor {
     if (run.graphId !== this.g.id && !(this.run && this.run.id === run.id)) { if (RUN_LIVE.has(run.status)) this.setStatus(`Running: ${run.graphName}`); return; }
     const prev = this.run;
     this.run = run;
+    for (const n of this.g.nodes) {
+      const ns = run.nodes?.[n.id];
+      if (ns?.status === 'done' && ns.outputs && Object.keys(ns.outputs).length) {
+        this.cache[n.id] = { cap: n.cap, outputs: ns.outputs, note: ns.note || '', at: ns.endedAt || Date.now(), runId: run.id };
+      }
+    }
     if (prev?.status !== run.status && !RUN_LIVE.has(run.status) && prev) toast(run.status === 'done' ? `Pipeline finished: ${run.graphName}` : `Pipeline ${run.status}: ${run.graphName}${run.error ? ` (${run.error})` : ''}`, run.status === 'done' ? '' : 'bad');
     this.fullRuns.delete(run.id);
     if (!this.visible) return;
@@ -353,10 +388,19 @@ export class PipeEditor {
     }).join('');
     const outs = (c.outputs || []).map((p) => `<span class="pp-port out" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type})"><span>${esc(p.label)}</span><i class="pp-dot"></i></span>`).join('');
     const sum = configSummary(n, c);
+    const frz = `<button type="button" class="pp-freeze${n.frozen ? ' on' : ''}" data-pp="node-freeze" data-id="${esc(n.id)}" title="${n.frozen ? 'Frozen: skipped on Run and keeps its last output. Click to unfreeze.' : 'Freeze this node so Run keeps its last output without recomputing'}" aria-pressed="${n.frozen ? 'true' : 'false'}" aria-label="${n.frozen ? 'Unfreeze node' : 'Freeze node'}">❄</button>`;
     const lock = n.cap === 'local.chat' ? `<button type="button" class="pp-lock${n.config?.terminal === true ? ' open' : ''}" data-pp="node-lock" data-id="${esc(n.id)}" title="${n.config?.terminal === true ? 'Unlocked: this node may run commands and edit files on the home PC. Click to lock it (inference only).' : 'Locked: inference only. Click to give this node terminal access.'}" aria-label="${n.config?.terminal === true ? 'Terminal unlocked' : 'Terminal locked'}">${n.config?.terminal === true ? '🔓' : '🔒'}</button>` : '';
-    return `<div class="pp-nh" data-drag><span class="pp-orb"><i></i></span><span class="pp-tt"><b>${esc(n.label || c.name)}</b><small>${esc(c.name)}${c.available === false ? ' · not installed' : ''}</small></span>${lock}<span class="pp-badge"></span></div>
+    return `<div class="pp-nh" data-drag><span class="pp-orb"><i></i></span><span class="pp-tt"><b>${esc(n.label || c.name)}</b><small>${esc(c.name)}${c.available === false ? ' · not installed' : ''}</small></span>${frz}${lock}<span class="pp-badge"></span></div>
       <div class="pp-io"><div class="pp-ins">${ins}</div><div class="pp-outs">${outs}</div></div>
       ${sum ? `<div class="pp-sum">${esc(sum)}</div>` : ''}<div class="pp-prev"></div>`;
+  }
+  cachedOf(n) {
+    const r = this.run && this.run.graphId === this.g.id ? this.run : null;
+    const rs = r?.nodes?.[n.id];
+    if (rs?.status === 'done' && rs.outputs && Object.keys(rs.outputs).length) return rs;
+    const c = this.cache?.[n.id];
+    if (c && (!c.cap || c.cap === n.cap) && c.outputs && Object.keys(c.outputs).length) return c;
+    return null;
   }
   paintNodeStates() {
     const r = this.run && (this.run.graphId === this.g.id) ? this.run : null;
@@ -364,10 +408,15 @@ export class PipeEditor {
       const el = this.els.get(n.id); if (!el) continue;
       const c = this.capOf(n); const st = r?.nodes?.[n.id];
       const status = st?.status || 'idle';
-      el.className = `pp-node st-${status}${this.sel.node === n.id ? ' sel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}`;
-      const badge = el.querySelector('.pp-badge'); if (badge) badge.textContent = st ? STATUS[status] || status : '';
+      const cached = this.cachedOf(n);
+      el.className = `pp-node st-${status}${this.sel.node === n.id ? ' sel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}${n.frozen ? ' frozen' : ''}`;
+      const badge = el.querySelector('.pp-badge');
+      if (badge) {
+        if (n.frozen) badge.textContent = st && !st.cached && ['running', 'failed', 'stopped', 'skipped'].includes(status) ? `❄ ${STATUS[status] || status}` : '❄ frozen';
+        else badge.textContent = st ? STATUS[status] || status : '';
+      }
       const prev = el.querySelector('.pp-prev'); if (!prev) continue;
-      const sig = JSON.stringify([n.config?.artifact?.id, status, st?.progress, st?.error, st?.note, Object.values(st?.outputs || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
+      const sig = JSON.stringify([!!n.frozen, !!st?.cached, !!cached, n.config?.artifact?.id, status, st?.progress, st?.error, st?.note, Object.values((st?.outputs && Object.keys(st.outputs).length ? st.outputs : cached?.outputs) || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
       if (prev._sig === sig) continue; prev._sig = sig;
       prev.innerHTML = this.prevHTML(n, st);
       prev.classList.toggle('bad', !!(st?.error && status !== 'done') || this.problems.has(n.id));
@@ -379,6 +428,15 @@ export class PipeEditor {
     const att = n.cap === 'io.file' ? n.config?.artifact : null;
     if (!st || (st.status === 'waiting' && !st.progress)) {
       const c = this.capOf(n);
+      if (n.frozen) {
+        const cached = this.cachedOf(n);
+        if (cached) {
+          const outs = Object.entries(cached.outputs || {}).map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('');
+          return outs + '<small class="pp-note pp-frz-note">❄ frozen — reusing last output</small>';
+        }
+        const base = att?.id ? valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true) : '';
+        return `${base}<small class="pp-note pp-frz-note">❄ frozen — will compute once on next Run</small>`;
+      }
       if (att?.id) return valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true);
       return c?.available === false ? esc(c.why || 'not installed on the home PC') : '';
     }
@@ -387,7 +445,7 @@ export class PipeEditor {
     if (st.error && st.status !== 'done') return esc(st.error);
     const outs = Object.entries(st.outputs || {});
     if (!outs.length) return st.status === 'waiting' ? '' : esc(st.note || '');
-    return outs.map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('') + (st.note ? `<small class="pp-note">${esc(st.note)}</small>` : '');
+    return outs.map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('') + (st.note ? `<small class="pp-note${st.cached ? ' pp-frz-note' : ''}">${esc(st.note)}</small>` : '');
   }
   // the screen position of a port's dot, in world coordinates
   dot(nodeId, side, port) {
@@ -553,6 +611,7 @@ export class PipeEditor {
     if ((e.ctrlKey || e.metaKey) && k === 'enter') { e.preventDefault(); this.runNow(); return; }
     if ((e.ctrlKey || e.metaKey) && k === 'd' && this.sel.node) { e.preventDefault(); this.duplicateNode(this.sel.node); return; }
     if (e.shiftKey && k === 'a') { e.preventDefault(); const r = this.$.canvas.getBoundingClientRect(); this.palette(r.left + r.width / 2 - 140, r.top + 60, this.toWorld(r.left + r.width / 2 - W / 2, r.top + r.height / 2 - 60)); return; }
+    if (e.shiftKey && k === 'f' && this.sel.node) { e.preventDefault(); this.toggleFreeze(this.sel.node); return; }
     if (k === 'f' || k === 'home') { e.preventDefault(); this.fit(); return; }
     if (k === '+' || k === '=') { e.preventDefault(); this.zoomBy(1.2); return; }
     if (k === '-' || k === '_') { e.preventDefault(); this.zoomBy(1 / 1.2); return; }
@@ -575,6 +634,7 @@ export class PipeEditor {
     if (a === 'zoom-out') return this.zoomBy(1 / 1.25);
     if (a === 'zoom-reset') return this.zoomBy(1, 1);
     if (a === 'fullscreen') return this.setFullscreen(!this.fs);
+    if (a === 'node-freeze') return this.toggleFreeze(b.dataset.id);
     if (a === 'node-lock') return this.toggleLock(b.dataset.id);
     if (a === 'att-clear') { const n = this.g.nodes.find((x) => x.id === this.sel.node); if (n) { delete n.config.artifact; this.markDirty(); this.render(); this.paintInsp(); } return; }
     if (a === 'resources') return this.showResources();
@@ -612,6 +672,25 @@ export class PipeEditor {
       if (b.dataset.m === 'del') this.remove();
     });
     const r = btn.getBoundingClientRect(); showPop(r.right - 260, r.bottom + 4, el);
+  }
+  nodeMenu(id, x, y) {
+    const n = this.g.nodes.find((z) => z.id === id); if (!n) return;
+    const c = this.capOf(n);
+    const hasCached = !!this.cachedOf(n);
+    const lockBtn = n.cap === 'local.chat' ? `<button type="button" data-nm="lock"><b>${n.config?.terminal === true ? '🔒 Lock terminal access' : '🔓 Unlock terminal access'}</b><small>${n.config?.terminal === true ? 'Switch back to inference only' : 'Allow PowerShell and file tools while running'}</small></button>` : '';
+    const el = h(`<div class="pp-menu"><div class="pp-menu-h">${esc(n.label || c?.name || 'Node')}</div>
+      <button type="button" data-nm="freeze"><b>${n.frozen ? '❄ Unfreeze node' : '❄ Freeze node'}</b><small>${n.frozen ? 'Recompute normally on the next Run' : hasCached ? 'Keep its last output without recomputing on Run' : 'Compute once on next Run, then keep the output'}</small></button>
+      ${lockBtn}
+      <button type="button" data-nm="dup"><b>Duplicate node</b></button>
+      <button type="button" data-nm="del" class="danger"><b>Delete node</b></button></div>`);
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-nm]'); if (!b) return; closePop();
+      if (b.dataset.nm === 'freeze') this.toggleFreeze(id);
+      if (b.dataset.nm === 'lock') this.toggleLock(id);
+      if (b.dataset.nm === 'dup') this.duplicateNode(id);
+      if (b.dataset.nm === 'del') this.deleteNode(id);
+    });
+    showPop(x, y, el);
   }
 
   // ------------------------------------------------------------ add palette (search + groups; inventory presets)
@@ -668,9 +747,12 @@ export class PipeEditor {
       return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}</div>`;
     }).join('');
     const cfg = (c?.config || []).map((f) => fieldHTML(f, n.config[f.key])).join('');
+    const hasCached = !!this.cachedOf(n);
+    const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: skipped on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: it will run once on the next Run, then stay frozen.') : 'Keep this node\'s last output on Run without recomputing it.'}</small></div>`;
     box.innerHTML = `<div class="pp-ih" style="--pc:${colorOf(c)}"><span class="pp-orb"><i></i></span><input data-label value="${esc(n.label || '')}" placeholder="${esc(c?.name || 'Label')}" aria-label="Node label" maxlength="80"><button type="button" class="icon-btn" data-pp="insp-close" title="Close">✕</button></div>
       <div class="pp-ib">
         <div class="pp-f"><label>Behaves as <small>any node can become any capability</small></label><select data-cap>${capOpts}</select><p class="muted sm">${esc(c?.description || '')}</p></div>
+        ${frzRow}
         ${this.memHTML(n)}
         ${warn.map((w) => `<p class="pp-warn">${esc(w)}</p>`).join('')}
         ${ins ? `<h4>Inputs</h4>${ins}` : ''}
@@ -686,7 +768,21 @@ export class PipeEditor {
     const box = this.$.insp.querySelector('.pp-res'); if (!n || !box) return;
     const r = this.run && this.run.graphId === this.g.id ? this.run : null;
     let st = r?.nodes?.[n.id];
-    if (!st) { box.innerHTML = '<p class="muted sm">Run the pipeline to see this node\'s output here.</p>'; return; }
+    if (!st) {
+      const cached = this.cache?.[n.id];
+      if (cached && (!cached.cap || cached.cap === n.cap) && cached.outputs && Object.keys(cached.outputs).length) {
+        const sig = JSON.stringify(['cache', n.id, !!n.frozen, cached.at, cached.outputs]);
+        if (box._sig === sig) return; box._sig = sig;
+        const head = `<p class="pp-rs st-done"><b>${n.frozen ? '❄ Frozen · cached output' : 'Last cached output'}</b>${cached.note ? ` · ${esc(cached.note)}` : ''}</p>`;
+        const outs = Object.entries(cached.outputs).map(([k, v]) => `<div class="pp-out"><small class="muted">${esc(k)}</small>${[v].flat().map((x) => valueHTML(x, false)).join('')}</div>`).join('');
+        box.innerHTML = head + outs;
+        for (const img of box.querySelectorAll('img[data-src]')) this.loadBlob(img.dataset.src).then((u) => { if (u) { img.src = u; img.classList.remove('loading'); } });
+        return;
+      }
+      box.innerHTML = `<p class="muted sm">${n.frozen ? '❄ Frozen with no cached output yet. Run the pipeline once to generate and freeze its output.' : 'Run the pipeline to see this node\'s output here.'}</p>`;
+      box._sig = '';
+      return;
+    }
     // events carry clipped text; fetch the full run once it has finished
     const clipped = Object.values(st.outputs || {}).flat().some((v) => v?.type === 'text' && v.length > v.text.length);
     if (clipped && !RUN_LIVE.has(r.status)) {
@@ -707,6 +803,7 @@ export class PipeEditor {
     const n = this.g.nodes.find((x) => x.id === this.sel.node); if (!n) return;
     const t = e.target;
     if (t.matches('[data-label]')) { n.label = t.value; this.markDirty(); this.render(); return; }
+    if (t.matches('[data-freeze]') && committed) { this.toggleFreeze(n.id); return; }
     if (t.matches('[data-cap]') && committed) return this.changeCap(n, t.value);
     if (t.matches('[data-att]')) { if (committed && t.files?.[0]) this.attach(n, t.files[0]); return; }
     const key = t.dataset.cfg; if (!key) return;
@@ -726,6 +823,7 @@ export class PipeEditor {
     const oldCap = this.capOf(n);
     if (!n.label || n.label === oldCap?.name) n.label = '';
     n.cap = capId;
+    delete this.cache[n.id];
     const before = this.g.edges.length;
     this.g.edges = this.g.edges.filter((e) => {
       if (e.to.node === n.id) { const pi = c.inputs?.find((p) => p.key === e.to.port); const A = this.g.nodes.find((x) => x.id === e.from.node); const to = this.capOf(A)?.outputs?.find((p) => p.key === e.from.port)?.type; return pi && canConnect(to, pi.type); }
@@ -745,6 +843,18 @@ export class PipeEditor {
     const gb = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`);
     const what = d.gpu ? `about ${gb(d.gpu)} of GPU memory` : d.kind === 'cloud' ? 'a cloud CLI slot' : `about ${gb(d.ram)} of RAM`;
     return `<p class="pp-mem" title="The hub runs nodes side by side only when their memory fits, and unloads idle models to make room">▦ Needs ${what}${d.why ? ` · ${esc(d.why)}` : ''}</p>`;
+  }
+  // ❄ freeze / unfreeze a node: frozen nodes keep their last cached output on Run without recomputing
+  toggleFreeze(id) {
+    const n = this.g.nodes.find((x) => x.id === id); if (!n) return;
+    if (n.frozen === true) delete n.frozen;
+    else n.frozen = true;
+    this.markDirty(); this.render(); if (this.sel.node === id) this.paintInsp();
+    const nm = n.label || this.capOf(n)?.name || 'Node';
+    if (n.frozen) {
+      const has = !!this.cachedOf(n);
+      toast(has ? `Frozen "${nm}" — Run will keep its last output` : `Frozen "${nm}" — no output yet, will compute once on next Run`);
+    } else toast(`Unfroze "${nm}"`);
   }
   // 🔒 / 🔓 on a Local LLM node: terminal access for that node only (it also needs Local unlocked in the top bar)
   async toggleLock(id) {
@@ -786,6 +896,54 @@ export class PipeEditor {
       const n = this.addNode({ cap: 'io.file', name: clip(file.name.replace(/\.[^.]+$/, ''), 40) }, { x: p.x - W / 2 + i * 30, y: p.y - 30 + i * 40 });
       if (n) await this.attach(n, file);
     }
+  }
+  // an attachment or artifact dragged from the hub's side panel (or tapped via "+ Graph" on mobile)
+  async dropHubAttachment(item, cx, cy) {
+    const p = cx != null && cy != null ? this.toWorld(cx, cy) : null;
+    return this.addHubAttachment(item, p ? { x: p.x - W / 2, y: p.y - 30 } : null);
+  }
+  async addHubAttachment(item, pos = null) {
+    if (!item) return null;
+    if (!this.inv) await this.loadInventory();
+    let p = pos;
+    if (!p) {
+      const r = this.$.canvas.getBoundingClientRect();
+      const mid = r.width ? this.toWorld(r.left + r.width / 2, r.top + r.height / 2) : { x: 180, y: 140 };
+      const k = this.g.nodes.length;
+      p = { x: mid.x - W / 2 + ((k % 4) - 1.5) * 28, y: mid.y - 40 + ((k % 3) - 1) * 28 };
+    }
+    if (item.source === 'text') {
+      if (!this.caps.get('io.text')) { toast('The inventory has not loaded yet', 'bad'); return null; }
+      const n = this.addNode({ cap: 'io.text', name: cleanAttLabel(item.name, 'Text'), config: { text: String(item.text || '') } }, p);
+      if (n) toast(`Added "${n.label}" to the pipeline`);
+      return n;
+    }
+    if (!this.caps.get('io.file')) { toast('The inventory has not loaded yet', 'bad'); return null; }
+    let att = null;
+    if (item.source === 'artifact' && item.id) {
+      att = { id: item.id, name: item.name || 'attachment', mime: item.mime || '', size: item.size ?? null, kind: kindOfAtt(item.name || item.path, item.mime, item.kind) };
+    } else if (item.path) {
+      this.setStatus(`Adding ${item.name || 'attachment'}…`);
+      try {
+        const j = await this.client.hub('/pipelines/attachments/ref', { method: 'POST', body: { path: item.path, name: item.name || '' } });
+        const a = j.attachment;
+        att = { id: a.id, name: a.name, mime: a.mime || '', size: a.size ?? null, kind: kindOfAtt(a.name || a.path, a.mime, a.kind) };
+      } catch (e) {
+        this.setStatus(`Could not add attachment: ${e.message}`, 'bad');
+        toast(`Could not add attachment: ${e.message}`, 'bad');
+        return null;
+      }
+    } else {
+      toast('That item has no file to attach', 'bad');
+      return null;
+    }
+    const label = cleanAttLabel(att.name, att.kind === 'image' ? 'Image' : att.kind === 'audio' ? 'Audio' : att.kind === 'video' ? 'Video' : 'File');
+    const n = this.addNode({ cap: 'io.file', name: label, config: { artifact: att } }, p);
+    if (n) {
+      this.setStatus(`Added ${att.name} to pipeline`, 'ok');
+      toast(`Added "${att.name}" to the pipeline`);
+    }
+    return n;
   }
   // what the GPU / RAM manager sees right now
   async showResources() {

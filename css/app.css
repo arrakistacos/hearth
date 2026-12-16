@@ -857,10 +857,19 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .hub-art-f { padding: 6px 8px 0; }
 .hub-art-list { flex: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; margin-bottom: 6px; }
-.hub-thumb { display: flex; flex-direction: column; gap: 3px; padding: 0; background: var(--input); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; text-align: left; }
+.hub-thumb { display: flex; flex-direction: column; gap: 3px; padding: 0; background: var(--input); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; text-align: left; width: 100%; }
 .hub-thumb:hover { border-color: var(--c); }
 .hub-thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--panel); }
 .hub-thumb span { font-size: 10.5px; color: var(--text2); padding: 0 5px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hub-thumb-wrap { position: relative; min-width: 0; cursor: grab; }
+.hub-thumb-wrap .hub-thumb { cursor: pointer; }
+.hub-thumb-add { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .24); background: rgba(10, 14, 22, .82); color: #e8f1ff; font-size: 13px; line-height: 1; display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .14s, background .14s, transform .14s; backdrop-filter: blur(4px); }
+.hub-thumb-wrap:hover .hub-thumb-add, .hub-thumb-add:focus-visible { opacity: 1; }
+.hub-thumb-add:hover { background: #2fbf71; border-color: #3ddc84; color: #fff; transform: scale(1.08); }
+@media (pointer: coarse) { .hub-thumb-add { opacity: .95; width: 26px; height: 26px; font-size: 15px; } }
+.hub-ai[draggable=true], .hub-att-img[draggable=true], .hub-att-chip[draggable=true] { cursor: grab; }
+.hub-dragging { opacity: .45; }
+.hub-to-graph { color: var(--accent); font-weight: 600; }
 .hub-ai { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; }
 .hub-ai:hover { background: var(--hover); }
 .hub-ai .dot { background: var(--c); box-shadow: none; }
@@ -1199,12 +1208,19 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .pipes.pp-fs .pp-fsb { color: #4fd1c5; }
 body.pp-fs-on { overflow: hidden; overscroll-behavior: none; }
 
-/* per-node terminal lock (Local LLM nodes) */
-.pp-lock { flex: none; background: rgba(0, 0, 0, .25); border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px; padding: 1px 5px; font-size: 12px; line-height: 1.3; cursor: pointer; filter: grayscale(.4); }
-.pp-lock:hover { background: rgba(255, 255, 255, .12); filter: none; }
+/* per-node terminal lock (Local LLM nodes) and freeze toggle (all nodes) */
+.pp-lock, .pp-freeze { flex: none; background: rgba(0, 0, 0, .25); border: 1px solid rgba(255, 255, 255, .12); border-radius: 7px; padding: 1px 5px; font-size: 12px; line-height: 1.3; cursor: pointer; filter: grayscale(.4); color: #b9c6d6; }
+.pp-lock:hover, .pp-freeze:hover { background: rgba(255, 255, 255, .12); filter: none; color: #fff; }
 .pp-lock.open { border-color: #f0a840; background: rgba(240, 168, 64, .16); filter: none; box-shadow: 0 0 10px rgba(240, 168, 64, .35); }
+.pp-freeze.on { border-color: #67e8f9; background: rgba(103, 232, 249, .18); color: #a5f3fc; filter: none; box-shadow: 0 0 10px rgba(103, 232, 249, .38); }
 .pp-node.unlocked { border-color: color-mix(in srgb, #f0a840 70%, transparent); }
 .pp-node.unlocked .pp-nh { background: linear-gradient(90deg, color-mix(in srgb, var(--pc) 24%, transparent), rgba(240, 168, 64, .16) 70%, transparent); }
+.pp-node.frozen { border-color: color-mix(in srgb, #67e8f9 75%, transparent); box-shadow: 0 14px 30px rgba(0, 0, 0, .55), 0 0 0 1px rgba(103, 232, 249, .45), 0 0 20px rgba(103, 232, 249, .2); }
+.pp-node.frozen .pp-nh { background: linear-gradient(90deg, rgba(103, 232, 249, .24), color-mix(in srgb, var(--pc) 18%, transparent) 60%, rgba(103, 232, 249, .08)); }
+.pp-node.frozen .pp-badge { color: #67e8f9; }
+.pp-frz-note { color: #7dd3fc; }
+.pp-frz-row { padding: 7px 9px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .03); }
+.pp-frz-row.on { border-color: rgba(103, 232, 249, .4); background: rgba(103, 232, 249, .09); }
 .pp-wait { color: #f5c542; }
 .pp-mem { margin: 6px 0; font-size: 11px; color: #9fb0c3; }
 

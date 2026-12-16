@@ -43,6 +43,7 @@ const ICON = {
 };
 const MAX_ATT_BYTES = 50 * 1024 * 1024;
 const MAX_ATT_COUNT = 10;
+const HEARTH_DRAG_MIME = 'application/x-hearth-attachment';
 const ALLOWED_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif',
   '.mp4', '.webm', '.mov', '.m4v', '.mkv',
@@ -128,7 +129,7 @@ export class AIHubView {
   constructor(app, el) {
     this.app = app; this.el = el; this.client = new HubClient(app);
     this.visible = false; this.built = false; this.stream = null; this.orbs = null;
-    this.s = { agents: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], schedules: [], metrics: null, mode: 'coordinate', seq: 0 };
+    this.s = { agents: {}, settings: null, catalog: null, messages: [], tasks: new Map(), artifacts: [], attachments: [], schedules: [], metrics: null, mode: 'coordinate', seq: 0 };
     this.sideOpen = get('hearth:hubSide') !== 'closed';
     this.thinkOpen = get('hearth:hubThink') !== 'closed';
     this.ctlOpen = get('hearth:hubCtl') === 'open'; // the controls row starts hidden
@@ -258,7 +259,7 @@ export class AIHubView {
             <button type="button" data-pane="ball" title="Magic 8 Ball: ask the local model a yes-or-no question">${ICON.ball}<span>8 Ball</span></button>
           </nav>
           <div class="hub-pane hub-chat"><div class="hub-msgs"></div></div>
-          <div class="hub-pane hub-art"><div class="hub-chips hub-art-f">${['all', 'image', 'file', 'code', 'link'].map((k) => `<button data-af="${k}">${{ all: 'All', image: 'Pictures', file: 'Files', code: 'Code', link: 'Links' }[k]}</button>`).join('')}</div><div class="hub-art-list"></div></div>
+          <div class="hub-pane hub-art"><div class="hub-chips hub-art-f">${['all', 'attachments', 'image', 'file', 'code', 'link'].map((k) => `<button data-af="${k}">${{ all: 'All', attachments: 'Attachments', image: 'Pictures', file: 'Files', code: 'Code', link: 'Links' }[k]}</button>`).join('')}</div><div class="hub-art-list"></div></div>
           <div class="hub-pane hub-sched">
             <div class="hub-sched-h">
               <span class="muted sm">Automatic prompts</span>
@@ -354,6 +355,24 @@ export class AIHubView {
         if (e.dataTransfer?.files?.length) { e.preventDefault(); this.addFiles(e.dataTransfer.files); }
       });
     }
+    // side-panel artifacts and attachments can be dragged onto the Pipelines canvas as input nodes
+    this.el.addEventListener('dragstart', (e) => {
+      const item = e.target.closest?.('[data-drag-kind]');
+      if (!item) return;
+      const payload = this.dragPayloadFor(item);
+      if (!payload) return;
+      window.__hearthDrag = payload;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData(HEARTH_DRAG_MIME, JSON.stringify(payload));
+        e.dataTransfer.setData('text/plain', payload.name || 'attachment');
+      }
+      item.classList.add('hub-dragging');
+    });
+    this.el.addEventListener('dragend', () => {
+      window.__hearthDrag = null;
+      for (const x of this.el.querySelectorAll('.hub-dragging')) x.classList.remove('hub-dragging');
+    });
     for (const box of [this.$.msgs, this.$.think]) box.addEventListener('scroll', () => { box._pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 60; });
     this.$.msgs._pinned = true; this.$.think._pinned = true;
     // the orbs load on their own: without WebGL (or if the file can't be fetched) the tab still works
@@ -395,7 +414,7 @@ export class AIHubView {
       clearTimeout(this._retry); this._retry = setTimeout(() => { if (this.visible) this.load(); }, 8000); return;
     }
     this.s.agents = st.agents; this.s.settings = st.settings; this.s.catalog = st.catalog; this.s.messages = st.messages.map((e) => e.msg || e).filter((m) => m && m.id);
-    this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.schedules = st.schedules || []; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
+    this.s.tasks = new Map(st.tasks.map((t) => [t.id, t])); this.s.artifacts = st.artifacts; this.s.attachments = st.attachments || []; this.s.schedules = st.schedules || []; this.s.metrics = st.metrics; this.s.mode = st.mode; this.s.seq = st.seq;
     this.setLocalModel(st.localModel || null, false);
     if (st.pipelineRun) { this.s.pipelineRun = st.pipelineRun; this.pipes?.onRun(st.pipelineRun); }
     this.paintLevers(); this.paintShare(); this.paintLock(); this.paintMetrics(); this.paintAgents(); this.paintMessages(); this.paintArtifacts(); this.paintSchedules(); this.paintComposer();
@@ -433,7 +452,17 @@ export class AIHubView {
       default: break;
     }
   }
-  async reloadArtifacts() { try { this.s.artifacts = (await this.client.hub('/artifacts')).artifacts; this.paintArtifacts(); } catch { /* next time */ } }
+  async reloadArtifacts() {
+    try {
+      const [arts, atts] = await Promise.all([
+        this.client.hub('/artifacts'),
+        this.client.hub('/attachments').catch(() => null),
+      ]);
+      this.s.artifacts = arts.artifacts;
+      if (atts?.attachments) this.s.attachments = atts.attachments;
+      this.paintArtifacts();
+    } catch { /* next time */ }
+  }
 
   // ------------------------------------------------------------ actions
   addFiles(fileList) {
@@ -528,6 +557,8 @@ export class AIHubView {
     if (act === 'attach') { if (!this.sending && this.$.fileInput) { this.$.fileInput.value = ''; this.$.fileInput.click(); } return; }
     if (act === 'att-remove') { if (!this.sending) this.removePending(b.dataset.attId); return; }
     if (act === 'att-open') return this.openAttachment(b.dataset.path, b.dataset.name, b.dataset.kind, b.dataset.download === '1');
+    if (act === 'att-to-graph') return this.sendToGraph(this.dragPayloadFor(b));
+    if (act === 'art-to-graph') return this.sendToGraph(this.dragPayloadForArtifact(b.dataset.id));
     if (act === 'side') return this.toggleSide();
     if (act === 'solo') {
       const next = !this.s.settings?.soloMode;
@@ -584,6 +615,32 @@ export class AIHubView {
     if (t.dataset.model) return this.setSettings({ agents: { [t.dataset.model]: { model: t.value } } });
     if (t.dataset.effort) return this.setSettings({ agents: { [t.dataset.effort]: { effort: t.value } } });
   }
+  dragPayloadForArtifact(id) {
+    const a = (this.s.artifacts || []).find((x) => x.id === id);
+    if (!a) return null;
+    if (a.path) return { source: 'artifact', id: a.id, name: a.name, mime: a.mime || '', size: a.size ?? null, kind: kindOfFile(a.path || a.name, a.mime) };
+    if (a.text != null) return { source: 'text', id: a.id, name: a.name, text: a.text };
+    if (a.url) return { source: 'text', id: a.id, name: a.name, text: a.url };
+    return null;
+  }
+  dragPayloadFor(el) {
+    if (!el) return null;
+    if (el.dataset.dragKind === 'art' || (!el.dataset.dragKind && el.dataset.id)) return this.dragPayloadForArtifact(el.dataset.id);
+    if (el.dataset.path) {
+      const sz = el.dataset.size !== '' && el.dataset.size != null && Number.isFinite(Number(el.dataset.size)) ? Number(el.dataset.size) : null;
+      return { source: 'hub-attachment', path: el.dataset.path, name: el.dataset.name || el.dataset.path.split('/').pop(), mime: el.dataset.mime || '', size: sz, kind: el.dataset.kind || kindOfFile(el.dataset.name || el.dataset.path, el.dataset.mime) };
+    }
+    return null;
+  }
+  async sendToGraph(payload) {
+    if (!payload) return;
+    if (this.stage !== 'pipes') this.setStage('pipes');
+    if (window.innerWidth <= 860 && this.sideOpen) this.toggleSide(false);
+    const p = await this.loadPipes();
+    if (!p) return;
+    if (!p.opened) await p.show();
+    await p.addHubAttachment(payload);
+  }
   async openAttachment(filePath, name, kind, download = false) {
     if (!filePath) return;
     try {
@@ -591,15 +648,16 @@ export class AIHubView {
       const r = await this.client.api(apiPath, { raw: true });
       const url = URL.createObjectURL(await r.blob());
       const label = name || filePath.split('/').pop();
+      const useBtn = { label: 'Use in graph', action: () => this.sendToGraph({ source: 'hub-attachment', path: filePath, name: label, kind: kind || kindOfFile(label, '') }) };
       if (download) {
         const l = document.createElement('a'); l.href = url; l.download = label; l.click();
         setTimeout(() => URL.revokeObjectURL(url), 30_000);
       } else if (kind === 'image') {
-        modal(label, `<img class="hub-big" src="${url}" alt="${esc(label)}">`, { wide: true, actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+        modal(label, `<img class="hub-big" src="${url}" alt="${esc(label)}">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
       } else if (kind === 'video') {
-        modal(label, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+        modal(label, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
       } else if (kind === 'audio') {
-        modal(label, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [{ label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+        modal(label, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
       } else {
         window.open(url, '_blank', 'noopener');
       }
@@ -704,13 +762,14 @@ export class AIHubView {
   }
   async openArtifact(id, download) {
     const a = this.s.artifacts.find((x) => x.id === id); if (!a) return;
+    const useBtn = { label: 'Use in graph', action: () => this.sendToGraph(this.dragPayloadForArtifact(id)) };
     if (a.url) { window.open(a.url, '_blank', 'noopener'); return; }
-    if (a.text != null) { modal(a.name, `<pre class="hub-code"><code>${esc(a.text)}</code></pre>`, { wide: true, actions: [{ label: 'Copy', action: () => navigator.clipboard?.writeText(a.text) }, { label: 'Close', primary: true }] }); return; }
+    if (a.text != null) { modal(a.name, `<pre class="hub-code"><code>${esc(a.text)}</code></pre>`, { wide: true, actions: [useBtn, { label: 'Copy', action: () => navigator.clipboard?.writeText(a.text) }, { label: 'Close', primary: true }] }); return; }
     try {
       const r = await this.client.api(`/api/hub/artifacts/${id}${download ? '?download=1' : ''}`, { raw: true });
       const url = URL.createObjectURL(await r.blob());
       if (download) { const l = document.createElement('a'); l.href = url; l.download = a.name.split('/').pop(); l.click(); setTimeout(() => URL.revokeObjectURL(url), 30_000); }
-      else if (a.kind === 'image') modal(a.name, `<img class="hub-big" src="${url}" alt="">`, { wide: true, actions: [{ label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
+      else if (a.kind === 'image') modal(a.name, `<img class="hub-big" src="${url}" alt="">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
       else window.open(url, '_blank', 'noopener');
     } catch (er) { toast(er.message, 'bad'); }
   }
@@ -915,13 +974,13 @@ export class AIHubView {
     const attImgs = atts.filter((a) => a.kind === 'image' || /^image\//.test(a.mime || ''));
     const attRest = atts.filter((a) => !(a.kind === 'image' || /^image\//.test(a.mime || '')));
     const attImgsHTML = attImgs.length
-      ? `<div class="hub-msg-atts">${attImgs.map((a) => `<button type="button" class="hub-thumb hub-att-img" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''}"><img data-file-blob="${esc(a.path)}" alt="${esc(a.name)}"><span>${esc(a.name)}</span></button>`).join('')}</div>`
+      ? `<div class="hub-msg-atts">${attImgs.map((a) => `<button type="button" class="hub-thumb hub-att-img" draggable="true" data-drag-kind="att" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''} (drag onto the pipeline graph to use as input)"><img draggable="false" data-file-blob="${esc(a.path)}" alt="${esc(a.name)}"><span>${esc(a.name)}</span></button>`).join('')}</div>`
       : '';
     const attRestHTML = attRest.length
       ? `<div class="hub-files hub-att-chips">${attRest.map((a) => {
         const k = a.kind || kindOfFile(a.name, a.mime);
         const ico = k === 'video' ? ICON.video : k === 'audio' ? ICON.audio : ICON.file;
-        return `<button type="button" class="chip hub-att-chip" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(k)}" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''}">${ico}<span class="hub-att-n">${esc(a.name)}</span>${a.size ? `<span class="hub-att-sz">${size(a.size)}</span>` : ''}</button>`;
+        return `<button type="button" class="chip hub-att-chip" draggable="true" data-drag-kind="att" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(k)}" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}" title="${esc(a.name)}${a.size ? ` · ${size(a.size)}` : ''} (drag onto the pipeline graph to use as input)">${ico}<span class="hub-att-n">${esc(a.name)}</span>${a.size ? `<span class="hub-att-sz">${size(a.size)}</span>` : ''}</button>`;
       }).join('')}</div>`
       : '';
     const bodyText = strip(m.text);
@@ -960,19 +1019,35 @@ export class AIHubView {
     for (const ta of this.el.querySelectorAll('.hub-comp textarea')) ta.placeholder = waiting ? `Answer ${NAME[waiting.agent]}'s question…` : busy.length ? 'Message the team (they\'re working; this waits its turn)…' : solo ? `Message Local (Solo · ${unlocked ? 'unlocked' : 'read-only'})…` : unlocked ? 'Message the team (Local unlocked)…' : 'Message the team…';
   }
 
-  // ------------------------------------------------------------ painting: artifacts
+  // ------------------------------------------------------------ painting: artifacts & attachments
   paintArtFilter() { this.el.querySelectorAll('[data-af]').forEach((b) => b.classList.toggle('on', b.dataset.af === this.artFilter)); }
   paintArtifacts() {
     if (!this.$) return;
     const all = this.s.artifacts || [];
+    const atts = this.s.attachments || [];
     const artCount = this.el.querySelector('[data-count="art"]');
     if (artCount) artCount.textContent = all.length ? String(all.length) : '';
+    const attChip = this.el.querySelector('[data-af="attachments"]');
+    if (attChip) attChip.textContent = atts.length ? `Attachments (${atts.length})` : 'Attachments';
+    if (this.artFilter === 'attachments') {
+      if (!atts.length) {
+        this.$.art.innerHTML = '<p class="muted sm hub-note">Files you attach in chat show up here. Drag any item onto the Pipelines canvas, or tap + Graph to use it as a pipeline input.</p>';
+        return;
+      }
+      const imgs = atts.filter((a) => a.kind === 'image');
+      const rest = atts.filter((a) => a.kind !== 'image');
+      this.$.art.innerHTML = `${imgs.length ? `<div class="hub-grid">${imgs.map((a) => `<div class="hub-thumb-wrap" draggable="true" data-drag-kind="att" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}"><button type="button" class="hub-thumb" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" title="${esc(a.name)} (drag onto the pipeline graph to use as input)"><img draggable="false" data-file-blob="${esc(a.path)}" alt="${esc(a.name)}"><span>${esc(a.name)}</span></button><button type="button" class="hub-thumb-add" data-act="att-to-graph" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="image" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}" title="Use in pipeline graph" aria-label="Use ${esc(a.name)} in pipeline graph">＋</button></div>`).join('')}</div>` : ''}
+        ${rest.map((a) => `<div class="hub-ai" draggable="true" data-drag-kind="att" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(a.kind)}" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}" title="Drag onto the pipeline graph to use as input" style="--c:var(--accent)"><b class="dot"></b><div class="hub-ai-m"><div class="n">${esc(a.name)}</div><div class="muted sm">${{ video: 'Video', audio: 'Audio', file: 'File' }[a.kind] || a.kind} · ${time(a.at)}${a.size ? ` · ${size(a.size)}` : ''}</div></div>
+          <span class="hub-ai-a"><button type="button" class="linkbtn hub-to-graph" data-act="att-to-graph" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(a.kind)}" data-mime="${esc(a.mime || '')}" data-size="${a.size ?? ''}" title="Add to pipeline graph">+ Graph</button><button type="button" class="linkbtn" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(a.kind)}">Open</button><button type="button" class="linkbtn" data-act="att-open" data-path="${esc(a.path)}" data-name="${esc(a.name)}" data-kind="${esc(a.kind)}" data-download="1">Save</button></span></div>`).join('')}`;
+      this.thumbs(this.$.art);
+      return;
+    }
     const list = all.filter((a) => this.artFilter === 'all' || a.kind === this.artFilter);
-    if (!list.length) { this.$.art.innerHTML = '<p class="muted sm hub-note">Pictures, files, code and links the agents make show up here.</p>'; return; }
+    if (!list.length) { this.$.art.innerHTML = '<p class="muted sm hub-note">Pictures, files, code and links the agents make show up here. Drag any item onto the Pipelines canvas, or tap + Graph to use it as an input.</p>'; return; }
     const imgs = list.filter((a) => a.kind === 'image'); const rest = list.filter((a) => a.kind !== 'image');
-    this.$.art.innerHTML = `${imgs.length ? `<div class="hub-grid">${imgs.map((a) => `<button class="hub-thumb" data-act="art-open" data-id="${a.id}" title="${esc(a.name)}" style="--c:${COLOR[a.by] || '#888'}"><img data-blob="${a.id}" alt="${esc(a.name)}"><span>${esc(a.name.split('/').pop())}</span></button>`).join('')}</div>` : ''}
-      ${rest.map((a) => `<div class="hub-ai" style="--c:${COLOR[a.by] || '#888'}"><b class="dot"></b><div class="hub-ai-m"><div class="n">${esc(a.name)}</div><div class="muted sm">${{ file: 'File', code: 'Code', link: 'Link' }[a.kind] || a.kind} · ${NAME[a.by] || a.by} · ${time(a.at)}${a.size ? ` · ${size(a.size)}` : ''}</div></div>
-        <span class="hub-ai-a">${a.kind === 'link' ? `<a class="linkbtn" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open</a>` : `<button class="linkbtn" data-act="art-open" data-id="${a.id}">Open</button>`}${a.kind === 'file' ? `<button class="linkbtn" data-act="art-save" data-id="${a.id}">Save</button>` : ''}${a.kind === 'code' || a.kind === 'link' ? `<button class="linkbtn" data-act="art-copy" data-id="${a.id}">Copy</button>` : ''}</span></div>`).join('')}`;
+    this.$.art.innerHTML = `${imgs.length ? `<div class="hub-grid">${imgs.map((a) => `<div class="hub-thumb-wrap" draggable="true" data-drag-kind="art" data-id="${a.id}" style="--c:${COLOR[a.by] || '#888'}"><button type="button" class="hub-thumb" data-act="art-open" data-id="${a.id}" title="${esc(a.name)} (drag onto the pipeline graph to use as input)"><img draggable="false" data-blob="${a.id}" alt="${esc(a.name)}"><span>${esc(a.name.split('/').pop())}</span></button><button type="button" class="hub-thumb-add" data-act="art-to-graph" data-id="${a.id}" title="Use in pipeline graph" aria-label="Use ${esc(a.name)} in pipeline graph">＋</button></div>`).join('')}</div>` : ''}
+      ${rest.map((a) => `<div class="hub-ai" draggable="true" data-drag-kind="art" data-id="${a.id}" title="Drag onto the pipeline graph to use as input" style="--c:${COLOR[a.by] || '#888'}"><b class="dot"></b><div class="hub-ai-m"><div class="n">${esc(a.name)}</div><div class="muted sm">${{ file: 'File', code: 'Code', link: 'Link' }[a.kind] || a.kind} · ${NAME[a.by] || a.by} · ${time(a.at)}${a.size ? ` · ${size(a.size)}` : ''}</div></div>
+        <span class="hub-ai-a"><button type="button" class="linkbtn hub-to-graph" data-act="art-to-graph" data-id="${a.id}" title="Add to pipeline graph">+ Graph</button>${a.kind === 'link' ? `<a class="linkbtn" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open</a>` : `<button class="linkbtn" data-act="art-open" data-id="${a.id}">Open</button>`}${a.kind === 'file' ? `<button class="linkbtn" data-act="art-save" data-id="${a.id}">Save</button>` : ''}${a.kind === 'code' || a.kind === 'link' ? `<button class="linkbtn" data-act="art-copy" data-id="${a.id}">Copy</button>` : ''}</span></div>`).join('')}`;
     this.thumbs(this.$.art);
     this.paintInline();
   }
@@ -986,7 +1061,7 @@ export class AIHubView {
       const key = imgs.map((a) => a.id).join(',');
       if (b.dataset.key === key) continue;
       b.dataset.key = key;
-      b.innerHTML = imgs.slice(0, 8).map((a) => `<button class="hub-thumb" data-act="art-open" data-id="${a.id}" title="${esc(a.name)}"><img data-blob="${a.id}" alt="${esc(a.name)}"></button>`).join('');
+      b.innerHTML = imgs.slice(0, 8).map((a) => `<button class="hub-thumb" draggable="true" data-drag-kind="art" data-act="art-open" data-id="${a.id}" title="${esc(a.name)} (drag onto the pipeline graph to use as input)"><img draggable="false" data-blob="${a.id}" alt="${esc(a.name)}"></button>`).join('');
     }
     this.thumbs(this.$.msgs);
   }
