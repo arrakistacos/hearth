@@ -55,6 +55,17 @@ export class HubClient {
     });
   }
 
+  // a pipeline media input (picture / audio / video / document from this device): saved by the hub as an artifact
+  uploadPipelineAttachment(file, { signal } = {}) {
+    const meta = encodeURIComponent(JSON.stringify({ name: file.name || 'attachment', mime: file.type || '' }));
+    return this.api('/api/hub/pipelines/attachments', {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Hearth-Meta': meta },
+      body: file,
+      signal,
+    });
+  }
+
   // an artifact or hub file as a blob: URL (images can't send the sign-in header themselves)
   async blobUrl(path) { const r = await this.api(path, { raw: true }); return URL.createObjectURL(await r.blob()); }
 

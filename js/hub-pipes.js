@@ -3,8 +3,10 @@
 // Gemini, Nano Banana...), read from the home PC's capability inventory (/api/hub/capabilities).
 // Wire an output into an input, press Run, and the hub runs the nodes in order, passing text and media along.
 //   drag a node by its header · drag from an output dot to an input dot to link (drop on empty space to add a
-//   linked node) · drag a linked input dot away to unlink · wheel = zoom · drag the background = pan
+//   linked node) · drag a linked input dot away to unlink · wheel / pinch / + − buttons = zoom · drag the background
+//   (or two fingers) = pan · ⛶ = full screen (Fullscreen API, CSS fallback for iPhone Safari)
 //   Shift+A / right-click / double-click = add a node · Delete = remove · Ctrl+S save · Ctrl+Enter run · F fit
+//   + / − / 0 zoom · drop files on the canvas = attachment nodes · 🔒/🔓 on a Local LLM node = terminal access
 import { esc } from './util.js';
 import { toast, modal, confirmBox, showPop, closePop, h } from './ui.js';
 
@@ -15,6 +17,9 @@ const STATUS = { waiting: 'queued', running: 'running', done: 'done', failed: 'f
 const RUN_LIVE = new Set(['queued', 'running']);
 const LAST_KEY = 'hearth:pipe:last';
 const W = 236;
+const ZMIN = 0.15, ZMAX = 2.5;
+const MAX_UPLOAD = 100 * 1024 * 1024; // the hub's pipeline upload limit
+const ATTACH_ACCEPT = 'image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
 const rand = () => Math.random().toString(36).slice(2, 7);
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
@@ -56,15 +61,22 @@ export class PipeEditor {
         <button type="button" data-pp="stop" class="pp-stop hidden" title="Stop this run">■ Stop</button>
         <span class="pp-status" aria-live="polite"></span>
         <span class="pp-sp"></span>
-        <button type="button" data-pp="fit" title="Fit everything (F)">⤢</button>
         <button type="button" data-pp="inventory" title="Everything installed on the home PC">Inventory</button>
+        <button type="button" data-pp="fullscreen" class="pp-fsb" title="Full screen (Esc to leave)" aria-pressed="false">⛶</button>
         <button type="button" data-pp="more" title="More">⋯</button>
       </div>
       <div class="pp-canvas" tabindex="0">
         <div class="pp-world"><svg class="pp-wires" width="1" height="1"><defs><filter id="pp-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter></defs><g class="pp-wg"></g><path class="pp-temp hidden"/></svg><div class="pp-nodes"></div></div>
+        <div class="pp-zoom" role="toolbar" aria-label="Zoom">
+          <button type="button" data-pp="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <button type="button" data-pp="zoom-reset" class="pp-zl" title="Actual size (0)">100%</button>
+          <button type="button" data-pp="zoom-in" title="Zoom in (+)" aria-label="Zoom in">＋</button>
+          <button type="button" data-pp="fit" title="Fit everything (F)" aria-label="Fit everything">⤢</button>
+          <button type="button" data-pp="fullscreen" class="pp-fsb" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button>
+        </div>
         <div class="pp-empty hidden"><div><b>Build a pipeline</b><p>Every node can become any capability on the home PC: a local model, a voice, music, video, Blender, Claude, Gemini or Nano Banana. Link outputs to inputs and press Run.</p>
           <p><button type="button" class="btn sm primary" data-pp="add">＋ Add a node</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-starter">Starter</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-showcase">Story to film</button></p>
-          <p class="muted sm">Shift+A or right-click to add · drag from a dot to link · wheel to zoom</p></div></div>
+          <p class="muted sm">Shift+A or right-click to add · drag from a dot to link · wheel or pinch to zoom · drop files here to attach them</p></div></div>
       </div>
       <aside class="pp-insp hidden"></aside>`;
     const q = (s) => this.root.querySelector(s);
@@ -72,7 +84,33 @@ export class PipeEditor {
     this.root.addEventListener('click', (e) => this.onClick(e));
     this.$.list.addEventListener('change', () => this.pickList());
     this.$.name.addEventListener('input', () => { this.g.name = this.$.name.value; this.markDirty(); });
+    this.$.zl = q('.pp-zl');
     const c = this.$.canvas;
+    // two fingers = pinch zoom + pan (tracked before onDown so a second finger never starts its own drag)
+    this.ptrs = new Map(); this.pinching = false;
+    c.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.ptrs.size === 2) this.startPinch();
+    }, { capture: true });
+    const ptrMove = (e) => { if (!this.ptrs.has(e.pointerId)) return; this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (this.pinching) this.movePinch(); };
+    const ptrEnd = (e) => { if (!this.ptrs.delete(e.pointerId)) return; if (this.ptrs.size < 2 && this.pinching) { this.pinching = false; this.$.canvas.classList.remove('panning'); } };
+    window.addEventListener('pointermove', ptrMove); window.addEventListener('pointerup', ptrEnd); window.addEventListener('pointercancel', ptrEnd);
+    // files dropped on the canvas become attachment nodes
+    c.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); c.classList.add('dropping'); } });
+    c.addEventListener('dragleave', (e) => { if (e.target === c) c.classList.remove('dropping'); });
+    c.addEventListener('drop', (e) => { c.classList.remove('dropping'); const files = [...(e.dataTransfer?.files || [])]; if (!files.length) return; e.preventDefault(); this.dropFiles(files, e.clientX, e.clientY); });
+    // full screen: keep the view centred when the canvas changes size; leave our mode when the browser leaves its own
+    const onFs = () => { if (this.fs && this.fsApi && !(document.fullscreenElement || document.webkitFullscreenElement)) this.setFullscreen(false); };
+    document.addEventListener('fullscreenchange', onFs); document.addEventListener('webkitfullscreenchange', onFs);
+    if (typeof ResizeObserver === 'function') {
+      this.size = null;
+      new ResizeObserver(([en]) => {
+        const { width, height } = en.contentRect;
+        if (this.size && width && height) { this.view.x += (width - this.size.w) / 2; this.view.y += (height - this.size.h) / 2; this.applyView(); }
+        if (width && height) this.size = { w: width, h: height };
+      }).observe(c);
+    }
     c.addEventListener('pointerdown', (e) => this.onDown(e));
     c.addEventListener('wheel', (e) => { e.preventDefault(); const f = Math.exp(-(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0015); this.zoomAt(e.clientX, e.clientY, f); }, { passive: false });
     c.addEventListener('contextmenu', (e) => { if (e.target.closest('.pp-node')) return; e.preventDefault(); this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY)); });
@@ -88,7 +126,7 @@ export class PipeEditor {
     if (!this.opened) { this.opened = true; await this.loadList(); const last = get(LAST_KEY); if (last && this.list.some((p) => p.id === last)) await this.open(last); else this.render(); this.loadLatestRun(); }
     else this.render();
   }
-  hide() { this.visible = false; closePop(); }
+  hide() { this.visible = false; closePop(); if (this.fs) this.setFullscreen(false); }
 
   // ------------------------------------------------------------ data
   async loadInventory(refresh = false) {
@@ -121,7 +159,7 @@ export class PipeEditor {
   }
   load(g, { fit = true } = {}) {
     this.g = { id: g.id || null, name: g.name || 'Untitled pipeline', description: g.description || '', nodes: (g.nodes || []).map((n) => ({ ...n, config: { ...(n.config || {}) } })), edges: (g.edges || []).map((e) => ({ ...e })) };
-    this.dirty = false; this.sel = { node: null, edge: null }; this.problems.clear();
+    this.dirty = false; this.sel = { node: null, edge: null }; this.problems.clear(); this.plan = null;
     if (this.run?.graphId !== this.g.id) this.run = null;
     if (this.g.id) put(LAST_KEY, this.g.id);
     this.$.name.value = this.g.name;
@@ -172,6 +210,7 @@ export class PipeEditor {
       this.problems = new Map();
       for (const p of v.errors || []) if (p.node) this.problems.set(p.node, p.msg);
       if (!v.ok) { this.render(); toast(v.errors[0]?.msg || 'The pipeline has problems', 'bad'); return; }
+      this.plan = v.resources || null;
       for (const w of (v.warnings || []).slice(0, 2)) toast(w.msg);
     } catch (e) { toast(e.message, 'bad'); return; }
     if ((this.dirty || !this.g.id) && !(await this.save({ quiet: true }))) return;
@@ -202,7 +241,12 @@ export class PipeEditor {
     if (!r) { this.setStatus(this.g.nodes.length ? `${this.g.nodes.length} nodes · ${this.g.edges.length} links` : ''); return; }
     const ns = Object.values(r.nodes || {}); const done = ns.filter((n) => n.status === 'done').length;
     if (r.status === 'queued') this.setStatus('Queued (another pipeline is running)…');
-    else if (r.status === 'running') { const cur = r.current && this.g.nodes.find((n) => n.id === r.current); const p = r.current ? r.nodes[r.current]?.progress : ''; this.setStatus(`Running ${done + 1}/${ns.length}${cur ? ` · ${cur.label || this.caps.get(cur.cap)?.name}` : ''}${p ? `: ${p}` : ''}`); }
+    else if (r.status === 'running') {
+      const ids = r.running?.length ? r.running : r.current ? [r.current] : [];
+      const names = ids.map((id) => { const n = this.g.nodes.find((x) => x.id === id); return n ? n.label || this.caps.get(n.cap)?.name : id; });
+      const p = ids.length === 1 ? r.nodes[ids[0]]?.progress : '';
+      this.setStatus(`Running ${done}/${ns.length} done${names.length ? ` · ${names.join(' + ')}` : ''}${p ? `: ${p}` : ''}`);
+    }
     else if (r.status === 'done') this.setStatus(`Done in ${dur(r.startedAt || r.createdAt, r.endedAt)} · ${ago(r.endedAt)} ago`, 'ok');
     else this.setStatus(`${r.status === 'stopped' ? 'Stopped' : r.status === 'interrupted' ? 'Interrupted' : 'Failed'}${r.error ? `: ${r.error}` : ''}`, 'bad');
   }
@@ -213,12 +257,60 @@ export class PipeEditor {
     const { x, y, z } = this.view;
     this.$.world.style.transform = `translate(${x}px,${y}px) scale(${z})`;
     this.$.canvas.style.setProperty('--gx', `${x}px`); this.$.canvas.style.setProperty('--gy', `${y}px`); this.$.canvas.style.setProperty('--gs', `${26 * z}px`);
+    if (this.$.zl) this.$.zl.textContent = `${Math.round(z * 100)}%`;
   }
   toWorld(cx, cy) { const r = this.$.canvas.getBoundingClientRect(); return { x: (cx - r.left - this.view.x) / this.view.z, y: (cy - r.top - this.view.y) / this.view.z }; }
   zoomAt(cx, cy, f) {
     const r = this.$.canvas.getBoundingClientRect(); const p = this.toWorld(cx, cy);
-    this.view.z = clamp(this.view.z * f, 0.2, 2.2);
+    this.view.z = clamp(this.view.z * f, ZMIN, ZMAX);
     this.view.x = cx - r.left - p.x * this.view.z; this.view.y = cy - r.top - p.y * this.view.z; this.applyView();
+  }
+  // zoom around the middle of the canvas (buttons, keys); to = an absolute zoom level
+  zoomBy(f, to = null) {
+    const r = this.$.canvas.getBoundingClientRect();
+    this.zoomAt(r.left + r.width / 2, r.top + r.height / 2, to != null ? to / this.view.z : f);
+  }
+  startPinch() {
+    const [a, b] = [...this.ptrs.values()];
+    const r = this.$.canvas.getBoundingClientRect();
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    this.pinching = true; this.pinched = true;
+    this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: this.view.z, w: this.toWorld(mid.x, mid.y), r };
+    this.$.canvas.classList.add('panning');
+    this.$.temp.classList.add('hidden'); this.root.classList.remove('linking');
+  }
+  movePinch() {
+    const [a, b] = [...this.ptrs.values()]; if (!a || !b) return;
+    const P = this.pinch; const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    this.view.z = clamp(P.z0 * (Math.hypot(a.x - b.x, a.y - b.y) / P.d0), ZMIN, ZMAX);
+    // the world point that was under the fingers stays under them (pinch = zoom + pan)
+    this.view.x = mid.x - P.r.left - P.w.x * this.view.z; this.view.y = mid.y - P.r.top - P.w.y * this.view.z;
+    this.applyView();
+  }
+  // Full screen: the editor covers the window (CSS, works everywhere incl. iPhone Safari) and, where the browser
+  // allows it, the page enters real full screen too. The whole page goes full screen (not just the editor) so menus,
+  // dialogs and toasts - which live on <body> - stay visible.
+  async setFullscreen(on) {
+    if (!!on === !!this.fs) return;
+    this.fs = !!on;
+    this.root.classList.toggle('pp-fs', this.fs);
+    document.body.classList.toggle('pp-fs-on', this.fs);
+    for (const b of this.root.querySelectorAll('.pp-fsb')) { b.setAttribute('aria-pressed', String(this.fs)); b.title = this.fs ? 'Leave full screen (Esc)' : 'Full screen'; b.textContent = this.fs ? '🗗' : '⛶'; }
+    const el = document.documentElement;
+    if (this.fs) {
+      this.fsApi = false;
+      try {
+        if (el.requestFullscreen && !document.fullscreenElement) { await el.requestFullscreen({ navigationUI: 'hide' }); this.fsApi = true; }
+        else if (el.webkitRequestFullscreen && !document.webkitFullscreenElement) { el.webkitRequestFullscreen(); this.fsApi = true; }
+      } catch { this.fsApi = false; /* iPhone Safari / denied: the CSS full screen still applies */ }
+    } else {
+      const was = this.fsApi; this.fsApi = false;
+      try {
+        if (was && document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+        else if (was && document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch { /* already left */ }
+    }
+    this.$.canvas.focus({ preventScroll: true });
   }
   fit() {
     const ns = this.g.nodes; if (!ns.length) { this.view = { x: 60, y: 60, z: 0.9 }; this.applyView(); return; }
@@ -227,6 +319,7 @@ export class PipeEditor {
     const pad = 40; const inspW = this.sel.node ? 310 : 0;
     const z = clamp(Math.min((R.width - inspW - pad * 2) / (bb.x1 - bb.x0 || 1), (R.height - pad * 2) / (bb.y1 - bb.y0 || 1)), 0.25, 1.1);
     this.view = { z, x: (R.width - inspW - (bb.x1 - bb.x0) * z) / 2 - bb.x0 * z, y: (R.height - (bb.y1 - bb.y0) * z) / 2 - bb.y0 * z };
+    this.size = { w: R.width, h: R.height }; // fitted to this size: a resize notification for it must not shift the view again
     this.applyView();
   }
 
@@ -260,7 +353,8 @@ export class PipeEditor {
     }).join('');
     const outs = (c.outputs || []).map((p) => `<span class="pp-port out" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type})"><span>${esc(p.label)}</span><i class="pp-dot"></i></span>`).join('');
     const sum = configSummary(n, c);
-    return `<div class="pp-nh" data-drag><span class="pp-orb"><i></i></span><span class="pp-tt"><b>${esc(n.label || c.name)}</b><small>${esc(c.name)}${c.available === false ? ' · not installed' : ''}</small></span><span class="pp-badge"></span></div>
+    const lock = n.cap === 'local.chat' ? `<button type="button" class="pp-lock${n.config?.terminal === true ? ' open' : ''}" data-pp="node-lock" data-id="${esc(n.id)}" title="${n.config?.terminal === true ? 'Unlocked: this node may run commands and edit files on the home PC. Click to lock it (inference only).' : 'Locked: inference only. Click to give this node terminal access.'}" aria-label="${n.config?.terminal === true ? 'Terminal unlocked' : 'Terminal locked'}">${n.config?.terminal === true ? '🔓' : '🔒'}</button>` : '';
+    return `<div class="pp-nh" data-drag><span class="pp-orb"><i></i></span><span class="pp-tt"><b>${esc(n.label || c.name)}</b><small>${esc(c.name)}${c.available === false ? ' · not installed' : ''}</small></span>${lock}<span class="pp-badge"></span></div>
       <div class="pp-io"><div class="pp-ins">${ins}</div><div class="pp-outs">${outs}</div></div>
       ${sum ? `<div class="pp-sum">${esc(sum)}</div>` : ''}<div class="pp-prev"></div>`;
   }
@@ -270,10 +364,10 @@ export class PipeEditor {
       const el = this.els.get(n.id); if (!el) continue;
       const c = this.capOf(n); const st = r?.nodes?.[n.id];
       const status = st?.status || 'idle';
-      el.className = `pp-node st-${status}${this.sel.node === n.id ? ' sel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}`;
+      el.className = `pp-node st-${status}${this.sel.node === n.id ? ' sel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}`;
       const badge = el.querySelector('.pp-badge'); if (badge) badge.textContent = st ? STATUS[status] || status : '';
       const prev = el.querySelector('.pp-prev'); if (!prev) continue;
-      const sig = JSON.stringify([status, st?.progress, st?.error, st?.note, Object.values(st?.outputs || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
+      const sig = JSON.stringify([n.config?.artifact?.id, status, st?.progress, st?.error, st?.note, Object.values(st?.outputs || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
       if (prev._sig === sig) continue; prev._sig = sig;
       prev.innerHTML = this.prevHTML(n, st);
       prev.classList.toggle('bad', !!(st?.error && status !== 'done') || this.problems.has(n.id));
@@ -282,7 +376,13 @@ export class PipeEditor {
   }
   prevHTML(n, st) {
     if (this.problems.has(n.id)) return esc(this.problems.get(n.id));
-    if (!st) { const c = this.capOf(n); return c?.available === false ? esc(c.why || 'not installed on the home PC') : ''; }
+    const att = n.cap === 'io.file' ? n.config?.artifact : null;
+    if (!st || (st.status === 'waiting' && !st.progress)) {
+      const c = this.capOf(n);
+      if (att?.id) return valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true);
+      return c?.available === false ? esc(c.why || 'not installed on the home PC') : '';
+    }
+    if (st.status === 'waiting' && st.progress) return `<span class="pp-wait">⏳ ${esc(st.progress)}</span>`;
     if (st.status === 'running') return `<span class="pp-spin"></span>${esc(st.progress || 'working…')}`;
     if (st.error && st.status !== 'done') return esc(st.error);
     const outs = Object.entries(st.outputs || {});
@@ -373,6 +473,9 @@ export class PipeEditor {
   onDown(e) {
     if (e.button === 2) return;
     const t = e.target;
+    if (t.closest('.pp-zoom')) return;
+    if (this.ptrs.size >= 2) return; // the second finger of a pinch
+    if (this.ptrs.size <= 1) this.pinched = false;
     this.$.canvas.focus({ preventScroll: true });
     closePop();
     const portEl = t.closest('.pp-port'); const nodeEl = t.closest('.pp-node');
@@ -390,6 +493,7 @@ export class PipeEditor {
     }
     if (nodeEl) {
       const id = nodeEl.dataset.id;
+      if (t.closest('button')) return; // the node's own buttons (lock, open, play)
       if (this.sel.node !== id) this.select(id);
       if (t.closest('[data-drag]') || !t.closest('audio, video, a, button, .pp-prev')) return this.dragNode(e, id);
       return;
@@ -407,14 +511,15 @@ export class PipeEditor {
   dragPan(e) {
     const sx = e.clientX, sy = e.clientY, vx = this.view.x, vy = this.view.y; let moved = false;
     this.$.canvas.classList.add('panning');
-    this.track(e, (ev) => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 3) moved = true; this.view.x = vx + ev.clientX - sx; this.view.y = vy + ev.clientY - sy; this.applyView(); },
-      () => { this.$.canvas.classList.remove('panning'); if (!moved && (this.sel.node || this.sel.edge)) this.select(null); });
+    this.track(e, (ev) => { if (this.pinching || this.pinched) { moved = true; return; } if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 3) moved = true; this.view.x = vx + ev.clientX - sx; this.view.y = vy + ev.clientY - sy; this.applyView(); },
+      () => { if (!this.pinching) this.$.canvas.classList.remove('panning'); if (!moved && (this.sel.node || this.sel.edge)) this.select(null); });
   }
   dragNode(e, id) {
     const n = this.g.nodes.find((x) => x.id === id); if (!n) return;
     const s = this.toWorld(e.clientX, e.clientY); const ox = n.x, oy = n.y; let moved = false;
     const el = this.els.get(id);
     this.track(e, (ev) => {
+      if (this.pinching || this.pinched) return;
       const p = this.toWorld(ev.clientX, ev.clientY);
       const nx = Math.round(ox + p.x - s.x), ny = Math.round(oy + p.y - s.y);
       if (!moved && Math.abs(nx - ox) + Math.abs(ny - oy) < 3) return;
@@ -427,11 +532,12 @@ export class PipeEditor {
     const temp = this.$.temp; temp.classList.remove('hidden'); temp.style.stroke = TYPE_COLOR[from.type] || '#fff';
     this.root.classList.add('linking'); this.root.dataset.linkType = from.type;
     for (const p of this.root.querySelectorAll('.pp-port.in')) p.classList.toggle('ok', canConnect(from.type, p.dataset.type) && p.closest('.pp-node')?.dataset.id !== from.node);
-    const at = (ev) => { const b = this.toWorld(ev.clientX, ev.clientY); temp.setAttribute('d', this.path(a, b)); };
+    const at = (ev) => { if (this.pinching || this.pinched) return; const b = this.toWorld(ev.clientX, ev.clientY); temp.setAttribute('d', this.path(a, b)); };
     at(e);
     this.track(e, at, (ev) => {
       temp.classList.add('hidden'); this.root.classList.remove('linking');
       for (const p of this.root.querySelectorAll('.pp-port.ok')) p.classList.remove('ok');
+      if (this.pinched) return; // turned into a pinch: no link
       const el = document.elementFromPoint(ev.clientX, ev.clientY);
       const port = el?.closest?.('.pp-port.in'); const node = el?.closest?.('.pp-node');
       if (port && node) { this.connect({ node: from.node, port: from.port }, { node: node.dataset.id, port: port.dataset.port }); return; }
@@ -448,7 +554,10 @@ export class PipeEditor {
     if ((e.ctrlKey || e.metaKey) && k === 'd' && this.sel.node) { e.preventDefault(); this.duplicateNode(this.sel.node); return; }
     if (e.shiftKey && k === 'a') { e.preventDefault(); const r = this.$.canvas.getBoundingClientRect(); this.palette(r.left + r.width / 2 - 140, r.top + 60, this.toWorld(r.left + r.width / 2 - W / 2, r.top + r.height / 2 - 60)); return; }
     if (k === 'f' || k === 'home') { e.preventDefault(); this.fit(); return; }
-    if (k === 'escape') { this.select(null); return; }
+    if (k === '+' || k === '=') { e.preventDefault(); this.zoomBy(1.2); return; }
+    if (k === '-' || k === '_') { e.preventDefault(); this.zoomBy(1 / 1.2); return; }
+    if (k === '0') { e.preventDefault(); this.zoomBy(1, 1); return; }
+    if (k === 'escape') { if (this.sel.node || this.sel.edge || !this.fs) this.select(null); else this.setFullscreen(false); return; }
     if (k === 'delete' || k === 'backspace') {
       if (this.sel.edge) { this.g.edges = this.g.edges.filter((x) => x.id !== this.sel.edge); this.sel.edge = null; this.markDirty(); this.render(); this.paintInsp(); e.preventDefault(); }
       else if (this.sel.node) { this.deleteNode(this.sel.node); e.preventDefault(); }
@@ -462,6 +571,13 @@ export class PipeEditor {
     if (a === 'run') return this.runNow();
     if (a === 'stop') return this.stopRun();
     if (a === 'fit') return this.fit();
+    if (a === 'zoom-in') return this.zoomBy(1.25);
+    if (a === 'zoom-out') return this.zoomBy(1 / 1.25);
+    if (a === 'zoom-reset') return this.zoomBy(1, 1);
+    if (a === 'fullscreen') return this.setFullscreen(!this.fs);
+    if (a === 'node-lock') return this.toggleLock(b.dataset.id);
+    if (a === 'att-clear') { const n = this.g.nodes.find((x) => x.id === this.sel.node); if (n) { delete n.config.artifact; this.markDirty(); this.render(); this.paintInsp(); } return; }
+    if (a === 'resources') return this.showResources();
     if (a === 'inventory') return this.showInventory();
     if (a === 'tpl') return this.useTemplate(b.dataset.tpl);
     if (a === 'templates') return this.templateMenu(b);
@@ -485,12 +601,14 @@ export class PipeEditor {
       <button type="button" data-m="new"><b>New pipeline</b></button>
       <button type="button" data-m="dup"${this.g.nodes.length ? '' : ' disabled'}><b>Duplicate this pipeline</b></button>
       <button type="button" data-m="rescan"><b>Rescan installed models &amp; tools</b><small>Refresh the capability inventory on the home PC</small></button>
+      <button type="button" data-m="resources"><b>GPU &amp; memory</b><small>What is loaded, running and waiting; what was unloaded to make room</small></button>
       <button type="button" data-m="del" class="danger"${this.g.id ? '' : ' disabled'}><b>Delete this pipeline</b></button></div>`);
     el.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-m]'); if (!b || b.disabled) return; closePop();
       if (b.dataset.m === 'new') { if (await this.leaveOk()) this.load(blank()); }
       if (b.dataset.m === 'dup') { this.load({ ...this.graphOut(), id: null, name: `${this.g.name} (copy)` }, { fit: false }); this.markDirty(); }
       if (b.dataset.m === 'rescan') this.loadInventory(true);
+      if (b.dataset.m === 'resources') this.showResources();
       if (b.dataset.m === 'del') this.remove();
     });
     const r = btn.getBoundingClientRect(); showPop(r.right - 260, r.bottom + 4, el);
@@ -541,6 +659,7 @@ export class PipeEditor {
     if (c?.gate === 'unlock' && !s.localEdit) warn.push('Local is locked: this node runs commands, so unlock Local (top bar) before running.');
     if (n.cap === 'blender.render' && !s.localEdit) warn.push('A custom Python script input needs Local unlocked; the built-in scenes work while locked.');
     if (n.cap === 'local.chat' && n.config.model && n.config.model !== 'current') warn.push('Picking a specific model swaps Local\'s chat model (and the Uncensored toggle) when this node runs.');
+    if (n.cap === 'local.chat' && n.config.terminal === true) warn.push(s.localEdit ? 'Terminal unlocked: this node may run PowerShell commands and change files on the home PC while it works.' : 'Terminal unlocked, but Local is locked (top bar): this node will refuse to run until you unlock Local or lock the node.');
     if (this.problems.has(n.id)) warn.push(this.problems.get(n.id));
     const ins = (c?.inputs || []).map((p) => {
       const es = this.edgesInto(n.id, p.key);
@@ -552,12 +671,14 @@ export class PipeEditor {
     box.innerHTML = `<div class="pp-ih" style="--pc:${colorOf(c)}"><span class="pp-orb"><i></i></span><input data-label value="${esc(n.label || '')}" placeholder="${esc(c?.name || 'Label')}" aria-label="Node label" maxlength="80"><button type="button" class="icon-btn" data-pp="insp-close" title="Close">✕</button></div>
       <div class="pp-ib">
         <div class="pp-f"><label>Behaves as <small>any node can become any capability</small></label><select data-cap>${capOpts}</select><p class="muted sm">${esc(c?.description || '')}</p></div>
+        ${this.memHTML(n)}
         ${warn.map((w) => `<p class="pp-warn">${esc(w)}</p>`).join('')}
         ${ins ? `<h4>Inputs</h4>${ins}` : ''}
         ${cfg ? `<h4>Settings</h4>${cfg}` : ''}
         <h4>Result</h4><div class="pp-res"></div>
         <div class="pp-iacts"><button type="button" class="btn sm" data-pp="node-dup" data-id="${esc(n.id)}">Duplicate</button><button type="button" class="btn sm danger" data-pp="node-del" data-id="${esc(n.id)}">Delete node</button></div>
       </div>`;
+    for (const img of box.querySelectorAll('.pp-attp img[data-src]')) this.loadBlob(img.dataset.src).then((u) => { if (u) { img.src = u; img.classList.remove('loading'); } });
     this.paintInspResult();
   }
   async paintInspResult() {
@@ -587,6 +708,7 @@ export class PipeEditor {
     const t = e.target;
     if (t.matches('[data-label]')) { n.label = t.value; this.markDirty(); this.render(); return; }
     if (t.matches('[data-cap]') && committed) return this.changeCap(n, t.value);
+    if (t.matches('[data-att]')) { if (committed && t.files?.[0]) this.attach(n, t.files[0]); return; }
     const key = t.dataset.cfg; if (!key) return;
     if (t.type === 'checkbox') { if (!committed) return; n.config[key] = t.checked; }
     else if (t.type === 'number') { if (t.value === '') delete n.config[key]; else n.config[key] = Number(t.value); }
@@ -613,6 +735,73 @@ export class PipeEditor {
     const dropped = before - this.g.edges.length;
     if (dropped) toast(`${dropped} link${dropped > 1 ? 's' : ''} no longer fit${dropped > 1 ? '' : 's'} and ${dropped > 1 ? 'were' : 'was'} removed`);
     this.markDirty(); this.render(); this.paintInsp();
+  }
+
+  // the node's memory need: from the running / last run, else from the last plan (validate)
+  memHTML(n) {
+    const r = this.run && this.run.graphId === this.g.id ? this.run : null;
+    const d = r?.nodes?.[n.id]?.demand || this.plan?.nodes?.[n.id];
+    if (!d || (!d.gpu && !d.ram && !Object.keys(d.slots || {}).length)) return '';
+    const gb = (mb) => (mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+    const what = d.gpu ? `about ${gb(d.gpu)} of GPU memory` : d.kind === 'cloud' ? 'a cloud CLI slot' : `about ${gb(d.ram)} of RAM`;
+    return `<p class="pp-mem" title="The hub runs nodes side by side only when their memory fits, and unloads idle models to make room">▦ Needs ${what}${d.why ? ` · ${esc(d.why)}` : ''}</p>`;
+  }
+  // 🔒 / 🔓 on a Local LLM node: terminal access for that node only (it also needs Local unlocked in the top bar)
+  async toggleLock(id) {
+    const n = this.g.nodes.find((x) => x.id === id); if (!n || n.cap !== 'local.chat') return;
+    if (n.config.terminal !== true) {
+      const ok = await confirmBox(`Unlock "${n.label || 'Local LLM'}"? While it runs, this node may run PowerShell commands and read, write and edit files on the home PC to do its job. It also needs Local unlocked in the top bar.`, 'Unlock node', true);
+      if (!ok) return;
+      n.config.terminal = true;
+      if (!this.settings()?.localEdit) toast('Node unlocked. Local is still locked in the top bar, so this node will refuse to run until you unlock Local.');
+    } else n.config.terminal = false;
+    this.problems.delete(n.id);
+    this.markDirty(); this.render(); if (this.sel.node === id) this.paintInsp();
+  }
+  // upload a file from this device as the node's attachment (an artifact on the hub)
+  async attach(n, file) {
+    if (!file) return;
+    if (file.size > MAX_UPLOAD) { toast(`${file.name} is ${(file.size / 1048576).toFixed(0)} MB; attachments can be up to ${MAX_UPLOAD / 1048576} MB`, 'bad'); return; }
+    const st = this.sel.node === n.id ? this.$.insp.querySelector('.pp-attst') : null;
+    if (st) st.textContent = `Uploading ${file.name}…`;
+    this.setStatus(`Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`);
+    try {
+      const j = await this.client.uploadPipelineAttachment(file);
+      const a = j.attachment;
+      n.config.artifact = { id: a.id, name: a.name, mime: a.mime, size: a.size, kind: a.kind };
+      if (!n.label || n.label === 'File / attachment' || n.label === 'File') n.label = clip(a.name.replace(/\.[^.]+$/, ''), 40);
+      this.problems.delete(n.id);
+      this.markDirty(); this.render(); if (this.sel.node === n.id) this.paintInsp();
+      this.setStatus(`Attached ${a.name} (saved in Artifacts)`, 'ok');
+    } catch (e) {
+      if (st) st.textContent = '';
+      this.setStatus(`Upload failed: ${e.message}`, 'bad'); toast(`Upload failed: ${e.message}`, 'bad');
+    }
+  }
+  // files dropped on the canvas: one attachment node each
+  async dropFiles(files, cx, cy) {
+    if (!this.caps.get('io.file')) { toast('The inventory has not loaded yet', 'bad'); return; }
+    const p = this.toWorld(cx, cy);
+    for (const [i, file] of files.slice(0, 8).entries()) {
+      const n = this.addNode({ cap: 'io.file', name: clip(file.name.replace(/\.[^.]+$/, ''), 40) }, { x: p.x - W / 2 + i * 30, y: p.y - 30 + i * 40 });
+      if (n) await this.attach(n, file);
+    }
+  }
+  // what the GPU / RAM manager sees right now
+  async showResources() {
+    let s;
+    try { s = (await this.client.hub('/pipelines/resources')).resources; } catch (e) { toast(e.status === 404 ? 'The gateway has no resource manager yet: restart it to load the new version.' : e.message, 'bad'); return; }
+    const gb = (mb) => (mb == null ? '?' : mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+    const ago2 = (t) => (t ? `${ago(t)} ago` : '');
+    const rows = (list, f) => list.map(f).join('') || '<tr><td class="muted">none</td></tr>';
+    modal('GPU & memory for pipelines', `<div class="pp-inv">
+      <p class="sm">GPU budget <b>${gb(s.pools?.gpu)}</b> of the ${gb(s.totalGpuMB)} carve-out${s.measured ? ` · in use now <b>${gb(s.measured.dedicatedMB)}</b>` : ''} · free RAM ${gb(s.freeRamMB)}${s.online ? '' : ' · <span class="pp-no">model server offline</span>'}</p>
+      <p class="muted sm">Nodes run side by side only when their memory fits the budget; idle local models are unloaded (cheapest first) to make room, never while Local is answering, and Local's chat model is loaded again after the run.</p>
+      <h4>Loaded local models</h4><table>${rows(s.resident || [], (m) => `<tr><td><b>${esc(m.model)}</b></td><td class="muted">${esc(m.state)}</td><td>${gb(m.gpuMB)}</td></tr>`)}</table>
+      <h4>Running nodes</h4><table>${rows(s.leases || [], (l) => `<tr><td><b>${esc(l.label)}</b></td><td class="muted">${esc(l.kind)}${l.models?.length ? ` · ${esc(l.models.join(', '))}` : ''}</td><td>${l.gpu ? gb(l.gpu) : '—'}</td></tr>`)}</table>
+      <h4>Waiting</h4><table>${rows(s.waiting || [], (w) => `<tr><td><b>${esc(w.label)}</b></td><td class="muted">${esc(w.why || '…')}</td></tr>`)}</table>
+      <h4>Recently unloaded to make room</h4><table>${rows(s.evicted || [], (x) => `<tr><td><b>${esc(x.model)}</b></td><td class="muted">for ${esc(x.for)} · ${ago2(x.at)}</td></tr>`)}</table>
+    </div>`, { wide: true, actions: [{ label: 'Refresh', action: () => { setTimeout(() => this.showResources(), 0); } }, { label: 'Close', primary: true }] });
   }
 
   // ------------------------------------------------------------ media
@@ -658,7 +847,7 @@ function portsMini(c) {
 function configSummary(n, c) {
   const bits = [];
   for (const f of c.config || []) {
-    if (!['enum', 'number', 'boolean'].includes(f.type)) continue;
+    if (!['enum', 'number', 'boolean'].includes(f.type) || ['terminal', 'max_steps'].includes(f.key)) continue;
     const v = n.config?.[f.key] ?? f.default;
     if (v === undefined || v === '' || v === f.default) continue;
     if (f.type === 'boolean') { if (v) bits.push(f.label); continue; }
@@ -666,11 +855,17 @@ function configSummary(n, c) {
     bits.push(`${f.label}: ${o ? clip(o.label, 26) : v}`);
   }
   if (n.cap === 'io.text' && n.config?.text) return clip(n.config.text, 90);
+  if (n.cap === 'io.file') return n.config?.artifact?.name ? `📎 ${clip(n.config.artifact.name, 40)}` : n.config?.path ? clip(n.config.path, 60) : '';
   return bits.slice(0, 3).join(' · ');
 }
 function fieldHTML(f, v) {
   const val = v ?? f.default ?? '';
   const help = f.help ? `<small class="muted">${esc(f.help)}</small>` : '';
+  if (f.type === 'attachment') {
+    const a = v && typeof v === 'object' && v.id ? v : null;
+    const cur = a ? `<div class="pp-attc"><div class="pp-attp">${valueHTML({ type: a.kind || 'file', artifactId: a.id, name: a.name, size: a.size }, false)}</div><span class="muted sm">📎 ${esc(a.name)}${a.size ? ` · ${(a.size / 1048576).toFixed(1)} MB` : ''}</span> <button type="button" class="linkbtn" data-pp="att-clear">Remove</button></div>` : '';
+    return `<div class="pp-f pp-att"><label>${esc(f.label)}</label>${cur}<label class="btn sm pp-attb">📎 ${a ? 'Replace' : 'Attach from this device'}<input type="file" data-att accept="${ATTACH_ACCEPT}"></label><span class="pp-attst muted sm"></span>${help}</div>`;
+  }
   if (f.type === 'enum') {
     const opts = (f.options || []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
     if (val !== '' && !opts.some((o) => o.value === val)) opts.unshift({ value: val, label: `${val} (not installed)` });
