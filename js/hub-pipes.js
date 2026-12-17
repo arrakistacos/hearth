@@ -20,6 +20,32 @@ const W = 236;
 const ZMIN = 0.15, ZMAX = 2.5;
 const MAX_UPLOAD = 100 * 1024 * 1024; // the hub's pipeline upload limit
 const ATTACH_ACCEPT = 'image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+const DEFAULT_VIDEO_MODELS = {
+  'local-video': {
+    label: 'LTX-2.5', family: 'ltx', step: 8, offset: 1, min: 9, max: 257, fixedFps: null,
+    sizeMax: 1280, defaultSize: [768, 512], defaultFrames: 49, keyframes: true, refs: 0,
+  },
+  'local-video-hyperflow': {
+    label: 'HyperFlow H3 Flash', family: 'h3', step: 17, offset: 5, min: 5, max: 362, fixedFps: 24,
+    sizeMax: 1536, defaultSize: [1344, 768], defaultFrames: 124, keyframes: true, refs: 0, steps: [4, 6, 8],
+    attribution: 'MiniMax H3',
+  },
+  'local-video-hyperflow-ref': {
+    label: 'HyperFlow H3 Flash (references)', family: 'h3', step: 17, offset: 5, min: 5, max: 362, fixedFps: 24,
+    sizeMax: 1536, defaultSize: [1344, 768], defaultFrames: 124, keyframes: false, refs: 9, steps: [4, 6, 8],
+    attribution: 'MiniMax H3',
+  },
+  'local-video-hyperflow-fast': {
+    label: 'HyperFlow H3 Flash fast (Q4_K_M)', family: 'h3', step: 17, offset: 5, min: 5, max: 362, fixedFps: 24,
+    sizeMax: 1536, defaultSize: [960, 544], defaultFrames: 124, keyframes: true, refs: 0, steps: [4, 6, 8], defaultSteps: 4,
+    quant: 'Q4_K_M', attribution: 'MiniMax H3',
+  },
+  'local-video-hyperflow-ref-fast': {
+    label: 'HyperFlow H3 Flash fast (references, Q4_K_M)', family: 'h3', step: 17, offset: 5, min: 5, max: 362, fixedFps: 24,
+    sizeMax: 1536, defaultSize: [960, 544], defaultFrames: 124, keyframes: false, refs: 9, steps: [4, 6, 8], defaultSteps: 4,
+    quant: 'Q4_K_M', attribution: 'MiniMax H3',
+  },
+};
 export const HEARTH_DRAG_MIME = 'application/x-hearth-attachment';
 const kindOfAtt = (name, mime, kind) => {
   if (['image', 'audio', 'video'].includes(kind)) return kind;
@@ -67,6 +93,7 @@ export class PipeEditor {
         <span class="pp-dirty" title="Unsaved changes">●</span>
         <button type="button" data-pp="add" title="Add a node (Shift+A)">＋ Node</button>
         <button type="button" data-pp="templates" title="Start from a template">Templates</button>
+        <button type="button" data-pp="from-idea" title="Generate a whole music-video pipeline (character sheet, song, script, key frames, clips) from one idea">✨ From idea</button>
         <button type="button" data-pp="save" title="Save (Ctrl+S)">Save</button>
         <button type="button" data-pp="run" class="pp-run" title="Run the pipeline (Ctrl+Enter)">▶ Run</button>
         <button type="button" data-pp="stop" class="pp-stop hidden" title="Stop this run">■ Stop</button>
@@ -86,7 +113,7 @@ export class PipeEditor {
           <button type="button" data-pp="fullscreen" class="pp-fsb" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button>
         </div>
         <div class="pp-empty hidden"><div><b>Build a pipeline</b><p>Every node can become any capability on the home PC: a local model, a voice, music, video, Blender, Claude, Gemini or Nano Banana. Link outputs to inputs and press Run.</p>
-          <p><button type="button" class="btn sm primary" data-pp="add">＋ Add a node</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-starter">Starter</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-showcase">Story to film</button></p>
+          <p><button type="button" class="btn sm primary" data-pp="add">＋ Add a node</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-starter">Starter</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-showcase">Story to film</button> <button type="button" class="btn sm" data-pp="from-idea">✨ Music video from an idea</button></p>
           <p class="muted sm">Shift+A or right-click to add · drag from a dot to link · wheel or pinch to zoom · drop files here to attach them</p></div></div>
       </div>
       <aside class="pp-insp hidden"></aside>`;
@@ -360,7 +387,17 @@ export class PipeEditor {
 
   // ------------------------------------------------------------ rendering
   capOf(n) { return this.caps.get(n.cap) || null; }
-  edgesInto(id, port) { return this.g.edges.filter((e) => e.to.node === id && (!port || e.to.port === port)); }
+  edgesInto(id, port) {
+    return this.g.edges
+      .map((e, i) => ({ e, i }))
+      .filter(({ e }) => e.to.node === id && (!port || e.to.port === port))
+      .sort((a, b) => {
+        const ao = Number.isFinite(a.e.order) ? a.e.order : Infinity;
+        const bo = Number.isFinite(b.e.order) ? b.e.order : Infinity;
+        return ao !== bo ? ao - bo : a.i - b.i;
+      })
+      .map(({ e }) => e);
+  }
   render() {
     if (!this.$) return;
     const seen = new Set();
@@ -384,7 +421,8 @@ export class PipeEditor {
     const ins = (c.inputs || []).map((p) => {
       const linked = this.edgesInto(n.id, p.key).length;
       const typed = !linked && p.inline && String(n.config?.[p.key] ?? '').trim();
-      return `<span class="pp-port in${linked ? ' on' : ''}${p.required && !linked && !typed ? ' req' : ''}" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type}${p.multi ? ', many links' : ''}${p.required ? ', required' : ''})"><i class="pp-dot"></i><span>${esc(p.label)}${typed ? `<em>“${esc(clip(typed, 22))}”</em>` : ''}</span></span>`;
+      const cnt = p.multi && linked > 1 ? ` <b class="pp-cnt">(${linked})</b>` : '';
+      return `<span class="pp-port in${p.multi ? ' multi' : ''}${linked ? ' on' : ''}${p.required && !linked && !typed ? ' req' : ''}" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type}${p.multi ? ', many links' : ''}${p.required ? ', required' : ''})"><i class="pp-dot"></i><span>${esc(p.label)}${cnt}${typed ? `<em>“${esc(clip(typed, 22))}”</em>` : ''}</span></span>`;
     }).join('');
     const outs = (c.outputs || []).map((p) => `<span class="pp-port out" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type})"><span>${esc(p.label)}</span><i class="pp-dot"></i></span>`).join('');
     const sum = configSummary(n, c);
@@ -517,9 +555,28 @@ export class PipeEditor {
     const reach = (s, t) => { const seen = new Set(); const st = [s]; while (st.length) { const x = st.pop(); if (x === t) return true; if (seen.has(x)) continue; seen.add(x); for (const e of this.g.edges) if (e.from.node === x) st.push(e.to.node); } return false; };
     if (reach(B.id, A.id)) { toast('That link would make a loop; pipelines flow one way', 'bad'); return false; }
     if (!pi.multi) this.g.edges = this.g.edges.filter((e) => !(e.to.node === to.node && e.to.port === to.port));
-    this.g.edges.push({ id: `e-${rand()}${rand()}`, from: { ...from }, to: { ...to } });
+    const existing = pi.multi ? this.edgesInto(to.node, to.port) : [];
+    const nextEdge = { id: `e-${rand()}${rand()}`, from: { ...from }, to: { ...to } };
+    if (existing.some((e) => Number.isFinite(e.order))) {
+      nextEdge.order = Math.max(-1, ...existing.map((e) => (Number.isFinite(e.order) ? e.order : -1))) + 1;
+    }
+    this.g.edges.push(nextEdge);
     this.problems.delete(B.id);
     this.markDirty(); this.render(); if (this.sel.node === B.id) this.paintInsp();
+    return true;
+  }
+  moveEdge(edgeId, delta) {
+    const e = this.g.edges.find((x) => x.id === edgeId); if (!e) return false;
+    const list = this.edgesInto(e.to.node, e.to.port);
+    const i = list.indexOf(e);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return false;
+    const other = list[j];
+    const gi = this.g.edges.indexOf(e), gj = this.g.edges.indexOf(other);
+    if (gi >= 0 && gj >= 0) [this.g.edges[gi], this.g.edges[gj]] = [this.g.edges[gj], this.g.edges[gi]];
+    [list[i], list[j]] = [list[j], list[i]];
+    list.forEach((x, idx) => { x.order = idx; });
+    this.markDirty(); this.render(); this.paintInsp();
     return true;
   }
   select(nodeId, edgeId = null) {
@@ -641,14 +698,95 @@ export class PipeEditor {
     if (a === 'inventory') return this.showInventory();
     if (a === 'tpl') return this.useTemplate(b.dataset.tpl);
     if (a === 'templates') return this.templateMenu(b);
+    if (a === 'from-idea') return this.fromIdea();
     if (a === 'more') return this.moreMenu(b);
     if (a === 'insp-close') return this.select(null);
     if (a === 'node-del') return this.deleteNode(b.dataset.id);
     if (a === 'node-dup') return this.duplicateNode(b.dataset.id);
     if (a === 'unlink') { this.g.edges = this.g.edges.filter((x) => x.id !== b.dataset.edge); this.markDirty(); this.render(); this.paintInsp(); return; }
+    if (a === 'edge-up') return this.moveEdge(b.dataset.edge, -1);
+    if (a === 'edge-down') return this.moveEdge(b.dataset.edge, 1);
     if (a === 'load-media') { const box = b.closest('.pp-media'); const u = await this.loadBlob(box.dataset.src); if (u) { const tag = box.dataset.kind === 'video' ? 'video' : 'audio'; box.innerHTML = `<${tag} controls src="${u}"></${tag}>`; } return; }
     if (a === 'open-art') { const u = await this.loadBlob(b.dataset.src); if (u) window.open(u, '_blank', 'noopener'); return; }
     if (a === 'copy') { const t = b.closest('.pp-out')?.querySelector('pre')?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { toast('Copy failed', 'bad'); } }
+  }
+  // "✨ From idea": the gateway builds a whole music-video pipeline in the Third eye pattern (pipeline/generate.mjs),
+  // saves it, and we open it. Nothing runs until the person presses Run.
+  async fromIdea() {
+    if (!(await this.leaveOk())) return;
+    const body = h(`<div class="pp-gen">
+      <p class="muted sm">Builds a complete, editable pipeline: character sheet → song → production script (frames F01…) → one image + one video clip per frame, each chained to the previous one. Nothing runs until you press ▶ Run.</p>
+      <label class="fld"><span>Video idea / song description *</span><textarea data-g="idea" rows="6" maxlength="12000" placeholder="e.g. A lonely robot DJ plays a rooftop set at sunrise; as the beat drops the whole city below starts dancing…"></textarea></label>
+      <label class="fld"><span>Title (optional)</span><input data-g="title" maxlength="80" placeholder="from the idea"></label>
+      <label class="fld"><span>Character photo (optional)</span><input data-g="photo" type="file" accept="image/*"></label>
+      <label class="fld"><span>Character notes (optional)</span><input data-g="characterNotes" maxlength="4000" placeholder="e.g. red hoodie, silver chain, always wears sunglasses"></label>
+      <div class="pp-gen-row">
+        <label class="fld"><span>Frames (clips)</span><input data-g="frames" type="number" min="1" max="40" step="1" value="12"></label>
+        <label class="fld"><span>Seconds per clip</span><input data-g="clipSeconds" type="number" min="1" max="15" step="0.5" value="4"></label>
+      </div>
+      <p class="muted sm pp-gen-len"></p>
+      <label class="fld"><span>Video model</span><select data-g="videoModel">
+        <option value="local-video-hyperflow-ref-fast" selected>HyperFlow Ref2VA fast (references, like Third eye)</option>
+        <option value="local-video-hyperflow-ref">HyperFlow Ref2VA (references, Q8, slow)</option>
+        <option value="local-video-hyperflow-fast">HyperFlow fast (start → end keyframes)</option>
+        <option value="local-video-hyperflow">HyperFlow (start → end keyframes, Q8, slow)</option>
+        <option value="local-video">LTX-2.5 (start → end keyframes)</option></select></label>
+      <label class="fld"><span>Video size</span><select data-g="size"><option value="854x480" selected>854×480 (fast, like Third eye)</option><option value="960x544">960×544</option><option value="1344x768">1344×768 (slow)</option></select></label>
+      <label class="pp-gen-chk"><input data-g="song" type="checkbox" checked> Make a song for it (ACE-Step), the exact length of the video</label>
+      <div class="pp-gen-song">
+        <label class="fld"><span>Music style (optional)</span><input data-g="style" maxlength="600" placeholder="written from the idea, e.g. synthwave, female vocals, 110 bpm"></label>
+        <label class="fld"><span>Lyrics (optional)</span><textarea data-g="lyrics" rows="3" maxlength="20000" placeholder="written by Claude from the idea when empty; use [verse] / [chorus] tags"></textarea></label>
+        <label class="pp-gen-chk"><input data-g="instrumental" type="checkbox"> Instrumental (no vocals)</label>
+      </div>
+      <p class="pp-gen-st sm" aria-live="polite"></p></div>`);
+    const q = (k) => body.querySelector(`[data-g="${k}"]`);
+    const len = () => {
+      const n = Math.min(40, Math.max(1, Math.round(Number(q('frames').value) || 12)));
+      const s = Math.min(15, Math.max(1, Number(q('clipSeconds').value) || 4));
+      const t = n * s;
+      body.querySelector('.pp-gen-len').textContent = `${n} clips × ${s} s = ${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')} of video · about ${n * 4 + 10} nodes`;
+    };
+    const songUi = () => { body.querySelector('.pp-gen-song').classList.toggle('hidden', !q('song').checked); q('lyrics').disabled = q('instrumental').checked; };
+    body.addEventListener('input', () => { len(); songUi(); });
+    body.addEventListener('keydown', (e) => e.stopPropagation());
+    len(); songUi();
+    const st = body.querySelector('.pp-gen-st');
+    let busy = false;
+    const submit = async (close, btn) => {
+      if (busy) return;
+      const idea = q('idea').value.trim();
+      if (!idea) { st.textContent = 'Describe the video idea first.'; q('idea').focus(); return; }
+      busy = true; if (btn) btn.disabled = true;
+      try {
+        let character = null;
+        const file = q('photo').files?.[0];
+        if (file) {
+          if (file.size > MAX_UPLOAD) throw new Error(`${file.name} is too large (up to ${MAX_UPLOAD / 1048576} MB)`);
+          st.textContent = `Uploading ${file.name}…`;
+          const a = (await this.client.uploadPipelineAttachment(file)).attachment;
+          character = { id: a.id, name: a.name, mime: a.mime, size: a.size, kind: 'image' };
+        }
+        const [width, height] = q('size').value.split('x').map(Number);
+        st.textContent = 'Building the pipeline…';
+        const j = await this.client.hub('/pipelines/generate/music-video', { method: 'POST', body: {
+          idea, title: q('title').value.trim(), characterNotes: q('characterNotes').value.trim(), character,
+          frames: Number(q('frames').value), clipSeconds: Number(q('clipSeconds').value), videoModel: q('videoModel').value, width, height,
+          song: q('song').checked ? { style: q('style').value.trim(), lyrics: q('lyrics').value.trim(), instrumental: q('instrumental').checked } : false,
+        } });
+        close();
+        this.dirty = false;
+        await this.loadList();
+        this.load(j.pipeline);
+        const warns = j.warnings || [];
+        toast(`Created "${j.pipeline.name}" (${j.pipeline.nodes.length} nodes). Review the prompts, then press ▶ Run.`);
+        if (warns.length) this.setStatus(`Note: ${warns[0].msg}${warns.length > 1 ? ` (+${warns.length - 1} more)` : ''}`, 'bad');
+      } catch (e) {
+        st.textContent = `Could not build it: ${e.message}`;
+        busy = false; if (btn) btn.disabled = false;
+      }
+    };
+    const m = modal('New music video from an idea', body, { wide: true, actions: [{ label: 'Cancel' }, { label: '✨ Build pipeline', primary: true, action: (close) => { submit(close, m.el.querySelector('.modal-f .btn.primary')); return false; } }] });
+    setTimeout(() => q('idea').focus(), 0);
   }
   async templateMenu(btn) {
     const list = await this.templates(); if (!list) return;
@@ -740,13 +878,54 @@ export class PipeEditor {
     if (n.cap === 'local.chat' && n.config.model && n.config.model !== 'current') warn.push('Picking a specific model swaps Local\'s chat model (and the Uncensored toggle) when this node runs.');
     if (n.cap === 'local.chat' && n.config.terminal === true) warn.push(s.localEdit ? 'Terminal unlocked: this node may run PowerShell commands and change files on the home PC while it works.' : 'Terminal unlocked, but Local is locked (top bar): this node will refuse to run until you unlock Local or lock the node.');
     if (this.problems.has(n.id)) warn.push(this.problems.get(n.id));
+    const vProf = n.cap === 'local.video' ? this.videoProfileOf(n.config?.model) : null;
     const ins = (c?.inputs || []).map((p) => {
       const es = this.edgesInto(n.id, p.key);
-      const links = es.map((e) => { const A = this.g.nodes.find((x) => x.id === e.from.node); return `<span class="pp-chip" style="--tc:${TYPE_COLOR[p.type]}">${esc(A?.label || e.from.node)} · ${esc(e.from.port)}<button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></span>`; }).join('');
-      const inline = p.inline && !es.length ? `<textarea data-cfg="${esc(p.key)}" rows="${p.key === 'prompt' || p.key === 'text' || p.key === 'script' ? 4 : 2}" placeholder="Type ${esc(p.label.toLowerCase())}, or link a node into it">${esc(n.config[p.key] ?? '')}</textarea>` : '';
-      return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}</div>`;
+      const isMultiImg = p.multi && p.type === 'image';
+      let links = '';
+      if (isMultiImg && es.length) {
+        // Chain mode: one seconds box per Start→End clip, between the two frames it joins
+        const segMode = n.cap === 'local.video' && vProf?.keyframes && es.length >= 3 && n.config?.multi_frame_mode !== 'first_last';
+        const segVals = segMode ? splitClipDurs(n.config?.durations, es.length - 1) : [];
+        const segFps = vProf ? (vProf.fixedFps ?? clamp(Math.round(Number(n.config?.fps) || 24), 8, 30)) : 24;
+        const segMax = vProf ? Math.floor(((vProf.max - 1) / segFps) * 10) / 10 : 10;
+        const segRow = (idx) => `<div class="pp-seg"><span>↓ Clip ${idx + 1} <small>#${idx + 1}→#${idx + 2}</small></span><input type="number" data-segdur="${idx}" value="${esc(segVals[idx])}" min="0.5" max="${segMax}" step="0.5" placeholder="auto" aria-label="Clip ${idx + 1} seconds"><small>s</small></div>`;
+        const rows = es.map((e, idx) => {
+          const A = this.g.nodes.find((x) => x.id === e.from.node);
+          const src = this.frameThumbSrc(A, e.from.port);
+          const thumb = src ? `<img class="pp-fthumb loading" data-src="${esc(src)}" alt="">` : '<span class="pp-fthumb ph">🖼</span>';
+          let role = `#${idx + 1}`;
+          let ignored = false;
+          if (n.cap === 'local.video') {
+            if (vProf && !vProf.keyframes) {
+              if (idx < vProf.refs) role = `#${idx + 1} · <Picture ${idx + 1}>`;
+              else { role = `#${idx + 1} · ignored (max ${vProf.refs})`; ignored = true; }
+            } else if (es.length === 1) role = '#1 · Start';
+            else if (idx === 0) role = '#1 · Start';
+            else if (idx === es.length - 1) role = `#${idx + 1} · End`;
+            else role = n.config?.multi_frame_mode === 'first_last' ? `#${idx + 1} · Prompt only` : `#${idx + 1} · Key`;
+          }
+          return `<div class="pp-frame${ignored ? ' ignored' : ''}" data-edge="${esc(e.id)}">${thumb}<div class="pp-fm"><b>${esc(A?.label || e.from.node)}</b><small>${esc(role)}</small></div><div class="pp-fa"><button type="button" data-pp="edge-up" data-edge="${esc(e.id)}" title="Move frame earlier"${idx === 0 ? ' disabled' : ''}>↑</button><button type="button" data-pp="edge-down" data-edge="${esc(e.id)}" title="Move frame later"${idx === es.length - 1 ? ' disabled' : ''}>↓</button><button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></div></div>${segMode && idx < es.length - 1 ? segRow(idx) : ''}`;
+        }).join('');
+        links = `<div class="pp-frames">${rows}</div>`;
+      } else {
+        links = es.map((e) => { const A = this.g.nodes.find((x) => x.id === e.from.node); return `<span class="pp-chip" style="--tc:${TYPE_COLOR[p.type]}">${esc(A?.label || e.from.node)} · ${esc(e.from.port)}<button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></span>`; }).join('');
+      }
+      const ph = p.key === 'prompt' && (n.cap === 'local.video' || n.cap === 'local.chat')
+        ? (n.cap === 'local.chat'
+          ? 'Type prompt (use {{inputs}} for attached images, or {{nodeId.output}}), or link a node'
+          : (vProf && !vProf.keyframes
+            ? 'Describe the shot and refer to images as <Picture 1>, <Picture 2>… (or link an AI node)'
+            : 'Type prompt (use {{nodeId.output}} for upstream text), or link an AI node'))
+        : `Type ${p.label.toLowerCase()}, or link a node into it`;
+      const inline = p.inline && !es.length ? `<textarea data-cfg="${esc(p.key)}" rows="${p.key === 'prompt' || p.key === 'text' || p.key === 'script' ? 4 : 2}" placeholder="${esc(ph)}">${esc(n.config[p.key] ?? '')}</textarea>` : '';
+      const tip = n.cap === 'local.chat' && p.key === 'image' && es.length > 0
+        ? `<small class="muted">All ${es.length} image${es.length > 1 ? 's' : ''} attach in order. Use <code>{{inputs}}</code> in Prompt to reference them.</small>`
+        : '';
+      return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}${tip}</div>`;
     }).join('');
-    const cfg = (c?.config || []).map((f) => fieldHTML(f, n.config[f.key])).join('');
+    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : '');
+    const cfg = (c?.config || []).filter((f) => fieldVisible(f, n, c)).map((f) => fieldHTML(f, n.config[f.key])).join('');
     const hasCached = !!this.cachedOf(n);
     const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: skipped on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: it will run once on the next Run, then stay frozen.') : 'Keep this node\'s last output on Run without recomputing it.'}</small></div>`;
     box.innerHTML = `<div class="pp-ih" style="--pc:${colorOf(c)}"><span class="pp-orb"><i></i></span><input data-label value="${esc(n.label || '')}" placeholder="${esc(c?.name || 'Label')}" aria-label="Node label" maxlength="80"><button type="button" class="icon-btn" data-pp="insp-close" title="Close">✕</button></div>
@@ -756,12 +935,115 @@ export class PipeEditor {
         ${this.memHTML(n)}
         ${warn.map((w) => `<p class="pp-warn">${esc(w)}</p>`).join('')}
         ${ins ? `<h4>Inputs</h4>${ins}` : ''}
+        ${videoInfo}
         ${cfg ? `<h4>Settings</h4>${cfg}` : ''}
         <h4>Result</h4><div class="pp-res"></div>
         <div class="pp-iacts"><button type="button" class="btn sm" data-pp="node-dup" data-id="${esc(n.id)}">Duplicate</button><button type="button" class="btn sm danger" data-pp="node-del" data-id="${esc(n.id)}">Delete node</button></div>
       </div>`;
-    for (const img of box.querySelectorAll('.pp-attp img[data-src]')) this.loadBlob(img.dataset.src).then((u) => { if (u) { img.src = u; img.classList.remove('loading'); } });
+    for (const img of box.querySelectorAll('.pp-attp img[data-src], .pp-frame img[data-src]')) this.loadBlob(img.dataset.src).then((u) => { if (u) { img.src = u; img.classList.remove('loading'); } });
     this.paintInspResult();
+  }
+  frameThumbSrc(node, port) {
+    if (!node) return '';
+    if (node.cap === 'io.file') {
+      const a = node.config?.artifact;
+      if (a?.id && (!a.kind || a.kind === 'image')) return srcOfValue({ artifactId: a.id });
+      if (node.config?.path && /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(node.config.path)) return srcOfValue({ path: node.config.path });
+    }
+    const cached = this.cachedOf(node);
+    const v = [cached?.outputs?.[port]].flat().find((x) => x?.type === 'image');
+    return v ? srcOfValue(v) : '';
+  }
+  videoModelsMap() {
+    return this.caps.get('local.video')?.meta?.videoModels || DEFAULT_VIDEO_MODELS;
+  }
+  videoProfileOf(model) {
+    const m = this.videoModelsMap();
+    return m[model] || m['local-video'] || DEFAULT_VIDEO_MODELS['local-video'];
+  }
+  // swap the inspector's video plan panel in place (no full repaint, so the focused field keeps focus)
+  refreshVideoInfo(n) {
+    const info = this.$.insp.querySelector('.pp-info');
+    if (!info) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = this.videoBackendInfoHTML(n);
+    if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+  }
+  videoBackendInfoHTML(n) {
+    const es = this.edgesInto(n.id, 'image');
+    const prof = this.videoProfileOf(n.config?.model);
+    const fps = prof.fixedFps ?? clamp(Math.round(Number(n.config?.fps) || 24), 8, 30);
+    const durS = Math.max(0, Number(n.config?.duration) || 0);
+    const isLtx = prof.family === 'ltx';
+    const snap = (raw) => (isLtx
+      ? clamp(Math.round((Math.max(9, raw) - 1) / 8) * 8 + 1, 9, 257)
+      : clamp(Math.ceil((Math.max(prof.min, raw) - prof.offset) / prof.step) * prof.step + prof.offset, prof.min, prof.max));
+    const defFrames = prof.defaultFrames || (isLtx ? 49 : 124);
+    const frames = isLtx
+      ? (durS > 0 ? snap(durS * fps + 1) : clamp(Math.round(Number(n.config?.video_frames) || defFrames), 9, 257))
+      : (durS > 0 ? snap(durS * fps) : snap(Number(n.config?.video_frames) || defFrames));
+    const sec = ((frames - 1) / fps).toFixed(1);
+    const gridDesc = isLtx
+      ? '8n+1, ≤257 frames (≈10.7 s/pass)'
+      : '17n+5, ≤362 frames (15 s/pass), 24 fps fixed';
+    const title = prof.attribution ? `${prof.label} · ${prof.attribution}` : `${prof.label} multi-frame support`;
+    let plan = `Text-to-video · ${frames} frames (~${sec} s at ${fps} fps).`;
+    let foot = '';
+    if (!prof.keyframes) {
+      if (es.length === 0) {
+        plan = `0 reference images → text-to-video · ${frames} frames (~${sec} s at ${fps} fps).`;
+      } else {
+        const used = Math.min(es.length, prof.refs);
+        plan = `${es.length} reference image${es.length > 1 ? 's' : ''} (max ${prof.refs}) → <Picture 1…${used}> · ${frames} frames (~${sec} s at ${fps} fps).${es.length > prof.refs ? ` ${es.length - prof.refs} extra ignored.` : ''}`;
+      }
+      foot = `Grid: ${gridDesc}. Refer to attached images in your prompt as <code>&lt;Picture 1&gt;</code>, <code>&lt;Picture 2&gt;</code>… (or let a Local LLM node coordinate the prompt). Powered by MiniMax H3.`;
+    } else {
+      const mode = n.config?.multi_frame_mode === 'first_last' ? 'first_last' : 'chain';
+      if (es.length === 1) plan = `1 frame → Start frame (init_image) · ${frames} frames (~${sec} s).`;
+      else if (es.length === 2) plan = `2 frames → Start + End frame (init_image + end_image) in 1 ${prof.label} pass · ${frames} frames (~${sec} s).`;
+      else if (es.length >= 3) {
+        if (mode === 'first_last') plan = `${es.length} frames → 1 clip using Frame #1 (Start) + Frame #${es.length} (End), ${frames} frames (~${sec} s); middle frames are not directly conditioned.`;
+        else {
+          const segs = es.length - 1;
+          const tot = durS > 0 ? Math.max(segs * prof.step + prof.offset, Math.round(durS * fps)) : frames;
+          const segF = snap(tot / segs + 1);
+          const segSec = ((segF - 1) / fps).toFixed(1);
+          const cd = clipDurPlan(n.config?.durations, segs);
+          if (cd.error) plan = `⚠ ${cd.error} Without them: ${segs} clips of ~${segSec} s each.`;
+          else if (cd.secs) {
+            const maxSec = (prof.max - 1) / fps;
+            const over = cd.secs.map((s, i) => (s != null && s > maxSec + 0.05 ? i + 1 : 0)).filter(Boolean);
+            const fr = cd.secs.map((s) => (s != null ? chainClipFrames(s, prof, fps) : segF));
+            const totS = fr.reduce((a, f) => a + (f - 1) / fps, 0);
+            plan = over.length
+              ? `⚠ Clip ${over.join(', ')} ${over.length > 1 ? 'are' : 'is'} longer than ${prof.label}'s ${maxSec.toFixed(1)} s per-clip limit; the run will fail. Add a keyframe to split ${over.length > 1 ? 'them' : 'it'}.`
+              : `${es.length} frames → ${segs} chained Start→End ${prof.label} clips: ${fr.map((f, i) => `${i + 1}: ~${((f - 1) / fps).toFixed(1)} s`).join(' · ')}. Total ~${totS.toFixed(1)} s, stitched via FFmpeg.`;
+          } else plan = `${es.length} frames → ${segs} chained Start→End ${prof.label} clips (${segF} frames / ~${segSec} s each), stitched via FFmpeg. Set seconds per clip in the boxes between the frames.`;
+        }
+      }
+      foot = `${prof.label} natively accepts Start (<code>init_image</code>) + End (<code>end_image</code>) frames on a ${gridDesc} grid.${prof.attribution ? ' Powered by MiniMax H3.' : ''} Wire reference images into a Local LLM node too to coordinate the prompt.`;
+    }
+    return `<div class="pp-info"><b>${esc(title)}</b><p class="pp-vplan">${esc(plan)}</p><small class="muted">${foot}</small></div>`;
+  }
+  upscaleInfoHTML(n) {
+    const sc = Number(n.config?.scale) || 2;
+    const maxSide = clamp(Math.round((Number(n.config?.max_side) || 2560) / 16) * 16, 512, 3840);
+    const winRaw = Math.max(5, Number(n.config?.window) || 21);
+    const win = clamp(Math.round((winRaw - 1) / 4) * 4 + 1, 5, 61);
+    const es = this.edgesInto(n.id, 'media');
+    let dimLine = `Target scale ${sc}× (max output side ${maxSide} px, ${win}-frame temporal batch).`;
+    if (es.length) {
+      const A = this.g.nodes.find((x) => x.id === es[0].from.node);
+      const wIn = Number(A?.config?.width) || 0;
+      const hIn = Number(A?.config?.height) || 0;
+      if (wIn > 0 && hIn > 0) {
+        const r16 = (v) => Math.max(16, Math.round(v / 16) * 16);
+        let ow = r16(wIn * sc), oh = r16(hIn * sc);
+        if (Math.max(ow, oh) > maxSide) { const ratio = maxSide / Math.max(ow, oh); ow = r16(ow * ratio); oh = r16(oh * ratio); }
+        dimLine = `≈ ${wIn}×${hIn} → ${ow}×${oh} (${sc}×, ${win}-frame batch).`;
+      }
+    }
+    return `<div class="pp-info"><b>SeedVR2-7B restoration / upscaling</b><p class="pp-vplan">${esc(dimLine)}</p><small class="muted">One-step diffusion restoration for videos and still pictures. Output dimensions snap to multiples of 16; temporal batches snap to 4n+1.</small></div>`;
   }
   async paintInspResult() {
     const n = this.g.nodes.find((x) => x.id === this.sel.node);
@@ -806,14 +1088,68 @@ export class PipeEditor {
     if (t.matches('[data-freeze]') && committed) { this.toggleFreeze(n.id); return; }
     if (t.matches('[data-cap]') && committed) return this.changeCap(n, t.value);
     if (t.matches('[data-att]')) { if (committed && t.files?.[0]) this.attach(n, t.files[0]); return; }
+    if (t.matches('[data-segdur]')) {
+      // one per-clip seconds box changed: rewrite the whole "durations" list (kept as text, one entry per clip)
+      const segs = this.edgesInto(n.id, 'image').length - 1; if (segs < 1) return;
+      const cur = splitClipDurs(n.config.durations, segs);
+      cur[Number(t.dataset.segdur)] = t.value.trim();
+      const s = cur.every((v) => v === '') ? '' : cur.join(', ');
+      if (s) n.config.durations = s; else delete n.config.durations;
+      const fld = this.$.insp.querySelector('[data-cfg="durations"]'); if (fld) fld.value = s;
+      this.refreshVideoInfo(n);
+      this.problems.delete(n.id);
+      this.markDirty();
+      clearTimeout(this._ir); this._ir = setTimeout(() => this.render(), committed ? 0 : 250);
+      return;
+    }
     const key = t.dataset.cfg; if (!key) return;
+    if (n.cap === 'local.video' && key === 'durations') {
+      // typed list → keep the per-clip boxes in step without repainting (so focus stays put)
+      const boxes = [...this.$.insp.querySelectorAll('[data-segdur]')];
+      const vals = splitClipDurs(t.value, boxes.length);
+      boxes.forEach((b, i) => { if (b !== document.activeElement) b.value = vals[i]; });
+    }
+    const prevVal = n.config[key];
     if (t.type === 'checkbox') { if (!committed) return; n.config[key] = t.checked; }
     else if (t.type === 'number') { if (t.value === '') delete n.config[key]; else n.config[key] = Number(t.value); }
     else n.config[key] = t.value;
+    if (n.cap === 'local.video' && key === 'model' && committed) {
+      const prevProf = this.videoProfileOf(prevVal || 'local-video');
+      const nextProf = this.videoProfileOf(n.config.model || 'local-video');
+      const curW = n.config.width ?? prevProf.defaultSize[0];
+      const curH = n.config.height ?? prevProf.defaultSize[1];
+      if (curW === prevProf.defaultSize[0] && curH === prevProf.defaultSize[1]) {
+        n.config.width = nextProf.defaultSize[0];
+        n.config.height = nextProf.defaultSize[1];
+      }
+      const curF = n.config.video_frames ?? prevProf.defaultFrames;
+      if (curF === prevProf.defaultFrames && nextProf.defaultFrames) {
+        n.config.video_frames = nextProf.defaultFrames;
+      }
+      if (nextProf.fixedFps) n.config.fps = nextProf.fixedFps;
+      // steps follow the model's default (fast HyperFlow = 4) unless the user picked something else
+      if (nextProf.steps) {
+        const prevSteps = String(prevProf.defaultSteps || 6);
+        const curS = n.config.steps === undefined ? prevSteps : String(n.config.steps);
+        if (curS === prevSteps) n.config.steps = String(nextProf.defaultSteps || 6);
+      }
+    }
     this.problems.delete(n.id);
     this.markDirty();
     clearTimeout(this._ir); this._ir = setTimeout(() => this.render(), committed ? 0 : 250);
-    if (committed && t.tagName === 'SELECT') this.paintInsp();
+    const cap = this.capOf(n);
+    const showIfKeys = new Set((cap?.config || []).flatMap((f) => (f.showIf ? Object.keys(f.showIf) : [])));
+    if (n.cap === 'local.video' && ['duration', 'video_frames', 'fps', 'multi_frame_mode', 'model', 'steps', 'durations'].includes(key)) {
+      if (!committed || key === 'durations') this.refreshVideoInfo(n);
+    } else if (n.cap === 'local.upscale' && ['scale', 'max_side', 'window'].includes(key)) {
+      const info = this.$.insp.querySelector('.pp-info');
+      if (info && !committed) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = this.upscaleInfoHTML(n);
+        if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+      }
+    }
+    if (committed && (t.tagName === 'SELECT' || showIfKeys.has(key))) this.paintInsp();
   }
   // the stem cell becomes another capability: keep what still fits, drop links to ports that no longer exist
   changeCap(n, capId) {
@@ -825,8 +1161,16 @@ export class PipeEditor {
     n.cap = capId;
     delete this.cache[n.id];
     const before = this.g.edges.length;
+    const seenSingle = new Set();
     this.g.edges = this.g.edges.filter((e) => {
-      if (e.to.node === n.id) { const pi = c.inputs?.find((p) => p.key === e.to.port); const A = this.g.nodes.find((x) => x.id === e.from.node); const to = this.capOf(A)?.outputs?.find((p) => p.key === e.from.port)?.type; return pi && canConnect(to, pi.type); }
+      if (e.to.node === n.id) {
+        const pi = c.inputs?.find((p) => p.key === e.to.port);
+        const A = this.g.nodes.find((x) => x.id === e.from.node);
+        const to = this.capOf(A)?.outputs?.find((p) => p.key === e.from.port)?.type;
+        if (!pi || !canConnect(to, pi.type)) return false;
+        if (!pi.multi) { if (seenSingle.has(pi.key)) return false; seenSingle.add(pi.key); }
+        return true;
+      }
       if (e.from.node === n.id) { const po = c.outputs?.find((p) => p.key === e.from.port); const B = this.g.nodes.find((x) => x.id === e.to.node); const ti = this.capOf(B)?.inputs?.find((p) => p.key === e.to.port)?.type; return po && canConnect(po.type, ti); }
       return true;
     });
@@ -985,7 +1329,7 @@ export class PipeEditor {
       <p class="muted sm">Scanned ${esc(new Date(inv.generatedAt).toLocaleString())} on ${esc(inv.host || 'the home PC')} · llama-swap ${R.llamaSwap?.online ? 'online' : 'offline'}</p>
       <h4>Node types</h4><table>${caps}</table>
       <h4>Local models (llama-swap)</h4><table>${models || '<tr><td class="muted">none</td></tr>'}</table>
-      <h4>Tools</h4><table>${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
+      <h4>Tools</h4><table>${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.seedvr2?.available, 'SeedVR2-7B (upscaler)', R.seedvr2?.dit)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
       <h4>Claude</h4><p class="sm">Skills</p><ul>${skills('claude')}</ul><p class="sm">MCP servers</p><ul>${mcp('claude')}</ul>
       <h4>Gemini</h4><p class="sm">Skills</p><ul>${skills('gemini')}</ul><p class="sm">MCP servers &amp; plugins</p><ul>${mcp('gemini')}</ul>
       <h4>Hearth skills</h4><ul>${(R.hearthSkills || []).map((s) => `<li><b>${esc(s.name)}</b> <span class="muted">${esc(clip(s.description, 120))}</span></li>`).join('') || '<li class="muted">none</li>'}</ul>
@@ -1015,6 +1359,47 @@ function configSummary(n, c) {
   if (n.cap === 'io.text' && n.config?.text) return clip(n.config.text, 90);
   if (n.cap === 'io.file') return n.config?.artifact?.name ? `📎 ${clip(n.config.artifact.name, 40)}` : n.config?.path ? clip(n.config.path, 60) : '';
   return bits.slice(0, 3).join(' · ');
+}
+// Chain-mode clip durations (mirrors parseChainDurations in gateway/hub/pipeline/executors.mjs).
+// splitClipDurs: display values for the per-clip boxes, always `segs` strings long ('' = auto).
+function splitClipDurs(raw, segs) {
+  const text = String(raw ?? '').trim();
+  const parts = text ? text.split(/[,;\n]/).map((s) => s.trim().replace(/s$/i, '').trim()) : [];
+  if (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+  if (parts.length === 1 && parts[0] !== '') return Array(segs).fill(parts[0]);
+  return Array.from({ length: segs }, (_, i) => parts[i] ?? '');
+}
+// clipDurPlan: { secs: [number|null] | null, error } with the same rules the backend enforces at run time
+function clipDurPlan(raw, segs) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { secs: null, error: '' };
+  const parts = text.split(/[,;\n]/).map((s) => s.trim());
+  if (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+  const secs = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '') { secs.push(null); continue; }
+    const v = Number(parts[i].replace(/s$/i, '').trim());
+    if (!Number.isFinite(v) || v <= 0) return { secs: null, error: `Clip durations: entry ${i + 1} ("${parts[i]}") is not a positive number of seconds.` };
+    secs.push(v);
+  }
+  if (secs.length === 1 && secs[0] != null) return { secs: Array(segs).fill(secs[0]), error: '' };
+  if (secs.length !== segs) return { secs: null, error: `Clip durations has ${secs.length} value${secs.length === 1 ? '' : 's'} but ${segs + 1} frames make ${segs} clips; the run will fail until they match.` };
+  return { secs, error: '' };
+}
+function chainClipFrames(sec, prof, fps) {
+  if (prof.family === 'ltx') return clamp(Math.round((Math.max(9, sec * fps + 1) - 1) / 8) * 8 + 1, 9, 257);
+  const n = Math.max(prof.min, sec * fps + 1);
+  return clamp(Math.round((n - prof.offset) / prof.step) * prof.step + prof.offset, prof.min, prof.max);
+}
+function fieldVisible(f, n, cap) {
+  if (!f?.showIf) return true;
+  const defs = Object.fromEntries((cap?.config || []).filter((x) => x.default !== undefined).map((x) => [x.key, x.default]));
+  for (const [k, allowed] of Object.entries(f.showIf)) {
+    const val = n.config?.[k] !== undefined ? n.config[k] : defs[k];
+    const list = Array.isArray(allowed) ? allowed : [allowed];
+    if (!list.includes(val) && !list.includes(String(val))) return false;
+  }
+  return true;
 }
 function fieldHTML(f, v) {
   const val = v ?? f.default ?? '';
