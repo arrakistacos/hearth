@@ -7,6 +7,10 @@
 //   (or two fingers) = pan · ⛶ = full screen (Fullscreen API, CSS fallback for iPhone Safari)
 //   Shift+A / right-click / double-click = add a node · Delete = remove · Ctrl+S save · Ctrl+Enter run · F fit
 //   + / − / 0 zoom · drop files on the canvas = attachment nodes · 🔒/🔓 on a Local LLM node = terminal access
+//   box select: Shift+drag the background (Ctrl/⌘+drag adds to the selection; ⬚ in the zoom bar = box mode for
+//   touch) · Shift/Ctrl+click a node = add/remove it · Ctrl+A = all · drag a selected node = move the group ·
+//   ❄ / Shift+F / the selection bar freeze or unfreeze the whole selection. A frozen node never generates: it serves
+//   its last output, or (never generated) is skipped with no artifact, holding back the nodes that need it.
 import { esc } from './util.js';
 import { toast, modal, confirmBox, showPop, closePop, h } from './ui.js';
 
@@ -78,6 +82,7 @@ export class PipeEditor {
     this.root = root; this.client = o.client; this.settings = o.settings || (() => ({}));
     this.inv = null; this.caps = new Map(); this.list = []; this.templatesList = null;
     this.g = blank(); this.dirty = false; this.sel = { node: null, edge: null };
+    this.msel = new Set(); this.boxMode = false; // multi-selection (box select); sel.node stays the single/inspected node
     this.run = null; this.cache = {}; this.problems = new Map(); this.blobs = new Map(); this.fullRuns = new Map();
     this.view = { x: 60, y: 60, z: 0.9 };
     this.els = new Map();
@@ -110,15 +115,17 @@ export class PipeEditor {
           <button type="button" data-pp="zoom-reset" class="pp-zl" title="Actual size (0)">100%</button>
           <button type="button" data-pp="zoom-in" title="Zoom in (+)" aria-label="Zoom in">＋</button>
           <button type="button" data-pp="fit" title="Fit everything (F)" aria-label="Fit everything">⤢</button>
+          <button type="button" data-pp="box" class="pp-boxb" title="Box select: drag on the background to select nodes (or hold Shift and drag)" aria-label="Box select mode" aria-pressed="false">⬚</button>
           <button type="button" data-pp="fullscreen" class="pp-fsb" title="Full screen" aria-label="Full screen" aria-pressed="false">⛶</button>
         </div>
+        <div class="pp-selbar hidden" role="toolbar" aria-label="Selection"></div>
         <div class="pp-empty hidden"><div><b>Build a pipeline</b><p>Every node can become any capability on the home PC: a local model, a voice, music, video, Blender, Claude, Gemini or Nano Banana. Link outputs to inputs and press Run.</p>
           <p><button type="button" class="btn sm primary" data-pp="add">＋ Add a node</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-starter">Starter</button> <button type="button" class="btn sm" data-pp="tpl" data-tpl="tpl-showcase">Story to film</button> <button type="button" class="btn sm" data-pp="from-idea">✨ Music video from an idea</button></p>
-          <p class="muted sm">Shift+A or right-click to add · drag from a dot to link · wheel or pinch to zoom · drop files here to attach them</p></div></div>
+          <p class="muted sm">Shift+A or right-click to add · drag from a dot to link · wheel or pinch to zoom · Shift+drag to box-select · drop files here to attach them</p></div></div>
       </div>
       <aside class="pp-insp hidden"></aside>`;
     const q = (s) => this.root.querySelector(s);
-    this.$ = { bar: q('.pp-bar'), list: q('.pp-list'), name: q('.pp-name'), dirty: q('.pp-dirty'), status: q('.pp-status'), run: q('[data-pp="run"]'), stop: q('[data-pp="stop"]'), canvas: q('.pp-canvas'), world: q('.pp-world'), wires: q('.pp-wires'), wg: q('.pp-wg'), temp: q('.pp-temp'), nodes: q('.pp-nodes'), empty: q('.pp-empty'), insp: q('.pp-insp') };
+    this.$ = { bar: q('.pp-bar'), list: q('.pp-list'), name: q('.pp-name'), dirty: q('.pp-dirty'), status: q('.pp-status'), run: q('[data-pp="run"]'), stop: q('[data-pp="stop"]'), canvas: q('.pp-canvas'), world: q('.pp-world'), wires: q('.pp-wires'), wg: q('.pp-wg'), temp: q('.pp-temp'), nodes: q('.pp-nodes'), empty: q('.pp-empty'), insp: q('.pp-insp'), selbar: q('.pp-selbar') };
     this.root.addEventListener('click', (e) => this.onClick(e));
     this.$.list.addEventListener('change', () => this.pickList());
     this.$.name.addEventListener('input', () => { this.g.name = this.$.name.value; this.markDirty(); });
@@ -167,7 +174,7 @@ export class PipeEditor {
     c.addEventListener('contextmenu', (e) => {
       const nodeEl = e.target.closest('.pp-node');
       e.preventDefault();
-      if (nodeEl) { this.select(nodeEl.dataset.id); this.nodeMenu(nodeEl.dataset.id, e.clientX, e.clientY); return; }
+      if (nodeEl) { const id = nodeEl.dataset.id; if (!(this.msel.size > 1 && this.msel.has(id))) this.select(id); this.nodeMenu(id, e.clientX, e.clientY); return; }
       this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY));
     });
     c.addEventListener('dblclick', (e) => { if (e.target.closest('.pp-node, path')) return; this.palette(e.clientX, e.clientY, this.toWorld(e.clientX, e.clientY)); });
@@ -215,7 +222,7 @@ export class PipeEditor {
   }
   load(g, { fit = true, cache = null } = {}) {
     this.g = { id: g.id || null, name: g.name || 'Untitled pipeline', description: g.description || '', nodes: (g.nodes || []).map((n) => ({ ...n, ...(n.frozen === true ? { frozen: true } : {}), config: { ...(n.config || {}) } })), edges: (g.edges || []).map((e) => ({ ...e })) };
-    this.dirty = false; this.sel = { node: null, edge: null }; this.problems.clear(); this.plan = null; this.cache = cache || {};
+    this.dirty = false; this.sel = { node: null, edge: null }; this.msel = new Set(); this.problems.clear(); this.plan = null; this.cache = cache || {};
     if (this.run?.graphId !== this.g.id) this.run = null;
     if (this.g.id) put(LAST_KEY, this.g.id);
     this.$.name.value = this.g.name;
@@ -288,7 +295,7 @@ export class PipeEditor {
     for (const n of this.g.nodes) {
       const ns = run.nodes?.[n.id];
       if (ns?.status === 'done' && ns.outputs && Object.keys(ns.outputs).length) {
-        this.cache[n.id] = { cap: n.cap, outputs: ns.outputs, note: ns.note || '', at: ns.endedAt || Date.now(), runId: run.id };
+        this.cache[n.id] = { cap: n.cap, outputs: ns.outputs, note: ns.note || '', at: ns.endedAt || Date.now(), runId: run.id, ...(ns.stale ? { stale: true } : {}) };
       }
     }
     if (prev?.status !== run.status && !RUN_LIVE.has(run.status) && prev) toast(run.status === 'done' ? `Pipeline finished: ${run.graphName}` : `Pipeline ${run.status}: ${run.graphName}${run.error ? ` (${run.error})` : ''}`, run.status === 'done' ? '' : 'bad');
@@ -309,7 +316,7 @@ export class PipeEditor {
       const p = ids.length === 1 ? r.nodes[ids[0]]?.progress : '';
       this.setStatus(`Running ${done}/${ns.length} done${names.length ? ` · ${names.join(' + ')}` : ''}${p ? `: ${p}` : ''}`);
     }
-    else if (r.status === 'done') this.setStatus(`Done in ${dur(r.startedAt || r.createdAt, r.endedAt)} · ${ago(r.endedAt)} ago`, 'ok');
+    else if (r.status === 'done') this.setStatus(`Done in ${dur(r.startedAt || r.createdAt, r.endedAt)} · ${ago(r.endedAt)} ago${r.held ? ` · ${r.held} skipped (frozen, never generated)` : ''}`, 'ok');
     else this.setStatus(`${r.status === 'stopped' ? 'Stopped' : r.status === 'interrupted' ? 'Interrupted' : 'Failed'}${r.error ? `: ${r.error}` : ''}`, 'bad');
   }
   setStatus(t, kind = '') { this.$.status.textContent = t; this.$.status.title = t; this.$.status.dataset.kind = kind; }
@@ -410,7 +417,8 @@ export class PipeEditor {
       el.style.setProperty('--pc', colorOf(this.capOf(n)));
     }
     for (const [id, el] of this.els) if (!seen.has(id)) { el.remove(); this.els.delete(id); }
-    this.paintNodeStates();
+    for (const id of this.msel) if (!seen.has(id)) this.msel.delete(id);
+    this.paintNodeStates(); this.paintSelBar();
     this.$.empty.classList.toggle('hidden', this.g.nodes.length > 0);
     this.paintDirty();
     this.renderWires();
@@ -426,7 +434,7 @@ export class PipeEditor {
     }).join('');
     const outs = (c.outputs || []).map((p) => `<span class="pp-port out" data-port="${esc(p.key)}" data-type="${p.type}" style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)} (${p.type})"><span>${esc(p.label)}</span><i class="pp-dot"></i></span>`).join('');
     const sum = configSummary(n, c);
-    const frz = `<button type="button" class="pp-freeze${n.frozen ? ' on' : ''}" data-pp="node-freeze" data-id="${esc(n.id)}" title="${n.frozen ? 'Frozen: skipped on Run and keeps its last output. Click to unfreeze.' : 'Freeze this node so Run keeps its last output without recomputing'}" aria-pressed="${n.frozen ? 'true' : 'false'}" aria-label="${n.frozen ? 'Unfreeze node' : 'Freeze node'}">❄</button>`;
+    const frz = `<button type="button" class="pp-freeze${n.frozen ? ' on' : ''}" data-pp="node-freeze" data-id="${esc(n.id)}" title="${n.frozen ? 'Frozen: never generates on Run; keeps its last output (or, never generated, is skipped). Click to unfreeze (applies to the whole selection).' : 'Freeze: Run never generates this node again; it keeps its last output (applies to the whole selection)'}" aria-pressed="${n.frozen ? 'true' : 'false'}" aria-label="${n.frozen ? 'Unfreeze node' : 'Freeze node'}">❄</button>`;
     const lock = n.cap === 'local.chat' ? `<button type="button" class="pp-lock${n.config?.terminal === true ? ' open' : ''}" data-pp="node-lock" data-id="${esc(n.id)}" title="${n.config?.terminal === true ? 'Unlocked: this node may run commands and edit files on the home PC. Click to lock it (inference only).' : 'Locked: inference only. Click to give this node terminal access.'}" aria-label="${n.config?.terminal === true ? 'Terminal unlocked' : 'Terminal locked'}">${n.config?.terminal === true ? '🔓' : '🔒'}</button>` : '';
     return `<div class="pp-nh" data-drag><span class="pp-orb"><i></i></span><span class="pp-tt"><b>${esc(n.label || c.name)}</b><small>${esc(c.name)}${c.available === false ? ' · not installed' : ''}</small></span>${frz}${lock}<span class="pp-badge"></span></div>
       <div class="pp-io"><div class="pp-ins">${ins}</div><div class="pp-outs">${outs}</div></div>
@@ -437,7 +445,8 @@ export class PipeEditor {
     const rs = r?.nodes?.[n.id];
     if (rs?.status === 'done' && rs.outputs && Object.keys(rs.outputs).length) return rs;
     const c = this.cache?.[n.id];
-    if (c && (!c.cap || c.cap === n.cap) && c.outputs && Object.keys(c.outputs).length) return c;
+    // an out-of-date output only counts for a frozen node (it serves it on Run); an unfrozen node regenerates anyway
+    if (c && (!c.cap || c.cap === n.cap) && c.outputs && Object.keys(c.outputs).length && (!c.stale || n.frozen)) return c;
     return null;
   }
   paintNodeStates() {
@@ -447,14 +456,15 @@ export class PipeEditor {
       const c = this.capOf(n); const st = r?.nodes?.[n.id];
       const status = st?.status || 'idle';
       const cached = this.cachedOf(n);
-      el.className = `pp-node st-${status}${this.sel.node === n.id ? ' sel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}${n.frozen ? ' frozen' : ''}`;
+      const multi = this.msel.size > 1 && this.msel.has(n.id);
+      el.className = `pp-node st-${status}${this.sel.node === n.id || multi ? ' sel' : ''}${multi ? ' msel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}${n.frozen ? ' frozen' : ''}`;
       const badge = el.querySelector('.pp-badge');
       if (badge) {
-        if (n.frozen) badge.textContent = st && !st.cached && ['running', 'failed', 'stopped', 'skipped'].includes(status) ? `❄ ${STATUS[status] || status}` : '❄ frozen';
-        else badge.textContent = st ? STATUS[status] || status : '';
+        if (n.frozen) badge.textContent = st?.held ? '❄ not generated' : st && !st.cached && ['running', 'failed', 'stopped', 'skipped'].includes(status) ? `❄ ${STATUS[status] || status}` : cached ? '❄ frozen' : '❄ no output';
+        else badge.textContent = st ? (st.held ? 'held' : STATUS[status] || status) : '';
       }
       const prev = el.querySelector('.pp-prev'); if (!prev) continue;
-      const sig = JSON.stringify([!!n.frozen, !!st?.cached, !!cached, n.config?.artifact?.id, status, st?.progress, st?.error, st?.note, Object.values((st?.outputs && Object.keys(st.outputs).length ? st.outputs : cached?.outputs) || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
+      const sig = JSON.stringify([!!n.frozen, !!st?.cached, !!cached, !!cached?.stale, n.config?.artifact?.id, status, st?.progress, st?.error, st?.note, Object.values((st?.outputs && Object.keys(st.outputs).length ? st.outputs : cached?.outputs) || {}).map((v) => [v?.type, v?.artifactId, v?.text?.slice?.(0, 80), Array.isArray(v) ? v.length : 0]), this.problems.get(n.id)]);
       if (prev._sig === sig) continue; prev._sig = sig;
       prev.innerHTML = this.prevHTML(n, st);
       prev.classList.toggle('bad', !!(st?.error && status !== 'done') || this.problems.has(n.id));
@@ -470,10 +480,10 @@ export class PipeEditor {
         const cached = this.cachedOf(n);
         if (cached) {
           const outs = Object.entries(cached.outputs || {}).map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('');
-          return outs + '<small class="pp-note pp-frz-note">❄ frozen — reusing last output</small>';
+          return outs + `<small class="pp-note pp-frz-note">${cached.stale ? '❄ frozen — keeps its last output (out of date: unfreeze to regenerate)' : '❄ frozen — reusing last output'}</small>`;
         }
         const base = att?.id ? valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true) : '';
-        return `${base}<small class="pp-note pp-frz-note">❄ frozen — will compute once on next Run</small>`;
+        return `${base}<small class="pp-note pp-frz-note">❄ frozen, no output yet — Run skips it (unfreeze to generate)</small>`;
       }
       if (att?.id) return valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true);
       return c?.available === false ? esc(c.why || 'not installed on the home PC') : '';
@@ -537,6 +547,15 @@ export class PipeEditor {
     this.g.nodes = this.g.nodes.filter((n) => n.id !== id);
     this.g.edges = this.g.edges.filter((e) => e.from.node !== id && e.to.node !== id);
     if (this.sel.node === id) this.sel.node = null;
+    this.msel.delete(id);
+    this.markDirty(); this.render(); this.paintInsp();
+  }
+  async deleteNodes(ids) {
+    const set = new Set(ids); if (!set.size) return;
+    if (set.size > 1 && !(await confirmBox(`Delete ${set.size} nodes and their links?`, 'Delete', true))) return;
+    this.g.nodes = this.g.nodes.filter((n) => !set.has(n.id));
+    this.g.edges = this.g.edges.filter((e) => !set.has(e.from.node) && !set.has(e.to.node));
+    this.sel = { node: null, edge: null }; this.msel = new Set();
     this.markDirty(); this.render(); this.paintInsp();
   }
   duplicateNode(id) {
@@ -581,7 +600,34 @@ export class PipeEditor {
   }
   select(nodeId, edgeId = null) {
     this.sel = { node: nodeId, edge: edgeId };
-    this.paintNodeStates(); this.renderWires(); this.paintInsp();
+    this.msel = new Set(nodeId ? [nodeId] : []);
+    this.paintNodeStates(); this.renderWires(); this.paintInsp(); this.paintSelBar();
+  }
+  // several nodes at once (box select, Shift/Ctrl+click, Ctrl+A); one node behaves exactly like a normal click
+  selectMany(ids, additive = false) {
+    const next = new Set(additive ? [...this.selectedIds(), ...ids] : ids);
+    if (next.size === 1) { this.select([...next][0]); return; }
+    this.sel = { node: null, edge: null }; this.msel = next;
+    this.paintNodeStates(); this.renderWires(); this.paintInsp(); this.paintSelBar();
+  }
+  toggleInSelection(id) {
+    const cur = new Set(this.selectedIds());
+    if (cur.has(id)) cur.delete(id); else cur.add(id);
+    if (!cur.size) this.select(null); else this.selectMany([...cur]);
+  }
+  selectedIds() { return this.msel.size ? [...this.msel] : this.sel.node ? [this.sel.node] : []; }
+  paintSelBar() {
+    const bar = this.$?.selbar; if (!bar) return;
+    const ids = this.msel.size > 1 ? [...this.msel] : [];
+    bar.classList.toggle('hidden', !ids.length);
+    if (!ids.length) { bar.innerHTML = ''; return; }
+    const ns = this.g.nodes.filter((n) => this.msel.has(n.id));
+    const frozen = ns.filter((n) => n.frozen).length;
+    const empty = ns.filter((n) => n.frozen && !this.cachedOf(n)).length;
+    bar.innerHTML = `<b>${ns.length} selected</b>${frozen ? `<small>❄ ${frozen} frozen${empty ? ` · ${empty} never generated` : ''}</small>` : ''}
+      <button type="button" data-pp="sel-freeze" title="Freeze every selected node (Shift+F toggles)"${frozen === ns.length ? ' disabled' : ''}>❄ Freeze</button>
+      <button type="button" data-pp="sel-unfreeze" title="Unfreeze every selected node so Run generates them"${frozen ? '' : ' disabled'}>Unfreeze</button>
+      <button type="button" class="x" data-pp="sel-clear" title="Clear the selection (Esc)" aria-label="Clear the selection">✕</button>`;
   }
 
   // ------------------------------------------------------------ pointer & keys
@@ -609,13 +655,52 @@ export class PipeEditor {
     if (nodeEl) {
       const id = nodeEl.dataset.id;
       if (t.closest('button')) return; // the node's own buttons (lock, open, play)
-      if (this.sel.node !== id) this.select(id);
-      if (t.closest('[data-drag]') || !t.closest('audio, video, a, button, .pp-prev')) return this.dragNode(e, id);
+      if (e.shiftKey || e.ctrlKey || e.metaKey) { e.preventDefault(); this.toggleInSelection(id); return; }
+      const group = this.msel.size > 1 && this.msel.has(id); // dragging one of a selection moves them all
+      if (!group && this.sel.node !== id) this.select(id);
+      if (t.closest('[data-drag]') || !t.closest('audio, video, a, button, .pp-prev')) return this.dragNode(e, id, group);
       return;
     }
+    // box select: Shift+drag (Ctrl/⌘+drag adds to the selection), or any background drag while ⬚ box mode is on
+    if (e.shiftKey || e.ctrlKey || e.metaKey || this.boxMode) { e.preventDefault(); return this.dragMarquee(e, e.ctrlKey || e.metaKey); }
     const hit = t.closest('[data-edge]');
     if (hit) { this.select(null, hit.dataset.edge); return; }
     this.dragPan(e);
+  }
+  dragMarquee(e, additive) {
+    const c = this.$.canvas; const R = c.getBoundingClientRect();
+    const sx = e.clientX - R.left, sy = e.clientY - R.top;
+    const box = document.createElement('div'); box.className = 'pp-marquee'; c.append(box);
+    let rect = null; let hits = new Set();
+    const hitsOf = (r) => {
+      // the rectangle in world coordinates; a node is caught when it overlaps it at all
+      const a = this.toWorld(R.left + r.x, R.top + r.y), b = this.toWorld(R.left + r.x + r.w, R.top + r.y + r.h);
+      const out = new Set();
+      for (const n of this.g.nodes) {
+        const hh = this.els.get(n.id)?.offsetHeight || 140;
+        if (n.x < b.x && n.x + W > a.x && n.y < b.y && n.y + hh > a.y) out.add(n.id);
+      }
+      return out;
+    };
+    const paintHits = (next) => {
+      for (const id of hits) if (!next.has(id)) this.els.get(id)?.classList.remove('mhit');
+      for (const id of next) this.els.get(id)?.classList.add('mhit');
+      hits = next;
+    };
+    this.track(e, (ev) => {
+      if (this.pinching || this.pinched) { box.style.display = 'none'; return; }
+      const x = clamp(ev.clientX - R.left, 0, R.width), y = clamp(ev.clientY - R.top, 0, R.height);
+      rect = { x: Math.min(sx, x), y: Math.min(sy, y), w: Math.abs(x - sx), h: Math.abs(y - sy) };
+      Object.assign(box.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.w}px`, height: `${rect.h}px` });
+      paintHits(rect.w + rect.h > 4 ? hitsOf(rect) : new Set());
+    }, () => {
+      box.remove(); paintHits(new Set());
+      if (this.pinched) return; // turned into a pinch
+      if (!rect || rect.w + rect.h <= 4) { if (!additive && (this.sel.node || this.sel.edge || this.msel.size)) this.select(null); return; } // a click on the background
+      const ids = [...hitsOf(rect)];
+      if (ids.length) this.selectMany(ids, additive);
+      else if (!additive) this.select(null);
+    });
   }
   track(e, move, up) {
     const id = e.pointerId;
@@ -629,18 +714,23 @@ export class PipeEditor {
     this.track(e, (ev) => { if (this.pinching || this.pinched) { moved = true; return; } if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 3) moved = true; this.view.x = vx + ev.clientX - sx; this.view.y = vy + ev.clientY - sy; this.applyView(); },
       () => { if (!this.pinching) this.$.canvas.classList.remove('panning'); if (!moved && (this.sel.node || this.sel.edge)) this.select(null); });
   }
-  dragNode(e, id) {
+  dragNode(e, id, group = false) {
     const n = this.g.nodes.find((x) => x.id === id); if (!n) return;
-    const s = this.toWorld(e.clientX, e.clientY); const ox = n.x, oy = n.y; let moved = false;
-    const el = this.els.get(id);
+    const s = this.toWorld(e.clientX, e.clientY); let moved = false;
+    const items = (group ? this.g.nodes.filter((x) => this.msel.has(x.id)) : [n]).map((x) => ({ n: x, ox: x.x, oy: x.y, el: this.els.get(x.id) })).filter((x) => x.el);
     this.track(e, (ev) => {
       if (this.pinching || this.pinched) return;
       const p = this.toWorld(ev.clientX, ev.clientY);
-      const nx = Math.round(ox + p.x - s.x), ny = Math.round(oy + p.y - s.y);
-      if (!moved && Math.abs(nx - ox) + Math.abs(ny - oy) < 3) return;
-      moved = true; n.x = nx; n.y = ny; el.style.transform = `translate(${nx}px,${ny}px)`; el.classList.add('dragging');
+      const dx = Math.round(p.x - s.x), dy = Math.round(p.y - s.y);
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      moved = true;
+      for (const it of items) { it.n.x = it.ox + dx; it.n.y = it.oy + dy; it.el.style.transform = `translate(${it.n.x}px,${it.n.y}px)`; it.el.classList.add('dragging'); }
       cancelAnimationFrame(this._wr); this._wr = requestAnimationFrame(() => this.renderWires());
-    }, () => { el.classList.remove('dragging'); if (moved) this.markDirty(); });
+    }, () => {
+      for (const it of items) it.el.classList.remove('dragging');
+      if (moved) this.markDirty();
+      else if (group) this.select(id); // a plain click on one node of a selection picks just that node
+    });
   }
   dragLink(e, from) {
     const a = this.dot(from.node, 'out', from.port);
@@ -668,14 +758,16 @@ export class PipeEditor {
     if ((e.ctrlKey || e.metaKey) && k === 'enter') { e.preventDefault(); this.runNow(); return; }
     if ((e.ctrlKey || e.metaKey) && k === 'd' && this.sel.node) { e.preventDefault(); this.duplicateNode(this.sel.node); return; }
     if (e.shiftKey && k === 'a') { e.preventDefault(); const r = this.$.canvas.getBoundingClientRect(); this.palette(r.left + r.width / 2 - 140, r.top + 60, this.toWorld(r.left + r.width / 2 - W / 2, r.top + r.height / 2 - 60)); return; }
-    if (e.shiftKey && k === 'f' && this.sel.node) { e.preventDefault(); this.toggleFreeze(this.sel.node); return; }
+    if (e.shiftKey && k === 'f' && this.selectedIds().length) { e.preventDefault(); const ids = this.selectedIds(); this.setFrozen(ids, !ids.every((id) => this.g.nodes.find((n) => n.id === id)?.frozen)); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); this.selectMany(this.g.nodes.map((n) => n.id)); return; }
     if (k === 'f' || k === 'home') { e.preventDefault(); this.fit(); return; }
     if (k === '+' || k === '=') { e.preventDefault(); this.zoomBy(1.2); return; }
     if (k === '-' || k === '_') { e.preventDefault(); this.zoomBy(1 / 1.2); return; }
     if (k === '0') { e.preventDefault(); this.zoomBy(1, 1); return; }
-    if (k === 'escape') { if (this.sel.node || this.sel.edge || !this.fs) this.select(null); else this.setFullscreen(false); return; }
+    if (k === 'escape') { if (this.sel.node || this.sel.edge || this.msel.size || !this.fs) this.select(null); else this.setFullscreen(false); return; }
     if (k === 'delete' || k === 'backspace') {
-      if (this.sel.edge) { this.g.edges = this.g.edges.filter((x) => x.id !== this.sel.edge); this.sel.edge = null; this.markDirty(); this.render(); this.paintInsp(); e.preventDefault(); }
+      if (this.msel.size > 1) { e.preventDefault(); this.deleteNodes([...this.msel]); }
+      else if (this.sel.edge) { this.g.edges = this.g.edges.filter((x) => x.id !== this.sel.edge); this.sel.edge = null; this.markDirty(); this.render(); this.paintInsp(); e.preventDefault(); }
       else if (this.sel.node) { this.deleteNode(this.sel.node); e.preventDefault(); }
     }
   }
@@ -692,6 +784,10 @@ export class PipeEditor {
     if (a === 'zoom-reset') return this.zoomBy(1, 1);
     if (a === 'fullscreen') return this.setFullscreen(!this.fs);
     if (a === 'node-freeze') return this.toggleFreeze(b.dataset.id);
+    if (a === 'sel-freeze') return this.setFrozen([...this.msel], true);
+    if (a === 'sel-unfreeze') return this.setFrozen([...this.msel], false);
+    if (a === 'sel-clear') return this.select(null);
+    if (a === 'box') { this.boxMode = !this.boxMode; b.setAttribute('aria-pressed', String(this.boxMode)); this.$.canvas.classList.toggle('boxing', this.boxMode); toast(this.boxMode ? 'Box select on: drag on the background to select nodes' : 'Box select off: dragging the background pans again'); return; }
     if (a === 'node-lock') return this.toggleLock(b.dataset.id);
     if (a === 'att-clear') { const n = this.g.nodes.find((x) => x.id === this.sel.node); if (n) { delete n.config.artifact; this.markDirty(); this.render(); this.paintInsp(); } return; }
     if (a === 'resources') return this.showResources();
@@ -813,11 +909,12 @@ export class PipeEditor {
   }
   nodeMenu(id, x, y) {
     const n = this.g.nodes.find((z) => z.id === id); if (!n) return;
+    if (this.msel.size > 1 && this.msel.has(id)) return this.groupMenu(x, y);
     const c = this.capOf(n);
     const hasCached = !!this.cachedOf(n);
     const lockBtn = n.cap === 'local.chat' ? `<button type="button" data-nm="lock"><b>${n.config?.terminal === true ? '🔒 Lock terminal access' : '🔓 Unlock terminal access'}</b><small>${n.config?.terminal === true ? 'Switch back to inference only' : 'Allow PowerShell and file tools while running'}</small></button>` : '';
     const el = h(`<div class="pp-menu"><div class="pp-menu-h">${esc(n.label || c?.name || 'Node')}</div>
-      <button type="button" data-nm="freeze"><b>${n.frozen ? '❄ Unfreeze node' : '❄ Freeze node'}</b><small>${n.frozen ? 'Recompute normally on the next Run' : hasCached ? 'Keep its last output without recomputing on Run' : 'Compute once on next Run, then keep the output'}</small></button>
+      <button type="button" data-nm="freeze"><b>${n.frozen ? '❄ Unfreeze node' : '❄ Freeze node'}</b><small>${n.frozen ? 'Generate normally on the next Run' : hasCached ? 'Keep its last output; Run never regenerates it' : 'No output yet: Run will skip it (no artifact) until unfrozen'}</small></button>
       ${lockBtn}
       <button type="button" data-nm="dup"><b>Duplicate node</b></button>
       <button type="button" data-nm="del" class="danger"><b>Delete node</b></button></div>`);
@@ -827,6 +924,22 @@ export class PipeEditor {
       if (b.dataset.nm === 'lock') this.toggleLock(id);
       if (b.dataset.nm === 'dup') this.duplicateNode(id);
       if (b.dataset.nm === 'del') this.deleteNode(id);
+    });
+    showPop(x, y, el);
+  }
+  // right-click on a node that is part of a box selection: act on the whole selection
+  groupMenu(x, y) {
+    const ids = [...this.msel]; const ns = this.g.nodes.filter((n) => this.msel.has(n.id));
+    const frozen = ns.filter((n) => n.frozen).length;
+    const el = h(`<div class="pp-menu"><div class="pp-menu-h">${ns.length} selected nodes</div>
+      <button type="button" data-nm="freeze"${frozen === ns.length ? ' disabled' : ''}><b>❄ Freeze ${ns.length} nodes</b><small>Run never generates them; nodes with no output yet are skipped</small></button>
+      <button type="button" data-nm="unfreeze"${frozen ? '' : ' disabled'}><b>Unfreeze ${frozen === ns.length ? ns.length : frozen} node${(frozen === ns.length ? ns.length : frozen) === 1 ? '' : 's'}</b><small>Generate normally on the next Run</small></button>
+      <button type="button" data-nm="del" class="danger"><b>Delete ${ns.length} nodes</b></button></div>`);
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-nm]'); if (!b || b.disabled) return; closePop();
+      if (b.dataset.nm === 'freeze') this.setFrozen(ids, true);
+      if (b.dataset.nm === 'unfreeze') this.setFrozen(ids, false);
+      if (b.dataset.nm === 'del') this.deleteNodes(ids);
     });
     showPop(x, y, el);
   }
@@ -927,7 +1040,7 @@ export class PipeEditor {
     const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : '');
     const cfg = (c?.config || []).filter((f) => fieldVisible(f, n, c)).map((f) => fieldHTML(f, n.config[f.key])).join('');
     const hasCached = !!this.cachedOf(n);
-    const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: skipped on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: it will run once on the next Run, then stay frozen.') : 'Keep this node\'s last output on Run without recomputing it.'}</small></div>`;
+    const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: never generates on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: Run skips it and makes no artifact (nor do the nodes that need it). Unfreeze it to generate.') : 'Run will never generate this node again; it keeps its last output.'}</small></div>`;
     box.innerHTML = `<div class="pp-ih" style="--pc:${colorOf(c)}"><span class="pp-orb"><i></i></span><input data-label value="${esc(n.label || '')}" placeholder="${esc(c?.name || 'Label')}" aria-label="Node label" maxlength="80"><button type="button" class="icon-btn" data-pp="insp-close" title="Close">✕</button></div>
       <div class="pp-ib">
         <div class="pp-f"><label>Behaves as <small>any node can become any capability</small></label><select data-cap>${capOpts}</select><p class="muted sm">${esc(c?.description || '')}</p></div>
@@ -1051,17 +1164,17 @@ export class PipeEditor {
     const r = this.run && this.run.graphId === this.g.id ? this.run : null;
     let st = r?.nodes?.[n.id];
     if (!st) {
-      const cached = this.cache?.[n.id];
-      if (cached && (!cached.cap || cached.cap === n.cap) && cached.outputs && Object.keys(cached.outputs).length) {
-        const sig = JSON.stringify(['cache', n.id, !!n.frozen, cached.at, cached.outputs]);
+      const cached = this.cachedOf(n);
+      if (cached) {
+        const sig = JSON.stringify(['cache', n.id, !!n.frozen, !!cached.stale, cached.at, cached.outputs]);
         if (box._sig === sig) return; box._sig = sig;
-        const head = `<p class="pp-rs st-done"><b>${n.frozen ? '❄ Frozen · cached output' : 'Last cached output'}</b>${cached.note ? ` · ${esc(cached.note)}` : ''}</p>`;
+        const head = `<p class="pp-rs st-done"><b>${n.frozen ? (cached.stale ? '❄ Frozen · last output (out of date — unfreeze to regenerate)' : '❄ Frozen · cached output') : 'Last cached output'}</b>${cached.note ? ` · ${esc(cached.note)}` : ''}</p>`;
         const outs = Object.entries(cached.outputs).map(([k, v]) => `<div class="pp-out"><small class="muted">${esc(k)}</small>${[v].flat().map((x) => valueHTML(x, false)).join('')}</div>`).join('');
         box.innerHTML = head + outs;
         for (const img of box.querySelectorAll('img[data-src]')) this.loadBlob(img.dataset.src).then((u) => { if (u) { img.src = u; img.classList.remove('loading'); } });
         return;
       }
-      box.innerHTML = `<p class="muted sm">${n.frozen ? '❄ Frozen with no cached output yet. Run the pipeline once to generate and freeze its output.' : 'Run the pipeline to see this node\'s output here.'}</p>`;
+      box.innerHTML = `<p class="muted sm">${n.frozen ? '❄ Frozen and never generated: Run skips it and makes no artifact. Unfreeze it to generate.' : 'Run the pipeline to see this node\'s output here.'}</p>`;
       box._sig = '';
       return;
     }
@@ -1188,17 +1301,24 @@ export class PipeEditor {
     const what = d.gpu ? `about ${gb(d.gpu)} of GPU memory` : d.kind === 'cloud' ? 'a cloud CLI slot' : `about ${gb(d.ram)} of RAM`;
     return `<p class="pp-mem" title="The hub runs nodes side by side only when their memory fits, and unloads idle models to make room">▦ Needs ${what}${d.why ? ` · ${esc(d.why)}` : ''}</p>`;
   }
-  // ❄ freeze / unfreeze a node: frozen nodes keep their last cached output on Run without recomputing
+  // ❄ freeze / unfreeze: a frozen node never generates on Run. It serves its last output; one that was never
+  // generated is skipped with no artifact (and holds back the nodes that need it). On a node that is part of a box
+  // selection, the toggle applies to the whole selection.
   toggleFreeze(id) {
     const n = this.g.nodes.find((x) => x.id === id); if (!n) return;
-    if (n.frozen === true) delete n.frozen;
-    else n.frozen = true;
-    this.markDirty(); this.render(); if (this.sel.node === id) this.paintInsp();
-    const nm = n.label || this.capOf(n)?.name || 'Node';
-    if (n.frozen) {
-      const has = !!this.cachedOf(n);
-      toast(has ? `Frozen "${nm}" — Run will keep its last output` : `Frozen "${nm}" — no output yet, will compute once on next Run`);
-    } else toast(`Unfroze "${nm}"`);
+    const ids = this.msel.size > 1 && this.msel.has(id) ? [...this.msel] : [id];
+    this.setFrozen(ids, n.frozen !== true);
+  }
+  setFrozen(ids, on) {
+    const ns = this.g.nodes.filter((n) => ids.includes(n.id) && !!n.frozen !== !!on);
+    if (!ns.length) return;
+    for (const n of ns) { if (on) n.frozen = true; else delete n.frozen; }
+    this.markDirty(); this.render(); this.paintInsp();
+    const nm = (n) => `"${n.label || this.capOf(n)?.name || 'Node'}"`;
+    if (!on) { toast(ns.length === 1 ? `Unfroze ${nm(ns[0])} — Run will generate it` : `Unfroze ${ns.length} nodes — Run will generate them`); return; }
+    const empty = ns.filter((n) => !this.cachedOf(n)).length;
+    if (ns.length === 1) toast(empty ? `Frozen ${nm(ns[0])} — it has no output yet, so Run will skip it (and the nodes that need it)` : `Frozen ${nm(ns[0])} — Run will keep its last output`);
+    else toast(`Froze ${ns.length} nodes${empty ? ` — ${empty} ${empty === 1 ? 'has' : 'have'} no output yet and will be skipped on Run` : ' — Run will keep their last outputs'}`);
   }
   // 🔒 / 🔓 on a Local LLM node: terminal access for that node only (it also needs Local unlocked in the top bar)
   async toggleLock(id) {
