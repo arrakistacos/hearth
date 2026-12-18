@@ -650,7 +650,7 @@ export class AIHubView {
       const label = name || filePath.split('/').pop();
       const useBtn = { label: 'Use in graph', action: () => this.sendToGraph({ source: 'hub-attachment', path: filePath, name: label, kind: kind || kindOfFile(label, '') }) };
       if (download) {
-        const l = document.createElement('a'); l.href = url; l.download = label; l.click();
+        const l = document.createElement('a'); l.href = url; l.download = label; document.body.append(l); l.click(); l.remove();
         setTimeout(() => URL.revokeObjectURL(url), 30_000);
       } else if (kind === 'image') {
         modal(label, `<img class="hub-big" src="${url}" alt="${esc(label)}">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
@@ -768,8 +768,12 @@ export class AIHubView {
     try {
       const r = await this.client.api(`/api/hub/artifacts/${id}${download ? '?download=1' : ''}`, { raw: true });
       const url = URL.createObjectURL(await r.blob());
-      if (download) { const l = document.createElement('a'); l.href = url; l.download = a.name.split('/').pop(); l.click(); setTimeout(() => URL.revokeObjectURL(url), 30_000); }
-      else if (a.kind === 'image') modal(a.name, `<img class="hub-big" src="${url}" alt="">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
+      const kind = a.kind === 'image' ? 'image' : kindOfFile(a.path || a.name, a.mime);
+      const fname = (a.path || a.name).split('/').pop();
+      if (download) { const l = document.createElement('a'); l.href = url; l.download = fname; document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000); }
+      else if (kind === 'image') modal(a.name, `<img class="hub-big" src="${url}" alt="">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
+      else if (kind === 'video') modal(a.name, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
+      else if (kind === 'audio') modal(a.name, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
       else window.open(url, '_blank', 'noopener');
     } catch (er) { toast(er.message, 'bad'); }
   }
@@ -1045,8 +1049,16 @@ export class AIHubView {
     const list = all.filter((a) => this.artFilter === 'all' || a.kind === this.artFilter);
     if (!list.length) { this.$.art.innerHTML = '<p class="muted sm hub-note">Pictures, files, code and links the agents make show up here. Drag any item onto the Pipelines canvas, or tap + Graph to use it as an input.</p>'; return; }
     const imgs = list.filter((a) => a.kind === 'image'); const rest = list.filter((a) => a.kind !== 'image');
+    const artTypeLabel = (a) => {
+      if (a.kind === 'file') {
+        const k = kindOfFile(a.path || a.name, a.mime);
+        if (k === 'video') return 'Video';
+        if (k === 'audio') return 'Audio';
+      }
+      return { file: 'File', code: 'Code', link: 'Link' }[a.kind] || a.kind;
+    };
     this.$.art.innerHTML = `${imgs.length ? `<div class="hub-grid">${imgs.map((a) => `<div class="hub-thumb-wrap" draggable="true" data-drag-kind="art" data-id="${a.id}" style="--c:${COLOR[a.by] || '#888'}"><button type="button" class="hub-thumb" data-act="art-open" data-id="${a.id}" title="${esc(a.name)} (drag onto the pipeline graph to use as input)"><img draggable="false" data-blob="${a.id}" alt="${esc(a.name)}"><span>${esc(a.name.split('/').pop())}</span></button><button type="button" class="hub-thumb-add" data-act="art-to-graph" data-id="${a.id}" title="Use in pipeline graph" aria-label="Use ${esc(a.name)} in pipeline graph">＋</button></div>`).join('')}</div>` : ''}
-      ${rest.map((a) => `<div class="hub-ai" draggable="true" data-drag-kind="art" data-id="${a.id}" title="Drag onto the pipeline graph to use as input" style="--c:${COLOR[a.by] || '#888'}"><b class="dot"></b><div class="hub-ai-m"><div class="n">${esc(a.name)}</div><div class="muted sm">${{ file: 'File', code: 'Code', link: 'Link' }[a.kind] || a.kind} · ${NAME[a.by] || a.by} · ${time(a.at)}${a.size ? ` · ${size(a.size)}` : ''}</div></div>
+      ${rest.map((a) => `<div class="hub-ai" draggable="true" data-drag-kind="art" data-id="${a.id}" title="Drag onto the pipeline graph to use as input" style="--c:${COLOR[a.by] || '#888'}"><b class="dot"></b><div class="hub-ai-m"><div class="n">${esc(a.name)}</div><div class="muted sm">${artTypeLabel(a)} · ${NAME[a.by] || a.by} · ${time(a.at)}${a.size ? ` · ${size(a.size)}` : ''}</div></div>
         <span class="hub-ai-a"><button type="button" class="linkbtn hub-to-graph" data-act="art-to-graph" data-id="${a.id}" title="Add to pipeline graph">+ Graph</button>${a.kind === 'link' ? `<a class="linkbtn" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open</a>` : `<button class="linkbtn" data-act="art-open" data-id="${a.id}">Open</button>`}${a.kind === 'file' ? `<button class="linkbtn" data-act="art-save" data-id="${a.id}">Save</button>` : ''}${a.kind === 'code' || a.kind === 'link' ? `<button class="linkbtn" data-act="art-copy" data-id="${a.id}">Copy</button>` : ''}</span></div>`).join('')}`;
     this.thumbs(this.$.art);
     this.paintInline();

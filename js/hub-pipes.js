@@ -488,7 +488,7 @@ export class PipeEditor {
       if (n.frozen) {
         const cached = this.cachedOf(n);
         if (cached) {
-          const outs = Object.entries(cached.outputs || {}).map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('');
+          const outs = cardOutsHTML(cached.outputs);
           return outs + `<small class="pp-note pp-frz-note">${cached.stale ? '❄ frozen — keeps its last output (out of date: unfreeze to regenerate)' : '❄ frozen — reusing last output'}</small>`;
         }
         const base = att?.id ? valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true) : '';
@@ -502,7 +502,7 @@ export class PipeEditor {
     if (st.error && st.status !== 'done') return esc(st.error);
     const outs = Object.entries(st.outputs || {});
     if (!outs.length) return st.status === 'waiting' ? '' : esc(st.note || '');
-    return outs.map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('') + (st.note ? `<small class="pp-note${st.cached ? ' pp-frz-note' : ''}">${esc(st.note)}</small>` : '');
+    return cardOutsHTML(st.outputs) + (st.note ? `<small class="pp-note${st.cached ? ' pp-frz-note' : ''}">${esc(st.note)}</small>` : '');
   }
   // the screen position of a port's dot, in world coordinates
   dot(nodeId, side, port) {
@@ -811,8 +811,18 @@ export class PipeEditor {
     if (a === 'unlink') { this.g.edges = this.g.edges.filter((x) => x.id !== b.dataset.edge); this.markDirty(); this.render(); this.paintInsp(); return; }
     if (a === 'edge-up') return this.moveEdge(b.dataset.edge, -1);
     if (a === 'edge-down') return this.moveEdge(b.dataset.edge, 1);
-    if (a === 'load-media') { const box = b.closest('.pp-media'); const u = await this.loadBlob(box.dataset.src); if (u) { const tag = box.dataset.kind === 'video' ? 'video' : 'audio'; box.innerHTML = `<${tag} controls src="${u}"></${tag}>`; } return; }
-    if (a === 'open-art') { const u = await this.loadBlob(b.dataset.src); if (u) window.open(u, '_blank', 'noopener'); return; }
+    if (a === 'load-media') { const box = b.closest('.pp-media'); const u = await this.loadBlob(box.dataset.src); if (u) { const tag = box.dataset.kind === 'video' ? 'video' : 'audio'; box.innerHTML = `<${tag} controls autoplay${tag === 'video' ? ' playsinline' : ''} src="${u}"></${tag}>`; } return; }
+    if (a === 'open-art') {
+      const u = await this.loadBlob(b.dataset.src); if (!u) return;
+      const kind = b.dataset.kind || ''; const name = b.dataset.name || 'file';
+      const dlBtn = { label: '⬇ Download', action: () => { const l = document.createElement('a'); l.href = u; l.download = name; document.body.append(l); l.click(); l.remove(); } };
+      if (kind === 'video') modal(name, `<video class="hub-big" controls autoplay playsinline src="${u}"></video>`, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }] });
+      else if (kind === 'audio') modal(name, `<audio class="hub-audio" controls autoplay src="${u}"></audio>`, { actions: [dlBtn, { label: 'Close', primary: true }] });
+      else if (kind === 'image') modal(name, `<img class="hub-big" src="${u}" alt="${esc(name)}">`, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }] });
+      else window.open(u, '_blank', 'noopener');
+      return;
+    }
+    if (a === 'dl-art') { const u = await this.loadBlob(b.dataset.src); if (u) { const l = document.createElement('a'); l.href = u; l.download = b.dataset.name || 'download'; document.body.append(l); l.click(); l.remove(); } return; }
     if (a === 'copy') { const t = b.closest('.pp-out')?.querySelector('pre')?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { toast('Copy failed', 'bad'); } }
   }
   // "✨ From idea": the gateway builds a whole music-video pipeline in the Third eye pattern (pipeline/generate.mjs),
@@ -1195,7 +1205,7 @@ export class PipeEditor {
     const items = [row(true, true, 'Prompt: the look and the scene')];
     if (mode === 'i2v') {
       items.push(row(nImg > 0, true, 'Images #1: the character (identity)' + (nImg > 1 ? '; #2: scene/style' : '')));
-      items.push(row(hasVid, false, hasVid ? 'Video: its performance (face, body, hands) is transferred' : 'Video (optional): without one, the prompt drives the motion'));
+      items.push(row(hasVid, false, hasVid ? 'Video: its performance (face, body, hands) is transferred' : 'Video (optional): without one, motion is prompt-driven and subtle (use a short direct action prompt; for strong motion link a driving video or try Video · Local)'));
     } else if (mode === 'v2v') {
       items.push(row(hasVid, true, 'Video: the motion'));
       items.push(row(nImg > 0, false, nImg > 0 ? 'Images #1: the restyled first frame = the new look' : 'Images #1 (optional, best results): a restyled version of the video\'s first frame, e.g. from an image node. Without it the video\'s own first frame is the reference and the prompt changes the look only a little'));
@@ -1608,10 +1618,22 @@ function valueHTML(v, small) {
   if (!v) return '';
   if (v.type === 'text') return small ? `<p class="pp-txt">${esc(clip(v.text, 220))}</p>` : `<div class="pp-tx"><pre>${esc(v.text)}</pre><button type="button" class="linkbtn" data-pp="copy">Copy</button>${v.length > v.text.length ? `<small class="muted">(${v.length} characters; open the run again after it finishes for the full text)</small>` : ''}</div>`;
   const src = srcOfValue(v);
-  if (v.type === 'image') return `<img class="pp-img loading" data-src="${esc(src)}" alt="${esc(v.name || 'picture')}">${small ? '' : `<button type="button" class="linkbtn" data-pp="open-art" data-src="${esc(src)}">Open</button>`}`;
+  const kind = v.type || 'file';
+  const name = v.name || '';
+  // Open + Download for every file result (a video's buttons sit outside .pp-media, which Play replaces with the player)
+  const acts = `<button type="button" class="linkbtn" data-pp="open-art" data-src="${esc(src)}" data-kind="${esc(kind)}" data-name="${esc(name)}">Open</button> <button type="button" class="linkbtn" data-pp="dl-art" data-src="${esc(src)}" data-name="${esc(name)}">⬇ Download</button>`;
+  if (v.type === 'image') return `<img class="pp-img loading" data-src="${esc(src)}" alt="${esc(name || 'picture')}">${small ? '' : acts}`;
   if (v.type === 'audio' || v.type === 'video') {
-    if (small) return `<span class="pp-file">${v.type === 'video' ? '▶' : '♪'} ${esc(clip(v.name, 34))}</span>`;
-    return `<div class="pp-media" data-src="${esc(src)}" data-kind="${v.type}"><button type="button" class="btn sm" data-pp="load-media">${v.type === 'video' ? '▶ Play video' : '♪ Play audio'}</button> <span class="muted sm">${esc(v.name)}${v.size ? ` · ${(v.size / 1048576).toFixed(1)} MB` : ''}</span></div>`;
+    if (small) return `<button type="button" class="pp-file pp-mchip" data-pp="open-art" data-src="${esc(src)}" data-kind="${esc(v.type)}" data-name="${esc(name)}" title="Open ${esc(name || v.type)}">${v.type === 'video' ? '▶' : '♪'} ${esc(clip(name, 34))}</button>`;
+    return `<div class="pp-media" data-src="${esc(src)}" data-kind="${v.type}"><button type="button" class="btn sm" data-pp="load-media">${v.type === 'video' ? '▶ Play video' : '♪ Play audio'}</button> <span class="muted sm">${esc(name)}${v.size ? ` · ${(v.size / 1048576).toFixed(1)} MB` : ''}</span></div><div class="pp-macts">${acts}</div>`;
   }
-  return `<span class="pp-file">▤ ${esc(clip(v.name, 34))}</span>${small ? '' : ` <button type="button" class="linkbtn" data-pp="open-art" data-src="${esc(src)}">Open</button>`}`;
+  return `<span class="pp-file">▤ ${esc(clip(name, 34))}</span>${small ? '' : ` ${acts}`}`;
+}
+// a node card's outputs: when the node made a video, its first/last-frame stills (chaining helpers, still on the ports and
+// in the inspector) stay off the card, so the source-like first frame is never mistaken for the result
+function cardOutsHTML(outputs) {
+  const ents = Object.entries(outputs || {});
+  const hasVideo = ents.some(([, v]) => [v].flat().some((x) => x?.type === 'video'));
+  return ents.filter(([k]) => !(hasVideo && (k === 'first_frame' || k === 'last_frame')))
+    .map(([, v]) => [v].flat().map((x) => valueHTML(x, true)).join('')).join('');
 }
