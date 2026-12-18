@@ -50,6 +50,15 @@ const DEFAULT_VIDEO_MODELS = {
     quant: 'Q4_K_M', attribution: 'MiniMax H3',
   },
 };
+// Wan-Animate-2 node (local.wan) modes, for the inspector's per-mode guide
+const WAN_MODE_INFO = {
+  t2v: { label: 'Text2Video', what: 'Prompt only' },
+  v2v: { label: 'Video2Video', what: 'A video re-rendered in the prompt\'s style' },
+  i2v: { label: 'Image2Video', what: 'A character image brought to life' },
+  control: { label: 'Control Video', what: 'A control video steers the motion, the prompt sets the look' },
+  control_pose: { label: 'Control Video (pose)', what: 'A pose skeleton extracted from the video drives the motion' },
+  control_images: { label: 'Control Video + Image(s)', what: 'Control video + your character (and scene) images' },
+};
 export const HEARTH_DRAG_MIME = 'application/x-hearth-attachment';
 const kindOfAtt = (name, mime, kind) => {
   if (['image', 'audio', 'video'].includes(kind)) return kind;
@@ -1017,6 +1026,14 @@ export class PipeEditor {
             else if (idx === 0) role = '#1 · Start';
             else if (idx === es.length - 1) role = `#${idx + 1} · End`;
             else role = n.config?.multi_frame_mode === 'first_last' ? `#${idx + 1} · Prompt only` : `#${idx + 1} · Key`;
+          } else if (n.cap === 'local.wan') {
+            const wm = n.config?.mode || 'i2v';
+            if (wm === 't2v' || ((wm === 'control' || wm === 'control_pose') && n.config?.fun_ref !== true)) { role = `#${idx + 1} · ignored in this mode`; ignored = true; }
+            else if (wm === 'v2v') { if (idx === 0) role = '#1 · New look (restyled first frame)'; else { role = `#${idx + 1} · ignored`; ignored = true; } }
+            else if (wm === 'control' || wm === 'control_pose') { if (idx === 0) role = '#1 · Fun-ref fallback'; else { role = `#${idx + 1} · ignored`; ignored = true; } }
+            else if (idx === 0) role = '#1 · Character';
+            else if (idx === 1) role = '#2 · Scene / style';
+            else { role = `#${idx + 1} · ignored (max 2)`; ignored = true; }
           }
           return `<div class="pp-frame${ignored ? ' ignored' : ''}" data-edge="${esc(e.id)}">${thumb}<div class="pp-fm"><b>${esc(A?.label || e.from.node)}</b><small>${esc(role)}</small></div><div class="pp-fa"><button type="button" data-pp="edge-up" data-edge="${esc(e.id)}" title="Move frame earlier"${idx === 0 ? ' disabled' : ''}>↑</button><button type="button" data-pp="edge-down" data-edge="${esc(e.id)}" title="Move frame later"${idx === es.length - 1 ? ' disabled' : ''}>↓</button><button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></div></div>${segMode && idx < es.length - 1 ? segRow(idx) : ''}`;
         }).join('');
@@ -1037,7 +1054,7 @@ export class PipeEditor {
         : '';
       return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}${tip}</div>`;
     }).join('');
-    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : '');
+    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : (n.cap === 'local.wan' ? this.wanInfoHTML(n) : ''));
     const cfg = (c?.config || []).filter((f) => fieldVisible(f, n, c)).map((f) => fieldHTML(f, n.config[f.key])).join('');
     const hasCached = !!this.cachedOf(n);
     const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: never generates on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: Run skips it and makes no artifact (nor do the nodes that need it). Unfreeze it to generate.') : 'Run will never generate this node again; it keeps its last output.'}</small></div>`;
@@ -1158,6 +1175,49 @@ export class PipeEditor {
     }
     return `<div class="pp-info"><b>SeedVR2-7B restoration / upscaling</b><p class="pp-vplan">${esc(dimLine)}</p><small class="muted">One-step diffusion restoration for videos and still pictures. Output dimensions snap to multiples of 16; temporal batches snap to 4n+1.</small></div>`;
   }
+  // Wan-Animate-2: what the chosen mode does with each input (mirrors planWanJob in the gateway's executors.mjs)
+  wanInfoHTML(n) {
+    const c = n.config || {};
+    const mode = WAN_MODE_INFO[c.mode] ? c.mode : 'i2v';
+    const M = WAN_MODE_INFO[mode];
+    const isControl = mode.startsWith('control');
+    const funRef = isControl && c.fun_ref === true;
+    const nImg = this.edgesInto(n.id, 'image').length;
+    const hasVid = this.edgesInto(n.id, 'video').length > 0;
+    const hasFun = this.edgesInto(n.id, 'funref').length > 0;
+    const frames = clamp(Math.ceil((clamp(Math.round(Number(c.frames) || 49), 5, 121) - 1) / 4) * 4 + 1, 5, 121);
+    const fps = clamp(Math.round(Number(c.fps) || 16), 8, 30);
+    const w = clamp(Math.round((Number(c.width) || 832) / 16) * 16, 256, 1280);
+    const h = clamp(Math.round((Number(c.height) || 480) / 16) * 16, 256, 1280);
+    const ctl = mode === 'control_pose' ? 'pose' : (['canny', 'pose', 'raw'].includes(c.control) ? c.control : 'canny');
+    const ctlLabel = { canny: 'canny edges', pose: 'pose skeleton (SDPose)', raw: 'as-is' }[ctl] || ctl;
+    const row = (ok, need, text) => `<li class="${need && !ok ? 'pp-wmiss' : ''}">${need ? (ok ? '✓' : '✗') : (ok ? '•' : '○')} ${text}</li>`;
+    const items = [row(true, true, 'Prompt: the look and the scene')];
+    if (mode === 'i2v') {
+      items.push(row(nImg > 0, true, 'Images #1: the character (identity)' + (nImg > 1 ? '; #2: scene/style' : '')));
+      items.push(row(hasVid, false, hasVid ? 'Video: its performance (face, body, hands) is transferred' : 'Video (optional): without one, the prompt drives the motion'));
+    } else if (mode === 'v2v') {
+      items.push(row(hasVid, true, 'Video: the motion'));
+      items.push(row(nImg > 0, false, nImg > 0 ? 'Images #1: the restyled first frame = the new look' : 'Images #1 (optional, best results): a restyled version of the video\'s first frame, e.g. from an image node. Without it the video\'s own first frame is the reference and the prompt changes the look only a little'));
+    } else if (isControl) {
+      items.push(row(hasVid, true, `Video → control signal: ${esc(ctlLabel)}`));
+      if (mode === 'control_images') items.push(row(nImg > 0, true, 'Images #1: the character' + (nImg > 1 ? '; #2: scene/style' : ' (#2 optional: scene/style)')));
+      if (funRef) items.push(row(hasFun || nImg > 0, true, `Fun-ref: the opening frame is pinned to ${hasFun ? 'the Fun-ref image' : 'Images #1'}${mode !== 'control_images' ? ' (it also sets the look)' : ''}`));
+    }
+    const ignored = [];
+    if (mode === 't2v' && (nImg || hasVid)) ignored.push('Images and Video');
+    if ((mode === 'control' || mode === 'control_pose') && !funRef && nImg) ignored.push('Images');
+    if (hasFun && !funRef) ignored.push('Fun-ref image (turn on 5a. Fun-ref)');
+    if (ignored.length) items.push(`<li class="muted">○ ignored in this mode: ${esc(ignored.join(', '))}</li>`);
+    return `<div class="pp-info pp-wan"><b>Wan-Animate-2 · ${esc(M.label)}</b><p class="pp-vplan">${esc(M.what)} → ${w}×${h}, ${frames} frames (~${((frames - 1) / fps).toFixed(1)} s at ${fps} fps), silent.</p><ul class="pp-wlist">${items.join('')}</ul><small class="muted">Frames snap to 4n+1 (max 121). For good motion transfer, frame the character image the way the video starts.</small></div>`;
+  }
+  refreshWanInfo(n) {
+    const info = this.$.insp.querySelector('.pp-info.pp-wan');
+    if (!info) return;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = this.wanInfoHTML(n);
+    if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+  }
   async paintInspResult() {
     const n = this.g.nodes.find((x) => x.id === this.sel.node);
     const box = this.$.insp.querySelector('.pp-res'); if (!n || !box) return;
@@ -1254,6 +1314,10 @@ export class PipeEditor {
     const showIfKeys = new Set((cap?.config || []).flatMap((f) => (f.showIf ? Object.keys(f.showIf) : [])));
     if (n.cap === 'local.video' && ['duration', 'video_frames', 'fps', 'multi_frame_mode', 'model', 'steps', 'durations'].includes(key)) {
       if (!committed || key === 'durations') this.refreshVideoInfo(n);
+    } else if (n.cap === 'local.wan' && key === 'fun_ref') {
+      this.paintInsp(); // the guide and the image role labels both depend on it
+    } else if (n.cap === 'local.wan' && ['frames', 'fps', 'width', 'height'].includes(key)) {
+      if (!committed) this.refreshWanInfo(n);
     } else if (n.cap === 'local.upscale' && ['scale', 'max_side', 'window'].includes(key)) {
       const info = this.$.insp.querySelector('.pp-info');
       if (info && !committed) {
