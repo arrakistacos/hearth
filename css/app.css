@@ -1180,6 +1180,9 @@ mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: i
 .pp-pal button b { display: block; font-size: 12.5px; font-weight: 600; }
 .pp-pal button small { display: block; color: var(--text3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pp-pal button.na { opacity: .5; }
+.pp-f select.gone { border-color: var(--warning); color: var(--text3); }
+.pp-f .pp-gone { display: block; color: var(--warning); margin-top: 3px; font-size: 12px; }
+.pp-f select option:disabled, .hub-lever select option:disabled { color: var(--text3); }
 .pp-mini { white-space: nowrap; }
 .pp-mini i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--tc); margin: 0 1px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); }
 .pp-mini b { color: var(--text3); font-weight: 400; margin: 0 2px; font-size: 10px; }

@@ -466,7 +466,7 @@ export class PipeEditor {
       const status = st?.status || 'idle';
       const cached = this.cachedOf(n);
       const multi = this.msel.size > 1 && this.msel.has(n.id);
-      el.className = `pp-node st-${status}${this.sel.node === n.id || multi ? ' sel' : ''}${multi ? ' msel' : ''}${c?.available === false ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}${n.frozen ? ' frozen' : ''}`;
+      el.className = `pp-node st-${status}${this.sel.node === n.id || multi ? ' sel' : ''}${multi ? ' msel' : ''}${c?.available === false || goneChoice(n, c) ? ' unavail' : ''}${this.problems.has(n.id) ? ' prob' : ''}${n.cap === 'local.chat' && n.config?.terminal === true ? ' unlocked' : ''}${n.frozen ? ' frozen' : ''}`;
       const badge = el.querySelector('.pp-badge');
       if (badge) {
         if (n.frozen) badge.textContent = st?.held ? '❄ not generated' : st && !st.cached && ['running', 'failed', 'stopped', 'skipped'].includes(status) ? `❄ ${STATUS[status] || status}` : cached ? '❄ frozen' : '❄ no output';
@@ -495,7 +495,9 @@ export class PipeEditor {
         return `${base}<small class="pp-note pp-frz-note">❄ frozen, no output yet — Run skips it (unfreeze to generate)</small>`;
       }
       if (att?.id) return valueHTML({ type: att.kind || 'file', artifactId: att.id, name: att.name, size: att.size }, true);
-      return c?.available === false ? esc(c.why || 'not installed on the home PC') : '';
+      if (c?.available === false) return esc(c.why || 'not installed on the home PC');
+      const gone = goneChoice(n, c);
+      return gone ? esc(`${gone} was uninstalled on the home PC (Hearth AI › Storage): pick another in the inspector`) : '';
     }
     if (st.status === 'waiting' && st.progress) return `<span class="pp-wait">⏳ ${esc(st.progress)}</span>`;
     if (st.status === 'running') return `<span class="pp-spin"></span>${esc(st.progress || 'working…')}`;
@@ -1540,6 +1542,15 @@ function portsMini(c) {
   const dots = (ps) => (ps || []).map((p) => `<i style="--tc:${TYPE_COLOR[p.type]}" title="${esc(p.label)}: ${p.type}"></i>`).join('');
   return `<span class="pp-mini">${dots(c.inputs)}<b>→</b>${dots(c.outputs)}</span>`;
 }
+// the node picked a model/voice that was uninstalled (Hearth AI tray app › Storage): the label of that choice, else null
+function goneChoice(n, c) {
+  for (const f of c?.config || []) {
+    const v = n.config?.[f.key]; if (v == null || v === '') continue;
+    const o = (f.options || []).find((x) => typeof x === 'object' && x.value === v);
+    if (o?.disabled) return String(o.label).replace(/ \(uninstalled\)$/, '');
+  }
+  return null;
+}
 function configSummary(n, c) {
   const bits = [];
   for (const f of c.config || []) {
@@ -1605,8 +1616,11 @@ function fieldHTML(f, v) {
   }
   if (f.type === 'enum') {
     const opts = (f.options || []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
-    if (val !== '' && !opts.some((o) => o.value === val)) opts.unshift({ value: val, label: `${val} (not installed)` });
-    return `<div class="pp-f"><label>${esc(f.label)}</label><select data-cfg="${esc(f.key)}">${opts.map((o) => `<option value="${esc(o.value)}"${o.value === val ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>${help}</div>`;
+    if (val !== '' && !opts.some((o) => o.value === val)) opts.unshift({ value: val, label: `${val} (not installed)`, disabled: true });
+    // an uninstalled choice (Hearth AI tray app › Storage) is greyed out; if this node picked one, say so under it
+    const gone = opts.find((o) => o.disabled && o.value === val);
+    const goneNote = gone ? `<small class="pp-gone">${esc(String(gone.label).replace(/ \((uninstalled|not installed)\)$/, ''))} is ${/not installed\)$/.test(gone.label) ? 'not installed' : 'uninstalled'} on the home PC; pick another.</small>` : '';
+    return `<div class="pp-f"><label>${esc(f.label)}</label><select data-cfg="${esc(f.key)}"${gone ? ' class="gone"' : ''}>${opts.map((o) => `<option value="${esc(o.value)}"${o.value === val ? ' selected' : ''}${o.disabled ? ' disabled' : ''}>${esc(o.label)}</option>`).join('')}</select>${goneNote}${help}</div>`;
   }
   if (f.type === 'boolean') return `<div class="pp-f pp-fb"><label><input type="checkbox" data-cfg="${esc(f.key)}"${val ? ' checked' : ''}> ${esc(f.label)}</label>${help}</div>`;
   if (f.type === 'number') return `<div class="pp-f"><label>${esc(f.label)}</label><input type="number" data-cfg="${esc(f.key)}" value="${esc(val)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>${help}</div>`;

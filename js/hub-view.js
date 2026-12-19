@@ -872,7 +872,10 @@ export class AIHubView {
       const ms = this.el.querySelector(`[data-model="${a}"]`); const es = this.el.querySelector(`[data-effort="${a}"]`);
       const models = [...new Set([...(cat?.[a]?.models || []), st.agents[a].model])];
       const efforts = cat?.[a]?.efforts || [st.agents[a].effort];
-      ms.innerHTML = models.map((m) => `<option value="${esc(m)}"${m === st.agents[a].model ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      // models uninstalled in the Hearth AI tray app › Storage: listed greyed out, can't be picked
+      const gone = a === 'local' ? (cat?.local?.uninstalled || []).filter((m) => !models.includes(m) || m === st.agents[a].model) : [];
+      ms.innerHTML = models.filter((m) => !gone.includes(m)).map((m) => `<option value="${esc(m)}"${m === st.agents[a].model ? ' selected' : ''}>${esc(m)}</option>`).join('')
+        + gone.map((m) => `<option value="${esc(m)}" disabled${m === st.agents[a].model ? ' selected' : ''}>${esc(m)} (uninstalled)</option>`).join('');
       if (a === 'local') ms.disabled = !!this.s.localModel && SWAP_BUSY.has(this.s.localModel.phase);
       es.innerHTML = efforts.map((x) => `<option value="${esc(x)}"${x === st.agents[a].effort ? ' selected' : ''}>${esc(x)}</option>`).join('');
     }
