@@ -66,6 +66,68 @@ function readAccessor(gltf, bin, idx) {
   return { array, itemSize, normalized };
 }
 
+// Normal-only Laplacian smoothing (positions and silhouette untouched). Image→3D reconstructions
+// come out of marching-cubes/FlexiCubes with millimetre "orange peel" noise; under real lighting
+// every bump catches a highlight and the model reads as lumpy clay. Averaging each vertex normal
+// with its one-ring a couple of times removes that without blurring the shape.
+export function smoothNormals(geo, iterations = 2) {
+  const index = geo.index?.array;
+  const nAttr = geo.getAttribute('normal');
+  if (!index || !nAttr || nAttr.itemSize !== 3 || iterations <= 0) return;
+  const count = nAttr.count;
+  let cur = Float32Array.from(nAttr.array);
+  const acc = new Float32Array(count * 3);
+  for (let it = 0; it < iterations; it++) {
+    acc.set(cur);
+    for (let f = 0; f + 2 < index.length; f += 3) {
+      const a = index[f] * 3, b = index[f + 1] * 3, c = index[f + 2] * 3;
+      const sx = cur[a] + cur[b] + cur[c];
+      const sy = cur[a + 1] + cur[b + 1] + cur[c + 1];
+      const sz = cur[a + 2] + cur[b + 2] + cur[c + 2];
+      acc[a] += sx; acc[a + 1] += sy; acc[a + 2] += sz;
+      acc[b] += sx; acc[b + 1] += sy; acc[b + 2] += sz;
+      acc[c] += sx; acc[c + 1] += sy; acc[c + 2] += sz;
+    }
+    for (let i = 0; i < count * 3; i += 3) {
+      const l = Math.hypot(acc[i], acc[i + 1], acc[i + 2]);
+      if (l > 1e-12) { cur[i] = acc[i] / l; cur[i + 1] = acc[i + 1] / l; cur[i + 2] = acc[i + 2] / l; }
+    }
+  }
+  geo.setAttribute('normal', new THREE.BufferAttribute(cur, 3));
+}
+
+// A small procedural photo-studio environment (soft-box ceiling, two side strips, warm/cool
+// bounce walls) pre-filtered with PMREM so MeshStandardMaterial gets image-based diffuse and
+// specular light. Without an environment map a PBR material only sees the few punctual lights,
+// so it looks flat and dull no matter how correct the material is. Built from core Three.js only
+// (the add-on RoomEnvironment is not vendored here).
+function buildStudioEnvironment(renderer) {
+  const env = new THREE.Scene();
+  const geos = [];
+  const mats = [];
+  const box = (w, h, d, color, intensity, x, y, z, side = THREE.FrontSide) => {
+    const g = new THREE.BoxGeometry(w, h, d);
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity), side });
+    geos.push(g); mats.push(m);
+    const o = new THREE.Mesh(g, m);
+    o.position.set(x, y, z);
+    env.add(o);
+    return o;
+  };
+  box(20, 14, 20, 0x5a5e66, 1, 0, 5, 0, THREE.BackSide);      // room shell: neutral mid grey
+  box(20, 0.2, 20, 0x2a2b2e, 1, 0, -1.9, 0);                  // darker floor
+  box(7, 0.1, 5, 0xffffff, 9, 0, 11.8, 0);                    // big overhead soft box
+  box(0.1, 6, 3.5, 0xfff3e6, 5, -9.8, 4, 2);                 // warm key strip (left)
+  box(0.1, 5, 2.5, 0xe6f0ff, 3, 9.8, 3.5, -2);               // cool fill strip (right)
+  box(4, 3, 0.1, 0xffffff, 2.2, 0, 4, -9.8);                  // back rim panel
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const rt = pmrem.fromScene(env, 0.035);
+  pmrem.dispose();
+  for (const g of geos) g.dispose();
+  for (const m of mats) m.dispose();
+  return rt;
+}
+
 async function decodeTexture(gltf, bin, texIdx) {
   const texDef = gltf.textures?.[texIdx];
   if (!texDef || texDef.source == null) return null;
@@ -151,6 +213,7 @@ export async function parseGlb(buffer) {
   let totalVertices = 0;
   let totalTriangles = 0;
   let meshCount = 0;
+  let photoScanCount = 0;
   const createdGeos = [];
   const createdMats = [];
 
@@ -204,6 +267,16 @@ export async function parseGlb(buffer) {
         ? { ...materials[prim.material] }
         : { color: new THREE.Color(0xd8e0ea), metalness: 0.0, roughness: 0.85, side: THREE.DoubleSide };
       if (hasColor) baseOpts.vertexColors = true;
+      // Photo-scan meshes (FLiTo & co.): colour lives only in COLOR_0, there is no texture and no
+      // metallic/roughness map, so the file's single roughness is a placeholder. Smooth the
+      // reconstruction's noisy normals and use a slightly glossier dielectric so the image-based
+      // lighting gives real Fresnel highlights instead of flat clay.
+      const photoScan = mode === 4 && hasColor && !baseOpts.map;
+      if (photoScan) {
+        smoothNormals(geo, 2);
+        baseOpts.roughness = Math.min(baseOpts.roughness ?? 0.8, 0.62);
+        baseOpts.metalness = 0;
+      }
 
       if (mode === 0) {
         const pMat = new THREE.PointsMaterial({ size: 0.015, vertexColors: hasColor, color: hasColor ? 0xffffff : baseOpts.color });
@@ -221,7 +294,8 @@ export async function parseGlb(buffer) {
         });
         createdMats.push(litMat, unlitMat);
         const mesh = new THREE.Mesh(geo, litMat);
-        mesh.userData = { litMat, unlitMat };
+        mesh.userData = { litMat, unlitMat, photoScan };
+        if (photoScan) photoScanCount++;
         holder.add(mesh);
       }
       meshCount++;
@@ -264,7 +338,7 @@ export async function parseGlb(buffer) {
 
   return {
     group: root,
-    stats: { vertices: Math.round(totalVertices), triangles: Math.round(totalTriangles), meshes: meshCount },
+    stats: { vertices: Math.round(totalVertices), triangles: Math.round(totalTriangles), meshes: meshCount, photoScan: photoScanCount > 0 },
     dispose() {
       for (const g of createdGeos) g.dispose();
       for (const m of createdMats) m.dispose();
@@ -324,6 +398,9 @@ export function mountModelViewer(container, source, { compact = false } = {}) {
   let parsed = null;
   let gridGeo = null;
   let gridMat = null;
+  let shadowGeo = null;
+  let shadowMat = null;
+  let envRT = null;
   const cleanups = [];
 
   const showError = (err) => {
@@ -355,24 +432,32 @@ export function mountModelViewer(container, source, { compact = false } = {}) {
       }
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.1;
+      // Khronos PBR Neutral keeps base colours true (ACES darkens and desaturates mid-tones,
+      // which made the already dark photo-scan colours look muddy).
+      renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       stage.append(renderer.domElement);
 
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 200);
 
-      // Balanced 3-point + hemisphere studio lighting for vertex-coloured meshes
-      scene.add(new THREE.HemisphereLight(0xeef6ff, 0x3b3d4a, 1.25));
-      const key = new THREE.DirectionalLight(0xfff9f0, 1.55);
-      key.position.set(3.5, 5, 4);
+      // Image-based lighting does most of the work; one soft key light adds shape and the
+      // ground shadow. (Photo-scan colours already contain the photo's shading, so the direct
+      // light is kept gentle to avoid doubling it.)
+      envRT = buildStudioEnvironment(renderer);
+      scene.environment = envRT.texture;
+      scene.add(new THREE.HemisphereLight(0xeef4ff, 0x30323a, 0.35));
+      const key = new THREE.DirectionalLight(0xfff6ea, 1.35);
+      key.position.set(2.2, 4.5, 2.8);
+      key.castShadow = true;
+      key.shadow.mapSize.set(2048, 2048);
+      key.shadow.bias = -0.0004;
+      key.shadow.normalBias = 0.02;
+      key.shadow.radius = 6;
+      Object.assign(key.shadow.camera, { left: -1.6, right: 1.6, top: 1.6, bottom: -1.6, near: 0.5, far: 12 });
       scene.add(key);
-      const fill = new THREE.DirectionalLight(0xa8ccff, 0.7);
-      fill.position.set(-4, 2, -2);
-      scene.add(fill);
-      const rim = new THREE.DirectionalLight(0xffe9d2, 0.5);
-      rim.position.set(0, -3, -4);
-      scene.add(rim);
 
       // Center & normalize model so radius ≈ 1
       const modelRoot = new THREE.Group();
@@ -397,6 +482,17 @@ export function mountModelViewer(container, source, { compact = false } = {}) {
       gridGeo = ring.geometry;
       gridMat = ring.material;
       scene.add(ring);
+
+      // Transparent shadow catcher: a soft contact shadow grounds the model (the biggest single
+      // realism cue for a floating scan).
+      shadowGeo = new THREE.CircleGeometry(2.4, 64);
+      shadowMat = new THREE.ShadowMaterial({ opacity: 0.5 });
+      const catcher = new THREE.Mesh(shadowGeo, shadowMat);
+      catcher.rotation.x = -Math.PI / 2;
+      catcher.position.y = floorY + 0.002;
+      catcher.receiveShadow = true;
+      scene.add(catcher);
+      parsed.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = !o.userData?.photoScan; } });
 
       // Spherical orbit state
       const DEFAULT_VIEW = { theta: 0.55, phi: 1.22, dist: 3.1, tx: 0, ty: 0, tz: 0 };
@@ -573,6 +669,9 @@ export function mountModelViewer(container, source, { compact = false } = {}) {
       parsed?.dispose?.();
       gridGeo?.dispose?.();
       gridMat?.dispose?.();
+      shadowGeo?.dispose?.();
+      shadowMat?.dispose?.();
+      envRT?.dispose?.();
       renderer?.dispose?.();
       renderer?.domElement?.remove?.();
       renderer = null;
