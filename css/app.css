@@ -1285,6 +1285,32 @@ body.pp-fs-on { overflow: hidden; overscroll-behavior: none; }
 .pp-info .pp-wlist li { margin: 1px 0; line-height: 1.35; }
 .pp-info .pp-wlist li.pp-wmiss { color: #ffb4a8; }
 
+/* interactive 3D (.glb) model viewer */
+.pp-3dchip { background: rgba(79, 209, 197, .16); border: 1px solid rgba(79, 209, 197, .35); color: #9cf0e8; }
+.pp-3dchip:hover { background: rgba(79, 209, 197, .28); }
+.v3d-wrap { position: relative; width: 100%; border-radius: 10px; overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, #1e2633 0%, #10151e 72%, #0a0e15 100%);
+  border: 1px solid rgba(255, 255, 255, .1); user-select: none; touch-action: none; }
+.v3d-modal { height: min(68vh, 560px); min-height: 320px; }
+.v3d-inline { height: 220px; margin-top: 4px; }
+.v3d-stage { position: absolute; inset: 0; cursor: grab; }
+.v3d-stage:active { cursor: grabbing; }
+.v3d-stage canvas { display: block; width: 100%; height: 100%; }
+.v3d-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 14px; text-align: center;
+  font-size: 12.5px; color: #c9d4e2; background: rgba(10, 14, 21, .65); }
+.v3d-msg.bad { color: #ff8a80; }
+.v3d-stats { position: absolute; top: 8px; left: 8px; padding: 3px 8px; border-radius: 99px;
+  background: rgba(10, 14, 21, .72); border: 1px solid rgba(255, 255, 255, .1);
+  font-size: 10.5px; color: #9fb0c3; pointer-events: none; backdrop-filter: blur(4px); }
+.v3d-bar { position: absolute; bottom: 8px; left: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
+.v3d-bar button { padding: 3px 8px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(12, 17, 25, .78); color: #cfd9e6; font-size: 11px; cursor: pointer; backdrop-filter: blur(4px); }
+.v3d-bar button:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+.v3d-bar button.on { background: rgba(79, 209, 197, .24); border-color: rgba(79, 209, 197, .55); color: #9cf0e8; }
+.v3d-hint { position: absolute; bottom: 10px; right: 10px; font-size: 10.5px; color: #7f91a8;
+  background: rgba(10, 14, 21, .55); padding: 2px 7px; border-radius: 99px; pointer-events: none; }
+.v3d-compact .v3d-bar button { padding: 2px 6px; font-size: 10px; }
+
 @media (max-width: 760px) {
   .pp-bar { padding: 40px 6px 6px; }
   .pp-name, .pp-list { width: 130px; }

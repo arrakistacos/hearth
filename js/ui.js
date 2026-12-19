@@ -39,10 +39,11 @@ export function showPop(x, y, el, { onClose } = {}) {
   popEl._onClose = onClose; return popEl;
 }
 
-export function modal(title, body, { wide = false, actions = [] } = {}) {
+export function modal(title, body, { wide = false, actions = [], onClose = null } = {}) {
   const m = h(`<div class="modal-bg"><div class="modal${wide ? ' wide' : ''}"><div class="modal-h"><b>${esc(title)}</b><button class="icon-btn x" title="Close">✕</button></div><div class="modal-b"></div><div class="modal-f"></div></div></div>`);
   const b = m.querySelector('.modal-b'); typeof body === 'string' ? (b.innerHTML = body) : b.append(body);
-  const close = () => { m.remove(); document.removeEventListener('keydown', onKey); };
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; m.remove(); document.removeEventListener('keydown', onKey); try { onClose?.(); } catch { /* ignore */ } };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
   m.querySelector('.x').onclick = close;

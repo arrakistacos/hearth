@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>3D model — Hearth</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#1b1d22">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23222'/%3E%3Ccircle cx='9' cy='11' r='4' fill='%23f0a040'/%3E%3Ccircle cx='23' cy='21' r='4' fill='%234aa3ff'/%3E%3Cpath d='M13 11 C19 11 15 21 19 21' stroke='%23ddd' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+  <script type="importmap">{"imports":{"./config.js":"./config.js?v=0b2821ef","./js/util.js":"./js/util.js?v=3c9c7942","./js/hub-client.js":"./js/hub-client.js?v=0454237c","./js/viewer3d.js":"./js/viewer3d.js?v=f1ddff14"}}</script>
+  <link rel="stylesheet" href="css/app.css?v=65842814">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; background: #14161b; color: #dfe6f0; font-family: system-ui, sans-serif; overflow: hidden; }
+    .v3tab-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,.08); flex: 0 0 auto; }
+    .v3tab-bar .logo { width: 18px; height: 18px; border-radius: 5px; background: linear-gradient(135deg, #f0a040, #4aa3ff); flex: 0 0 auto; }
+    .v3tab-bar b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v3tab-bar .spacer { flex: 1; }
+    .v3tab-bar button { padding: 5px 12px; border-radius: 99px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #dfe6f0; font-size: 12.5px; cursor: pointer; }
+    .v3tab-bar button:hover { background: rgba(255,255,255,.14); color: #fff; }
+    #v3tab-stage { flex: 1 1 auto; position: relative; min-height: 0; }
+    #v3tab-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: #9fb0c5; font-size: 14px; }
+    #v3tab-msg.bad { color: #ff8a80; }
+    #v3tab-msg.hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="v3tab-bar">
+    <span class="logo"></span><b id="v3tab-name">3D model</b>
+    <span class="spacer"></span>
+    <button type="button" id="v3tab-dl">⬇ Download</button>
+    <button type="button" id="v3tab-close">✕ Close</button>
+  </div>
+  <div id="v3tab-stage">
+    <div id="v3tab-msg">Loading 3D model…</div>
+  </div>
+  <script type="module">
+    import { mountModelViewer } from './js/viewer3d.js';
+    import { HubClient } from './js/hub-client.js';
+
+    const q = new URLSearchParams(location.search);
+    const src = q.get('src') || '';
+    const url = q.get('url') || '';
+    const name = q.get('name') || '3D model';
+    const msg = document.getElementById('v3tab-msg');
+    const stage = document.getElementById('v3tab-stage');
+    document.getElementById('v3tab-name').textContent = name;
+    document.title = `${name} — Hearth 3D`;
+    document.getElementById('v3tab-close').addEventListener('click', () => window.close());
+
+    const fail = (e) => { msg.classList.remove('hidden'); msg.classList.add('bad'); msg.textContent = `Could not load the 3D model: ${e?.message || String(e)}`; };
+
+    // Source resolution: a plain URL is fetched directly; an API path goes through the
+    // gateway with the saved sign-in (same keys the main app uses in localStorage).
+    const source = url
+      ? url
+      : async () => {
+          if (!src) throw new Error('no file was given');
+          const app = { getShared: () => ({}) };
+          const client = new HubClient(app);
+          const r = await client.api(src, { raw: true });
+          if (!r.ok) throw new Error(`the home PC answered ${r.status}`);
+          return r.arrayBuffer();
+        };
+
+    try {
+      mountModelViewer(stage, source); // load errors are reported inside #v3tab-msg by the viewer itself
+    } catch (e) { fail(e); }
+
+    // Download button: reuse the same fetch path as the viewer.
+    document.getElementById('v3tab-dl').addEventListener('click', async () => {
+      try {
+        let blob;
+        if (url) blob = await (await fetch(url)).blob();
+        else {
+          const app = { getShared: () => ({}) };
+          const client = new HubClient(app);
+          const r = await client.api(src, { raw: true });
+          blob = await r.blob();
+        }
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = u; a.download = name;
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 30_000);
+      } catch (e) { fail(e); }
+    });
+  </script>
+</body>
+</html>

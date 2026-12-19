@@ -13,6 +13,7 @@
 //   its last output, or (never generated) is skipped with no artifact, holding back the nodes that need it.
 import { esc } from './util.js';
 import { toast, modal, confirmBox, showPop, closePop, h } from './ui.js';
+import { is3dModel, mountModelViewer, openViewerTab } from './viewer3d.js';
 
 const AGENT_COLOR = { claude: '#f5c542', gemini: '#4f9bff', auto: '#c792ff' };
 const PROV_COLOR = { local: '#3ddc84', system: '#8fb3d9', cloud: '#f5c542' };
@@ -23,7 +24,7 @@ const LAST_KEY = 'hearth:pipe:last';
 const W = 236;
 const ZMIN = 0.15, ZMAX = 2.5;
 const MAX_UPLOAD = 100 * 1024 * 1024; // the hub's pipeline upload limit
-const ATTACH_ACCEPT = 'image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+const ATTACH_ACCEPT = 'image/*,audio/*,video/*,.glb,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
 const DEFAULT_VIDEO_MODELS = {
   'local-video': {
     label: 'LTX-2.5', family: 'ltx', step: 8, offset: 1, min: 9, max: 257, fixedFps: null,
@@ -93,6 +94,7 @@ export class PipeEditor {
     this.g = blank(); this.dirty = false; this.sel = { node: null, edge: null };
     this.msel = new Set(); this.boxMode = false; // multi-selection (box select); sel.node stays the single/inspected node
     this.run = null; this.cache = {}; this.problems = new Map(); this.blobs = new Map(); this.fullRuns = new Map();
+    this.viewers = [];
     this.view = { x: 60, y: 60, z: 0.9 };
     this.els = new Map();
     this.build();
@@ -198,7 +200,10 @@ export class PipeEditor {
     if (!this.opened) { this.opened = true; await this.loadList(); const last = get(LAST_KEY); if (last && this.list.some((p) => p.id === last)) await this.open(last); else this.render(); this.loadLatestRun(); }
     else this.render();
   }
-  hide() { this.visible = false; closePop(); if (this.fs) this.setFullscreen(false); }
+  disposeViewers() {
+    for (const v of this.viewers.splice(0)) { try { v.dispose(); } catch { /* ignore */ } }
+  }
+  hide() { this.visible = false; this.disposeViewers(); closePop(); if (this.fs) this.setFullscreen(false); }
 
   // ------------------------------------------------------------ data
   async loadInventory(refresh = false) {
@@ -813,12 +818,34 @@ export class PipeEditor {
     if (a === 'unlink') { this.g.edges = this.g.edges.filter((x) => x.id !== b.dataset.edge); this.markDirty(); this.render(); this.paintInsp(); return; }
     if (a === 'edge-up') return this.moveEdge(b.dataset.edge, -1);
     if (a === 'edge-down') return this.moveEdge(b.dataset.edge, 1);
-    if (a === 'load-media') { const box = b.closest('.pp-media'); const u = await this.loadBlob(box.dataset.src); if (u) { const tag = box.dataset.kind === 'video' ? 'video' : 'audio'; box.innerHTML = `<${tag} controls autoplay${tag === 'video' ? ' playsinline' : ''} src="${u}"></${tag}>`; } return; }
+    if (a === 'load-media') {
+      const box = b.closest('.pp-media'); const u = await this.loadBlob(box.dataset.src);
+      if (u) {
+        if (box.dataset.kind === '3d') {
+          box.innerHTML = '';
+          const host = document.createElement('div');
+          host.className = 'v3d-inline';
+          box.append(host);
+          this.viewers.push(mountModelViewer(host, u, { compact: true }));
+        } else {
+          const tag = box.dataset.kind === 'video' ? 'video' : 'audio';
+          box.innerHTML = `<${tag} controls autoplay${tag === 'video' ? ' playsinline' : ''} src="${u}"></${tag}>`;
+        }
+      }
+      return;
+    }
     if (a === 'open-art') {
       const u = await this.loadBlob(b.dataset.src); if (!u) return;
       const kind = b.dataset.kind || ''; const name = b.dataset.name || 'file';
       const dlBtn = { label: '⬇ Download', action: () => { const l = document.createElement('a'); l.href = u; l.download = name; document.body.append(l); l.click(); l.remove(); } };
-      if (kind === 'video') modal(name, `<video class="hub-big" controls autoplay playsinline src="${u}"></video>`, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }] });
+      if (kind === '3d' || is3dModel(name)) {
+        const host = document.createElement('div');
+        host.className = 'v3d-modal';
+        let viewer = null;
+        modal(name, host, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }], onClose: () => viewer?.dispose() });
+        viewer = mountModelViewer(host, u);
+      }
+      else if (kind === 'video') modal(name, `<video class="hub-big" controls autoplay playsinline src="${u}"></video>`, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }] });
       else if (kind === 'audio') modal(name, `<audio class="hub-audio" controls autoplay src="${u}"></audio>`, { actions: [dlBtn, { label: 'Close', primary: true }] });
       else if (kind === 'image') modal(name, `<img class="hub-big" src="${u}" alt="${esc(name)}">`, { wide: true, actions: [dlBtn, { label: 'Close', primary: true }] });
       else window.open(u, '_blank', 'noopener');
@@ -997,6 +1024,7 @@ export class PipeEditor {
 
   // ------------------------------------------------------------ inspector (the stem cell's settings)
   paintInsp() {
+    this.disposeViewers();
     const n = this.g.nodes.find((x) => x.id === this.sel.node);
     const box = this.$.insp;
     box.classList.toggle('hidden', !n);
@@ -1066,7 +1094,7 @@ export class PipeEditor {
         : '';
       return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}${tip}</div>`;
     }).join('');
-    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : (n.cap === 'local.wan' ? this.wanInfoHTML(n) : ''));
+    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : (n.cap === 'local.wan' ? this.wanInfoHTML(n) : (n.cap === 'local.flito' ? this.flitoInfoHTML(n) : '')));
     const cfg = (c?.config || []).filter((f) => fieldVisible(f, n, c)).map((f) => fieldHTML(f, n.config[f.key])).join('');
     const hasCached = !!this.cachedOf(n);
     const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: never generates on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: Run skips it and makes no artifact (nor do the nodes that need it). Unfreeze it to generate.') : 'Run will never generate this node again; it keeps its last output.'}</small></div>`;
@@ -1230,6 +1258,15 @@ export class PipeEditor {
     tmp.innerHTML = this.wanInfoHTML(n);
     if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
   }
+  flitoInfoHTML(n) {
+    const c = n.config || {};
+    const mesh = c.mesh !== false;
+    const rembg = c.rembg !== false;
+    const ply = c.keep_splat === true || !mesh;
+    const zUp = c.z_up === true;
+    const outs = [mesh ? 'vertex-coloured .glb mesh' : null, '518×518 cut-out preview', ply ? 'Gaussian splat .ply (~150 MB)' : null].filter(Boolean).join(' + ');
+    return `<div class="pp-info pp-flito"><b>Apple FLiTo · photo → 3D</b><p class="pp-vplan">Outputs: ${esc(outs)} (${zUp ? 'Z-up' : 'glTF Y-up'}).</p><small class="muted">${rembg ? 'Background removal on (12–26 s on CPU; instant if PNG already has alpha).' : 'Background removal off (expects a pre-cut-out image).'} First run loads the model (~100 s cold); warm runs take 7–17 s. Server auto-starts on :7861 and unloads after 5 idle minutes.</small></div>`;
+  }
   async paintInspResult() {
     const n = this.g.nodes.find((x) => x.id === this.sel.node);
     const box = this.$.insp.querySelector('.pp-res'); if (!n || !box) return;
@@ -1240,6 +1277,7 @@ export class PipeEditor {
       if (cached) {
         const sig = JSON.stringify(['cache', n.id, !!n.frozen, !!cached.stale, cached.at, cached.outputs]);
         if (box._sig === sig) return; box._sig = sig;
+        this.disposeViewers();
         const head = `<p class="pp-rs st-done"><b>${n.frozen ? (cached.stale ? '❄ Frozen · last output (out of date — unfreeze to regenerate)' : '❄ Frozen · cached output') : 'Last cached output'}</b>${cached.note ? ` · ${esc(cached.note)}` : ''}</p>`;
         const outs = Object.entries(cached.outputs).map(([k, v]) => `<div class="pp-out"><small class="muted">${esc(k)}</small>${[v].flat().map((x) => valueHTML(x, false)).join('')}</div>`).join('');
         box.innerHTML = head + outs;
@@ -1259,6 +1297,7 @@ export class PipeEditor {
     }
     const sig = JSON.stringify([n.id, st.status, st.progress, st.error, st.note, st.outputs]);
     if (box._sig === sig) return; box._sig = sig;
+    this.disposeViewers();
     const head = `<p class="pp-rs st-${st.status}"><b>${esc(STATUS[st.status] || st.status)}</b>${st.startedAt ? ` · ${dur(st.startedAt, st.endedAt)}` : ''}${st.note ? ` · ${esc(st.note)}` : ''}</p>`;
     const err = st.error && st.status !== 'done' ? `<pre class="pp-err">${esc(st.error)}</pre>` : '';
     const prog = st.status === 'running' ? `<p class="sm"><span class="pp-spin"></span>${esc(st.progress || 'working…')}</p>` : '';
@@ -1335,6 +1374,13 @@ export class PipeEditor {
       if (info && !committed) {
         const tmp = document.createElement('div');
         tmp.innerHTML = this.upscaleInfoHTML(n);
+        if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+      }
+    } else if (n.cap === 'local.flito' && ['rembg', 'mesh', 'keep_splat', 'z_up'].includes(key)) {
+      const info = this.$.insp.querySelector('.pp-info.pp-flito');
+      if (info) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = this.flitoInfoHTML(n);
         if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
       }
     }
@@ -1525,7 +1571,7 @@ export class PipeEditor {
       <p class="muted sm">Scanned ${esc(new Date(inv.generatedAt).toLocaleString())} on ${esc(inv.host || 'the home PC')} · llama-swap ${R.llamaSwap?.online ? 'online' : 'offline'}</p>
       <h4>Node types</h4><table>${caps}</table>
       <h4>Local models (llama-swap)</h4><table>${models || '<tr><td class="muted">none</td></tr>'}</table>
-      <h4>Tools</h4><table>${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.seedvr2?.available, 'SeedVR2-7B (upscaler)', R.seedvr2?.dit)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
+      <h4>Tools</h4><table>${row(R.flito?.available, 'Apple FLiTo (photo → 3D)', R.flito?.url || R.flito?.serverScript)}${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.seedvr2?.available, 'SeedVR2-7B (upscaler)', R.seedvr2?.dit)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
       <h4>Claude</h4><p class="sm">Skills</p><ul>${skills('claude')}</ul><p class="sm">MCP servers</p><ul>${mcp('claude')}</ul>
       <h4>Gemini</h4><p class="sm">Skills</p><ul>${skills('gemini')}</ul><p class="sm">MCP servers &amp; plugins</p><ul>${mcp('gemini')}</ul>
       <h4>Hearth skills</h4><ul>${(R.hearthSkills || []).map((s) => `<li><b>${esc(s.name)}</b> <span class="muted">${esc(clip(s.description, 120))}</span></li>`).join('') || '<li class="muted">none</li>'}</ul>
@@ -1632,11 +1678,16 @@ function valueHTML(v, small) {
   if (!v) return '';
   if (v.type === 'text') return small ? `<p class="pp-txt">${esc(clip(v.text, 220))}</p>` : `<div class="pp-tx"><pre>${esc(v.text)}</pre><button type="button" class="linkbtn" data-pp="copy">Copy</button>${v.length > v.text.length ? `<small class="muted">(${v.length} characters; open the run again after it finishes for the full text)</small>` : ''}</div>`;
   const src = srcOfValue(v);
-  const kind = v.type || 'file';
   const name = v.name || '';
+  const is3d = is3dModel(name || v.path, v.mime);
+  const kind = is3d ? '3d' : (v.type || 'file');
   // Open + Download for every file result (a video's buttons sit outside .pp-media, which Play replaces with the player)
   const acts = `<button type="button" class="linkbtn" data-pp="open-art" data-src="${esc(src)}" data-kind="${esc(kind)}" data-name="${esc(name)}">Open</button> <button type="button" class="linkbtn" data-pp="dl-art" data-src="${esc(src)}" data-name="${esc(name)}">⬇ Download</button>`;
   if (v.type === 'image') return `<img class="pp-img loading" data-src="${esc(src)}" alt="${esc(name || 'picture')}">${small ? '' : acts}`;
+  if (is3d) {
+    if (small) return `<button type="button" class="pp-file pp-mchip pp-3dchip" data-pp="open-art" data-src="${esc(src)}" data-kind="3d" data-name="${esc(name)}" title="Open 3D viewer for ${esc(name || 'model')}">⬡ ${esc(clip(name, 34))}</button>`;
+    return `<div class="pp-media pp-media-3d" data-src="${esc(src)}" data-kind="3d"><button type="button" class="btn sm" data-pp="load-media">⬡ View 3D model</button> <span class="muted sm">${esc(name)}${v.size ? ` · ${(v.size / 1048576).toFixed(1)} MB` : ''}</span></div><div class="pp-macts">${acts}</div>`;
+  }
   if (v.type === 'audio' || v.type === 'video') {
     if (small) return `<button type="button" class="pp-file pp-mchip" data-pp="open-art" data-src="${esc(src)}" data-kind="${esc(v.type)}" data-name="${esc(name)}" title="Open ${esc(name || v.type)}">${v.type === 'video' ? '▶' : '♪'} ${esc(clip(name, 34))}</button>`;
     return `<div class="pp-media" data-src="${esc(src)}" data-kind="${v.type}"><button type="button" class="btn sm" data-pp="load-media">${v.type === 'video' ? '▶ Play video' : '♪ Play audio'}</button> <span class="muted sm">${esc(name)}${v.size ? ` · ${(v.size / 1048576).toFixed(1)} MB` : ''}</span></div><div class="pp-macts">${acts}</div>`;

@@ -8,6 +8,7 @@
 // The old Mission Control view is in archive/ai-v1/.
 import { esc } from './util.js';
 import { toast, modal, confirmBox } from './ui.js';
+import { is3dModel, mountModelViewer, openViewerTab } from './viewer3d.js';
 import { HubClient } from './hub-client.js';
 
 const AG = ['local', 'claude', 'gemini'];
@@ -50,14 +51,16 @@ const ALLOWED_EXT = new Set([
   '.mp3', '.wav', '.ogg', '.m4a',
   '.pdf', '.txt', '.md', '.log', '.csv', '.json', '.xml', '.yaml', '.yml', '.rtf',
   '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.glb',
 ]);
-const ACCEPT = 'image/*,video/*,audio/*,.pdf,.txt,.md,.log,.csv,.json,.xml,.yaml,.yml,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+const ACCEPT = 'image/*,video/*,audio/*,.glb,.pdf,.txt,.md,.log,.csv,.json,.xml,.yaml,.yml,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
 const extOf = (name) => { const m = /(\.[a-z0-9]+)$/i.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; };
 const kindOfFile = (name, mime) => {
   const m = String(mime || '').toLowerCase(); const e = extOf(name);
   if (m.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'].includes(e)) return 'image';
   if (m.startsWith('video/') || ['.mp4', '.webm', '.mov', '.m4v', '.mkv'].includes(e)) return 'video';
   if (m.startsWith('audio/') || ['.mp3', '.wav', '.ogg', '.m4a'].includes(e)) return 'audio';
+  if (is3dModel(name, mime)) return '3d';
   return 'file';
 };
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -658,6 +661,16 @@ export class AIHubView {
         modal(label, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
       } else if (kind === 'audio') {
         modal(label, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }] });
+      } else if (kind === '3d' || is3dModel(label)) {
+        const host = document.createElement('div');
+        host.className = 'v3d-modal';
+        let viewer = null;
+        modal(label, host, {
+          wide: true,
+          actions: [useBtn, { label: 'Download', action: () => this.openAttachment(filePath, label, kind, true) }, { label: 'Close', primary: true }],
+          onClose: () => { viewer?.dispose(); setTimeout(() => URL.revokeObjectURL(url), 5000); },
+        });
+        viewer = mountModelViewer(host, url);
       } else {
         window.open(url, '_blank', 'noopener');
       }
@@ -774,6 +787,17 @@ export class AIHubView {
       else if (kind === 'image') modal(a.name, `<img class="hub-big" src="${url}" alt="">`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
       else if (kind === 'video') modal(a.name, `<video class="hub-big" controls autoplay playsinline src="${url}"></video>`, { wide: true, actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
       else if (kind === 'audio') modal(a.name, `<audio class="hub-audio" controls autoplay src="${url}"></audio>`, { actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }] });
+      else if (kind === '3d' || is3dModel(fname, a.mime)) {
+        const host = document.createElement('div');
+        host.className = 'v3d-modal';
+        let viewer = null;
+        modal(a.name, host, {
+          wide: true,
+          actions: [useBtn, { label: 'Download', action: () => this.openArtifact(id, true) }, { label: 'Close', primary: true }],
+          onClose: () => { viewer?.dispose(); setTimeout(() => URL.revokeObjectURL(url), 5000); },
+        });
+        viewer = mountModelViewer(host, url);
+      }
       else window.open(url, '_blank', 'noopener');
     } catch (er) { toast(er.message, 'bad'); }
   }
@@ -1057,6 +1081,7 @@ export class AIHubView {
         const k = kindOfFile(a.path || a.name, a.mime);
         if (k === 'video') return 'Video';
         if (k === 'audio') return 'Audio';
+        if (k === '3d') return '3D model';
       }
       return { file: 'File', code: 'Code', link: 'Link' }[a.kind] || a.kind;
     };
