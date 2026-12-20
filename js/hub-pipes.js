@@ -1074,6 +1074,9 @@ export class PipeEditor {
             else if (idx === 0) role = '#1 · Character';
             else if (idx === 1) role = '#2 · Scene / style';
             else { role = `#${idx + 1} · ignored (max 2)`; ignored = true; }
+          } else if (n.cap === 'local.blip3d') {
+            if (idx < 4) role = `#${idx + 1} · View ${idx + 1}${es.length > 1 ? ' (unposed)' : ''}`;
+            else { role = `#${idx + 1} · ignored (max 4)`; ignored = true; }
           }
           return `<div class="pp-frame${ignored ? ' ignored' : ''}" data-edge="${esc(e.id)}">${thumb}<div class="pp-fm"><b>${esc(A?.label || e.from.node)}</b><small>${esc(role)}</small></div><div class="pp-fa"><button type="button" data-pp="edge-up" data-edge="${esc(e.id)}" title="Move frame earlier"${idx === 0 ? ' disabled' : ''}>↑</button><button type="button" data-pp="edge-down" data-edge="${esc(e.id)}" title="Move frame later"${idx === es.length - 1 ? ' disabled' : ''}>↓</button><button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></div></div>${segMode && idx < es.length - 1 ? segRow(idx) : ''}`;
         }).join('');
@@ -1081,12 +1084,14 @@ export class PipeEditor {
       } else {
         links = es.map((e) => { const A = this.g.nodes.find((x) => x.id === e.from.node); return `<span class="pp-chip" style="--tc:${TYPE_COLOR[p.type]}">${esc(A?.label || e.from.node)} · ${esc(e.from.port)}<button type="button" data-pp="unlink" data-edge="${esc(e.id)}" title="Remove this link">✕</button></span>`; }).join('');
       }
-      const ph = p.key === 'prompt' && (n.cap === 'local.video' || n.cap === 'local.chat')
+      const ph = p.key === 'prompt' && (n.cap === 'local.video' || n.cap === 'local.chat' || n.cap === 'local.blip3d')
         ? (n.cap === 'local.chat'
           ? 'Type prompt (use {{inputs}} for attached images, or {{nodeId.output}}), or link a node'
-          : (vProf && !vProf.keyframes
-            ? 'Describe the shot and refer to images as <Picture 1>, <Picture 2>… (or link an AI node)'
-            : 'Type prompt (use {{nodeId.output}} for upstream text), or link an AI node'))
+          : n.cap === 'local.blip3d'
+            ? 'Optional text-to-3D prompt (used when no images are connected), or link an AI node'
+            : (vProf && !vProf.keyframes
+              ? 'Describe the shot and refer to images as <Picture 1>, <Picture 2>… (or link an AI node)'
+              : 'Type prompt (use {{nodeId.output}} for upstream text), or link an AI node'))
         : `Type ${p.label.toLowerCase()}, or link a node into it`;
       const inline = p.inline && !es.length ? `<textarea data-cfg="${esc(p.key)}" rows="${p.key === 'prompt' || p.key === 'text' || p.key === 'script' ? 4 : 2}" placeholder="${esc(ph)}">${esc(n.config[p.key] ?? '')}</textarea>` : '';
       const tip = n.cap === 'local.chat' && p.key === 'image' && es.length > 0
@@ -1094,7 +1099,7 @@ export class PipeEditor {
         : '';
       return `<div class="pp-f"><label><span class="pp-ty" style="--tc:${TYPE_COLOR[p.type]}"></span>${esc(p.label)} <small>${p.type}${p.multi ? ' · many' : ''}${p.required ? ' · required' : ''}</small></label>${links || (inline ? '' : '<small class="muted">not linked</small>')}${inline}${tip}</div>`;
     }).join('');
-    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : (n.cap === 'local.wan' ? this.wanInfoHTML(n) : (n.cap === 'local.flito' ? this.flitoInfoHTML(n) : '')));
+    const videoInfo = n.cap === 'local.video' ? this.videoBackendInfoHTML(n) : (n.cap === 'local.upscale' ? this.upscaleInfoHTML(n) : (n.cap === 'local.wan' ? this.wanInfoHTML(n) : (n.cap === 'local.flito' ? this.flitoInfoHTML(n) : (n.cap === 'local.blip3d' ? this.blip3dInfoHTML(n) : ''))));
     const cfg = (c?.config || []).filter((f) => fieldVisible(f, n, c)).map((f) => fieldHTML(f, n.config[f.key])).join('');
     const hasCached = !!this.cachedOf(n);
     const frzRow = `<div class="pp-f pp-fb pp-frz-row${n.frozen ? ' on' : ''}"><label><input type="checkbox" data-freeze${n.frozen ? ' checked' : ''}> ❄ Freeze node</label><small class="muted">${n.frozen ? (hasCached ? 'Frozen: never generates on Run; its last output flows downstream unchanged.' : 'Frozen with no output yet: Run skips it and makes no artifact (nor do the nodes that need it). Unfreeze it to generate.') : 'Run will never generate this node again; it keeps its last output.'}</small></div>`;
@@ -1267,6 +1272,44 @@ export class PipeEditor {
     const outs = [mesh ? 'vertex-coloured .glb mesh' : null, '518×518 cut-out preview', ply ? 'Gaussian splat .ply (~150 MB)' : null].filter(Boolean).join(' + ');
     return `<div class="pp-info pp-flito"><b>Apple FLiTo · photo → 3D</b><p class="pp-vplan">Outputs: ${esc(outs)} (${zUp ? 'Z-up' : 'glTF Y-up'}).</p><small class="muted">${rembg ? 'Background removal on (12–26 s on CPU; instant if PNG already has alpha).' : 'Background removal off (expects a pre-cut-out image).'} First run loads the model (~100 s cold); warm runs take 7–17 s. Server auto-starts on :7861 and unloads after 5 idle minutes.</small></div>`;
   }
+  blip3dInfoHTML(n) {
+    const c = n.config || {};
+    const fast = c.fast === true;
+    const geomOnly = !fast && c.geometry_only === true;
+    const rembg = c.rembg !== false;
+    const rembgModel = c.rembg_model === 'u2net' ? 'U²-Net (MIT)' : 'BRIA RMBG-2.0';
+    const texSize = Number(c.texture_size) || 2048;
+    const dec = Math.round((Number(c.decimation) || 200000) / 1000);
+    const keepShape = !geomOnly && c.keep_shape === true;
+    const nImg = this.edgesInto(n.id, 'image').length;
+    const hasPrompt = this.edgesInto(n.id, 'prompt').length > 0 || String(c.prompt ?? '').trim().length > 0;
+    const modeTitle = fast ? '512³ fast cascade' : (geomOnly ? '1024³ geometry-only' : '1024³ PBR quality');
+    const eta = fast ? '~4–8 min' : '~15–21 min';
+    const row = (ok, need, text) => `<li class="${need && !ok ? 'pp-wmiss' : ''}">${need ? (ok ? '✓' : '✗') : (ok ? '•' : '○')} ${text}</li>`;
+    const items = [];
+    if (nImg > 0) {
+      const used = Math.min(nImg, 4);
+      items.push(row(true, true, used === 1
+        ? 'Single-image mode: 1 photo → PBR 3D model'
+        : `Multi-view mode: ${used} unposed photos of the same object fused into one 3D model (any angles, any order)`));
+      if (nImg > 4) items.push(`<li class="muted">○ ${nImg - 4} extra image${nImg - 4 > 1 ? 's' : ''} ignored (max 4 views)</li>`);
+      if (hasPrompt) items.push('<li class="muted">○ Text prompt ignored when images are connected</li>');
+    } else if (hasPrompt) {
+      items.push(row(true, true, 'Text-to-3D mode: generating from text prompt'));
+    } else {
+      items.push(row(false, true, 'Connect 1–4 photos of one object to Images, or type a Text prompt'));
+    }
+    const outs = [
+      geomOnly ? 'untextured 1024³ shape .glb' : `PBR .glb (${texSize}² colour/metallic/roughness, ~${dec}k faces)`,
+      nImg > 0 ? `${Math.min(nImg, 4)} cut-out preview${Math.min(nImg, 4) > 1 ? 's' : ''}` : null,
+      keepShape ? 'raw shape .glb (~100–250 MB)' : null,
+    ].filter(Boolean).join(' + ');
+    items.push(row(true, false, `Outputs: ${esc(outs)}`));
+    if (nImg > 0) {
+      items.push(row(true, false, rembg ? `Background removal on (${esc(rembgModel)}; instant if PNGs already have alpha)` : 'Background removal off (--no-rembg; expects pre-cut transparent images)'));
+    }
+    return `<div class="pp-info pp-blip3d"><b>Salesforce BLIP-3D · ${esc(modeTitle)}</b><p class="pp-vplan">Expected time: ${eta} on this PC · runs one at a time (unloads idle local models to fit GPU).</p><ul class="pp-wlist">${items.join('')}</ul><small class="muted">Tip: use FLiTo for ~10 s single-photo previews; use BLIP-3D for 2–4 views or realistic PBR materials. Non-commercial licence (CC BY-NC 4.0).</small></div>`;
+  }
   async paintInspResult() {
     const n = this.g.nodes.find((x) => x.id === this.sel.node);
     const box = this.$.insp.querySelector('.pp-res'); if (!n || !box) return;
@@ -1382,6 +1425,16 @@ export class PipeEditor {
         const tmp = document.createElement('div');
         tmp.innerHTML = this.flitoInfoHTML(n);
         if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+      }
+    } else if (n.cap === 'local.blip3d') {
+      if (key === 'fast' && n.config.fast === true && n.config.geometry_only === true) n.config.geometry_only = false;
+      if (['fast', 'geometry_only', 'rembg', 'rembg_model', 'texture_size', 'decimation', 'keep_shape', 'prompt'].includes(key)) {
+        const info = this.$.insp.querySelector('.pp-info.pp-blip3d');
+        if (info) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = this.blip3dInfoHTML(n);
+          if (tmp.firstElementChild) info.replaceWith(tmp.firstElementChild);
+        }
       }
     }
     if (committed && (t.tagName === 'SELECT' || showIfKeys.has(key))) this.paintInsp();
@@ -1571,7 +1624,7 @@ export class PipeEditor {
       <p class="muted sm">Scanned ${esc(new Date(inv.generatedAt).toLocaleString())} on ${esc(inv.host || 'the home PC')} · llama-swap ${R.llamaSwap?.online ? 'online' : 'offline'}</p>
       <h4>Node types</h4><table>${caps}</table>
       <h4>Local models (llama-swap)</h4><table>${models || '<tr><td class="muted">none</td></tr>'}</table>
-      <h4>Tools</h4><table>${row(R.flito?.available, 'Apple FLiTo (photo → 3D)', R.flito?.url || R.flito?.serverScript)}${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.seedvr2?.available, 'SeedVR2-7B (upscaler)', R.seedvr2?.dit)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
+      <h4>Tools</h4><table>${row(R.flito?.available, 'Apple FLiTo (photo → 3D)', R.flito?.url || R.flito?.serverScript)}${row(R.blip3d?.available, 'Salesforce BLIP-3D (1–4 photos / text → PBR 3D)', R.blip3d?.script || R.blip3d?.cmd)}${row(R.music?.acestep?.available, 'ACE-Step 1.5 (music)', R.music?.acestep?.script)}${row(R.seedvr2?.available, 'SeedVR2-7B (upscaler)', R.seedvr2?.dit)}${row(R.forecast?.timesfm?.available, 'TimesFM 3.0 (forecasting)', R.forecast?.timesfm?.script)}${row(!!R.media?.ffmpeg, 'FFmpeg', R.media?.ffmpeg)}${row(!!R.media?.blender, 'Blender', R.media?.blender)}${row(!!R.media?.blenderMcp, 'Blender MCP', R.media?.blenderMcp?.note)}</table>
       <h4>Claude</h4><p class="sm">Skills</p><ul>${skills('claude')}</ul><p class="sm">MCP servers</p><ul>${mcp('claude')}</ul>
       <h4>Gemini</h4><p class="sm">Skills</p><ul>${skills('gemini')}</ul><p class="sm">MCP servers &amp; plugins</p><ul>${mcp('gemini')}</ul>
       <h4>Hearth skills</h4><ul>${(R.hearthSkills || []).map((s) => `<li><b>${esc(s.name)}</b> <span class="muted">${esc(clip(s.description, 120))}</span></li>`).join('') || '<li class="muted">none</li>'}</ul>
