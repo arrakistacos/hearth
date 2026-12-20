@@ -128,10 +128,13 @@ function buildStudioEnvironment(renderer) {
   return rt;
 }
 
-async function decodeTexture(gltf, bin, texIdx) {
+async function decodeTexture(gltf, bin, texIdx, colorSpace = THREE.SRGBColorSpace) {
   const texDef = gltf.textures?.[texIdx];
-  if (!texDef || texDef.source == null) return null;
-  const imgDef = gltf.images?.[texDef.source];
+  // WebP/AVIF textures may live only in an extension (BLIP-3D/TRELLIS.2 exports EXT_texture_webp, no fallback).
+  const ext = texDef?.extensions || {};
+  const source = texDef?.source ?? ext.EXT_texture_webp?.source ?? ext.EXT_texture_avif?.source;
+  if (!texDef || source == null) return null;
+  const imgDef = gltf.images?.[source];
   if (!imgDef || imgDef.bufferView == null || !bin) return null;
   const bv = gltf.bufferViews?.[imgDef.bufferView];
   if (!bv) return null;
@@ -142,7 +145,8 @@ async function decodeTexture(gltf, bin, texIdx) {
     const bmp = await createImageBitmap(blob);
     const tex = new THREE.Texture(bmp);
     tex.flipY = false;
-    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.colorSpace = colorSpace;
+    tex.anisotropy = 4;
     tex.needsUpdate = true;
     return tex;
   } catch {
@@ -180,12 +184,15 @@ export async function parseGlb(buffer) {
   }
   if (!gltf) throw new Error('GLB file is missing its JSON header');
 
-  // Decode embedded baseColor textures if present
+  // Decode embedded textures (colour maps sRGB, data maps linear)
   const texCache = new Map();
-  const getTex = async (idx) => {
+  const getTex = async (idx, linear = false) => {
     if (idx == null) return null;
-    if (!texCache.has(idx)) texCache.set(idx, await decodeTexture(gltf, bin, idx));
-    return texCache.get(idx);
+    const key = `${idx}:${linear ? 'lin' : 'srgb'}`;
+    if (!texCache.has(key)) {
+      texCache.set(key, await decodeTexture(gltf, bin, idx, linear ? THREE.NoColorSpace : THREE.SRGBColorSpace));
+    }
+    return texCache.get(key);
   };
 
   // Pre-build materials (standard lit + unlit pair for toggling)
@@ -194,6 +201,10 @@ export async function parseGlb(buffer) {
     const pbr = m.pbrMetallicRoughness || {};
     const f = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [1, 1, 1, 1];
     const map = pbr.baseColorTexture ? await getTex(pbr.baseColorTexture.index) : null;
+    // glTF packs roughness in G and metalness in B of one texture, which is what three.js reads.
+    const mr = pbr.metallicRoughnessTexture ? await getTex(pbr.metallicRoughnessTexture.index, true) : null;
+    const normalMap = m.normalTexture ? await getTex(m.normalTexture.index, true) : null;
+    const emissiveMap = m.emissiveTexture ? await getTex(m.emissiveTexture.index) : null;
     const opts = {
       color: new THREE.Color().setRGB(f[0] ?? 1, f[1] ?? 1, f[2] ?? 1, THREE.LinearSRGBColorSpace),
       metalness: pbr.metallicFactor ?? 0.0,
@@ -203,9 +214,18 @@ export async function parseGlb(buffer) {
       opacity: f[3] ?? 1,
       alphaTest: m.alphaMode === 'MASK' ? (m.alphaCutoff ?? 0.5) : 0,
       ...(map ? { map } : {}),
+      ...(mr ? { roughnessMap: mr, metalnessMap: mr } : {}),
+      ...(normalMap ? { normalMap } : {}),
     };
+    if (normalMap && m.normalTexture.scale != null) {
+      opts.normalScale = new THREE.Vector2(m.normalTexture.scale, m.normalTexture.scale);
+    }
     if (Array.isArray(m.emissiveFactor)) {
       opts.emissive = new THREE.Color().setRGB(m.emissiveFactor[0] || 0, m.emissiveFactor[1] || 0, m.emissiveFactor[2] || 0, THREE.LinearSRGBColorSpace);
+    }
+    if (emissiveMap) {
+      opts.emissiveMap = emissiveMap;
+      if (!opts.emissive) opts.emissive = new THREE.Color(1, 1, 1);
     }
     materials.push(opts);
   }
